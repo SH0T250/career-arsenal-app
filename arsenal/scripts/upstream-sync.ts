@@ -6,6 +6,10 @@ import {
   readRecordedVersion,
   type UpstreamConfig,
 } from "../src/upstream-config.ts";
+import {
+  formatKnownEngineFailures,
+  loadKnownEngineFailures,
+} from "../src/known-engine-failures.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 import {
   assertSafeBranch,
@@ -255,6 +259,7 @@ const root = process.env.CAREER_ARSENAL_ROOT
   ? resolve(process.env.CAREER_ARSENAL_ROOT)
   : repoRootFromImport(import.meta.url);
 const config = loadUpstreamConfig(root);
+console.log(formatKnownEngineFailures(loadKnownEngineFailures(root)));
 const apply = process.argv.includes("--apply");
 const openPr = process.argv.includes("--open-pr");
 const planOnly = process.argv.includes("--plan");

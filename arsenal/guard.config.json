@@ -3,6 +3,7 @@
     "arsenal/guard.config.json",
     "arsenal/upstream.config.json",
     "arsenal/engine-package-lock.json",
+    "arsenal/known-engine-failures.json",
     "LICENSE",
     "NOTICE"
   ],

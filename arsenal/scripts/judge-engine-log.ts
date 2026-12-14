@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { engineSuiteAcceptable } from "../src/engine-suite.ts";
+import { loadKnownEngineFailures } from "../src/known-engine-failures.ts";
 
 const path = process.argv[2];
 if (!path) {
@@ -8,11 +10,15 @@ if (!path) {
 }
 const log = readFileSync(path, "utf8");
 const exitCode = Number(process.argv[3] ?? "1");
-if (engineSuiteAcceptable(log, exitCode)) {
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const known = loadKnownEngineFailures(root);
+if (engineSuiteAcceptable(log, exitCode, { platform: process.platform, known })) {
   console.log(
-    "The only engine failure is the bundled web unit batch, which the engine limits to 3 minutes. The rest of this shard passed.",
+    "Engine suite failures are only the web unit batch timeout, or a listed environment failure. The rest of this shard passed.",
   );
   process.exit(0);
 }
-console.error("Engine suite failed for a reason other than the known web unit batch.");
+console.error(
+  "Engine suite failed for a reason other than the web unit batch timeout or a listed environment failure.",
+);
 process.exit(1);
