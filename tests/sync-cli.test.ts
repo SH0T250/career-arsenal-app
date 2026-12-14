@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot } from "../arsenal/src/paths.ts";
@@ -75,11 +75,7 @@ process.exit(1);
 `;
   writeFileSync(join(dir, "git.js"), gitJs);
   writeFileSync(join(dir, "gh.js"), ghJs);
-  writeFileSync(join(dir, "git"), `#!/usr/bin/env node\nrequire("./git.js");\n`);
-  writeFileSync(join(dir, "gh"), `#!/usr/bin/env node\nrequire("./gh.js");\n`);
-  writeFileSync(join(dir, "git.cmd"), `@echo off\r\nnode "%~dp0git.js" %*\r\n`);
-  writeFileSync(join(dir, "gh.cmd"), `@echo off\r\nnode "%~dp0gh.js" %*\r\n`);
-  for (const name of ["git", "gh", "git.js", "gh.js"]) chmodSync(join(dir, name), 0o755);
+  writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}\n');
 }
 
 function fixtureRoot(): string {
@@ -101,6 +97,15 @@ function writePages(root: string, pages: Record<string, string>): string {
   return dir;
 }
 
+function expectOk(ran: {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  log: string;
+}): void {
+  expect(ran.status, `${ran.stderr}\n${ran.stdout}\n${ran.log}`).toBe(0);
+}
+
 function runCli(root: string, args: string[], env: Record<string, string>) {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
@@ -115,8 +120,7 @@ function runCli(root: string, args: string[], env: Record<string, string>) {
     env: {
       ...process.env,
       ...env,
-      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
-      Path: `${bin}${delimiter}${process.env.Path ?? process.env.PATH ?? ""}`,
+      CAREER_ARSENAL_FAKE_BIN: bin,
       FAKE_COMMAND_LOG: log,
       GITHUB_OUTPUT: output,
       CAREER_ARSENAL_ROOT: root,
@@ -138,7 +142,7 @@ describe("sync command", () => {
       FAKE_LS_REMOTE: `abc\trefs/tags/${prefix}1.42.0\n`,
       FAKE_PR_DIR: writePages(root, { "1": "" }),
     });
-    expect(ran.status).toBe(0);
+    expectOk(ran);
     expect(ran.output).toContain("action=open-pr");
     expect(ran.output).toContain("latest=1.42.0");
     expect(ran.log).toContain("git ls-remote --tags");
@@ -155,7 +159,7 @@ describe("sync command", () => {
       FAKE_HEAD_SHA: sha,
       FAKE_PR_DIR: writePages(root, { "1": "" }),
     });
-    expect(ran.status).toBe(0);
+    expectOk(ran);
     expect(ran.output).toContain(`sha=${sha}`);
     expect(ran.log).toContain("git push --force-with-lease=refs/heads/sync/engine-v1.42.0: origin");
     expect(ran.log).toContain("refs/heads/sync/engine-v1.42.0");
@@ -172,7 +176,7 @@ describe("sync command", () => {
         "1": `${JSON.stringify({ number: 7, title: "old", headRefName: "sync/engine-v1.42.0" })}\n`,
       }),
     });
-    expect(ran.status).toBe(0);
+    expectOk(ran);
     expect(ran.output).toContain("action=open-pr");
     expect(ran.output).toContain("latest=1.43.0");
     expect(ran.stdout).toContain("#7");
@@ -191,7 +195,7 @@ describe("sync command", () => {
         "2": `${JSON.stringify({ number: 250, title: "sync", headRefName: "sync/engine-v1.42.0" })}\n`,
       }),
     });
-    expect(ran.status).toBe(0);
+    expectOk(ran);
     expect(ran.output).toContain("action=already-open");
     expect(ran.log).not.toContain("git push");
   });

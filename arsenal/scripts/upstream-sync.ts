@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   loadUpstreamConfig,
   readRecordedVersion,
@@ -37,8 +37,20 @@ interface ListedPull {
   headRefName: string;
 }
 
+function invocation(cmd: string, args: readonly string[]): { command: string; args: string[] } {
+  // Tests set this to a directory of git.js and gh.js. Spawning node with the
+  // script keeps every argument intact. A git.cmd shim would hand the same
+  // line to cmd.exe, which splits on & and | before the script sees them.
+  const fake = process.env.CAREER_ARSENAL_FAKE_BIN;
+  if (fake && (cmd === "git" || cmd === "gh")) {
+    return { command: process.execPath, args: [join(fake, `${cmd}.js`), ...args] };
+  }
+  return { command: cmd, args: [...args] };
+}
+
 function run(cmd: string, args: readonly string[], cwd: string): RunResult {
-  const result = spawnSync(cmd, args, {
+  const tool = invocation(cmd, args);
+  const result = spawnSync(tool.command, tool.args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
