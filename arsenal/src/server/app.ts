@@ -30,6 +30,12 @@ export class HttpError extends Error {
 /** Time limits for a local service. Node's defaults allow minutes and no idle limit. */
 export const TIMEOUTS = { headersMs: 10_000, requestMs: 30_000, idleMs: 60_000 } as const;
 
+/** How often Node sweeps for header and request deadlines. Its default of 30 s lets them run late. */
+export const DEADLINE_CHECK_MS = 1000;
+
+/** Total header bytes. Node's default, set here so the unlimited header count below stays bounded. */
+export const MAX_HEADER_BYTES = 16 * 1024;
+
 export interface Route {
   method: string;
   path: string;
@@ -39,8 +45,8 @@ export interface Route {
 export interface ServerOptions {
   staticDir: string;
   routes?: readonly Route[];
-  /** Socket inactivity limit. Tests shorten it. */
-  idleTimeoutMs?: number;
+  /** Tests shorten these. */
+  timeouts?: Partial<Record<keyof typeof TIMEOUTS, number>>;
 }
 
 /** Requests that sent Expect: 100-continue, waiting for readJson to invite the body. */
@@ -95,8 +101,11 @@ export async function readJson(req: IncomingMessage, maxBytes: number): Promise<
 
 /** The gate every request passes before any route runs. Throws on refusal. */
 export function checkRequest(req: IncomingMessage, port: number): void {
-  // headersDistinct keeps every Host line. Node's req.headers drops all but the first.
-  const hosts = req.headersDistinct.host ?? [];
+  // rawHeaders keeps every Host line; req.headers drops all but the first. Not headersDistinct:
+  // on the Node 22.18 floor it can throw on a legal header.
+  const hosts = req.rawHeaders.filter(
+    (_, i, all) => i % 2 === 1 && all[i - 1]?.toLowerCase() === "host",
+  );
   const host = hosts[0];
   if (hosts.length !== 1 || host === undefined || !isAllowedHost(host, port)) {
     throw new HttpError(403, "host_not_allowed", "Host is not this local server.");
@@ -141,18 +150,41 @@ async function handle(
   }
 }
 
-/** A system error code such as ENOENT, or nothing. Never the message, which can hold a path. */
-function safeCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,40}$/.test(code) ? ` ${code}` : "";
+/**
+ * A system error code such as ENOENT, or undefined. Never the message, which can hold a path.
+ * Never throws, even when reading the error does.
+ */
+export function systemCode(error: unknown): string | undefined {
+  try {
+    const code: unknown = Reflect.get(Object(error), "code");
+    return typeof code === "string" && /^E[A-Z0-9_]{1,40}$/.test(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The error itself when it is ours. Never throws: instanceof can, on a Proxy. */
+function asHttpError(error: unknown): HttpError | undefined {
+  try {
+    return error instanceof HttpError ? error : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Builds the server. Nothing listens until startServer. */
 export function createAppServer(options: ServerOptions): Server {
-  const server = createServer();
-  server.headersTimeout = TIMEOUTS.headersMs;
-  server.requestTimeout = TIMEOUTS.requestMs;
-  server.setTimeout(options.idleTimeoutMs ?? TIMEOUTS.idleMs);
+  const timeouts = { ...TIMEOUTS, ...options.timeouts };
+  const server = createServer({
+    maxHeaderSize: MAX_HEADER_BYTES,
+    connectionsCheckingInterval: DEADLINE_CHECK_MS,
+  });
+  // No count limit: Node's default of 2000 silently drops later lines, such as a second Host.
+  // MAX_HEADER_BYTES still bounds the total.
+  server.maxHeadersCount = 0;
+  server.headersTimeout = timeouts.headersMs;
+  server.requestTimeout = timeouts.requestMs;
+  server.setTimeout(timeouts.idleMs);
   // Read once at bind time: address() is null as soon as close() starts, while
   // kept-alive sockets can still deliver requests.
   let port = 0;
@@ -167,22 +199,20 @@ export function createAppServer(options: ServerOptions): Server {
       if (!server.listening) setImmediate(() => server.closeIdleConnections());
     });
     handle(req, res, options, port, draining).catch((error: unknown) => {
-      if (!(error instanceof HttpError)) {
-        // Fixed labels only: paths, messages, headers and bodies can all hold private text.
+      const known = asHttpError(error);
+      if (!known) {
+        // Fixed labels only: paths, messages, names, headers and bodies can all hold private text.
         const route = findRoute(req, options);
-        const name = error instanceof Error ? error.name : "Error";
+        const code = systemCode(error);
         console.error(
-          `Request failed: ${route ? `${route.method} ${route.path}` : "static file"} ${name}${safeCode(error)}`,
+          `Request failed: ${route ? `${route.method} ${route.path}` : "static file"}${code ? ` ${code}` : ""}`,
         );
       }
       if (res.headersSent) {
         res.destroy();
         return;
       }
-      const httpError =
-        error instanceof HttpError
-          ? error
-          : new HttpError(500, "internal", "Something went wrong.");
+      const httpError = known ?? new HttpError(500, "internal", "Something went wrong.");
       try {
         // Node discards an unread body. Close the socket afterwards so it is not reused.
         if (httpError.status === 413) res.setHeader("Connection", "close");
@@ -242,7 +272,9 @@ export function startServer(
     server.once("error", onStartError);
     server.listen(options.port, LOOPBACK_HOST, () => {
       server.off("error", onStartError);
-      server.on("error", (error) => console.error(`Server error:${safeCode(error) || " unknown"}`));
+      server.on("error", (error) =>
+        console.error(`Server error: ${systemCode(error) ?? "unknown"}`),
+      );
       const address = server.address();
       if (address === null || typeof address !== "object") {
         reject(new Error("The server did not report its port."));

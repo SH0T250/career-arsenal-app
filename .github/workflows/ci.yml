@@ -90,6 +90,14 @@ jobs:
       - run: npm run format:check
       - run: npm run test
       - run: npm run guard
+      - name: Use the oldest Node that package.json supports
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.18.0
+      - name: Run the server tests on that Node
+        if: runner.os == 'Linux'
+        run: npx vitest run tests/server-
 
   engine:
     name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})

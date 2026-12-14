@@ -1,4 +1,4 @@
-import { PortInUseError, sendJson, startServer } from "../src/server/app.ts";
+import { PortInUseError, sendJson, startServer, systemCode } from "../src/server/app.ts";
 import { loadConfig } from "../src/server/config.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 
@@ -21,12 +21,12 @@ const server = await startServer({
     },
   ],
 }).catch((error: unknown) => {
-  // Our port message is plain words. Any other error prints its code only, never a path.
-  const code = (error as { code?: unknown } | null)?.code;
+  // Our port message is plain words. Any other error prints a system code only, never a path.
+  const code = systemCode(error);
   console.error(
     error instanceof PortInUseError
       ? error.message
-      : `Could not start the server${typeof code === "string" ? ` (${code})` : ""}.`,
+      : `Could not start the server${code ? ` (${code})` : ""}.`,
   );
   process.exit(1);
 });

@@ -60,13 +60,14 @@ export async function streamConfinedFile(
   if (!real) return false;
   // Known limitations, accepted for a single-user app on loopback:
   // 1. The real location is checked, then the file is opened by name. A program that can
-  //    already write inside the served folder could swap a folder or file for a link in that
-  //    instant. Such a program can already change what the app serves, so this is outside the
-  //    threat model (a web page in the browser).
+  //    already write inside the served folder, or in a folder above it, could swap a file or
+  //    folder for a link in that instant. Such a program can already change what the app serves,
+  //    so this is outside the threat model (a web page in the browser).
   // 2. On Windows, path.relative compares names ignoring case. That is right for default NTFS.
-  //    A folder switched to case-sensitive mode could hold a sibling whose name differs from the
-  //    served folder only by case, and a link to it would look inside. Making that needs write
-  //    access to the folder, the same local attacker as in 1.
+  //    In a parent folder switched to case-sensitive mode, a sibling could have the served
+  //    folder's name in other case ("Public" next to "public"). A link inside the served folder
+  //    to a file in that sibling would look inside. Making that needs write access, the same
+  //    local attacker as in 1.
   // shortcut: re-verify the opened handle if this helper ever serves folders other users can write.
   const handle = await open(real, "r").catch(() => null);
   if (!handle) return false;

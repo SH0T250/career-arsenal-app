@@ -42,10 +42,13 @@ export interface ServerConfig {
  * engine directory (ignored when unreadable or blank, as the engine does),
  * then the engine directory. Relative values resolve from the engine directory.
  *
- * A supported subset of engine/path-resolver.mjs, not a copy: the engine also
- * refuses roots inside a Claude Code plugin install and falls back to a home
- * folder when it runs from one. This app runs from a git checkout, never from
- * a plugin install, so those two rules are left out.
+ * A supported subset of engine/path-resolver.mjs, not a copy. The engine has
+ * two more rules. It refuses an explicit root (either variable or the marker)
+ * inside a Claude Code plugin install wherever the engine runs, and it falls
+ * back to a home folder only when it runs from a plugin install itself. This
+ * app runs from a git checkout, so the fallback cannot apply. The refusal is
+ * left out because PR 1 does not use dataRoot yet: serve.ts never passes it on.
+ * shortcut: add the refusal when a route first reads or writes under dataRoot.
  */
 export function resolveDataRoot(env: z.infer<typeof envSchema>, engineDir: string): string {
   const explicit = env.CAREER_OPS_ROOT ?? env.CAREER_OPS_DATA_DIR;

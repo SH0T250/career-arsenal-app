@@ -91,9 +91,53 @@ export function openSocket(port: number) {
         tick();
       }),
     closed,
+    /** Resolves when the server closes the socket, or rejects after timeoutMs. */
+    closedWithin: (timeoutMs = 3000): Promise<void> =>
+      Promise.race([
+        closed,
+        new Promise<never>((_, fail) =>
+          setTimeout(() => fail(new Error(`Still open after ${timeoutMs} ms: ${text}`)), timeoutMs),
+        ),
+      ]),
+    isClosed: (): boolean => ended,
     text: (): string => text,
     destroy: (): void => void socket.destroy(),
   };
+}
+
+/**
+ * Splits raw socket text into its responses, in order. Bodies are framed by
+ * Content-Length (none means empty), which is all this server and Node's own
+ * short replies send. shortcut: lengths are read as characters, fine for the ASCII bodies here.
+ */
+export function parseResponses(text: string): RawResponse[] {
+  const responses: RawResponse[] = [];
+  let rest = text;
+  while (rest !== "") {
+    const end = rest.indexOf("\r\n\r\n");
+    if (end < 0) throw new Error(`Incomplete response head: ${rest}`);
+    const [statusLine = "", ...lines] = rest.slice(0, end).split("\r\n");
+    const status = /^HTTP\/1\.1 (\d{3}) /.exec(statusLine)?.[1];
+    if (status === undefined) throw new Error(`Bad status line: ${statusLine}`);
+    const headers: Record<string, string> = {};
+    for (const line of lines) {
+      const colon = line.indexOf(":");
+      headers[line.slice(0, colon).toLowerCase()] = line.slice(colon + 1).trim();
+    }
+    const length = Number(headers["content-length"] ?? "0");
+    const body = rest.slice(end + 4, end + 4 + length);
+    if (body.length !== length) throw new Error(`Short body: ${rest}`);
+    responses.push({ status: Number(status), headers, body });
+    rest = rest.slice(end + 4 + length);
+  }
+  return responses;
+}
+
+/** The last response on a socket, after any interim 100 Continue. */
+export function finalResponse(text: string): RawResponse {
+  const last = parseResponses(text).at(-1);
+  if (last === undefined || last.status === 100) throw new Error(`No final response: ${text}`);
+  return last;
 }
 
 const errorEnvelope = z.strictObject({

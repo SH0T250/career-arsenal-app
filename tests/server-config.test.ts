@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { DATA_ROOT_MARKER, DEFAULT_PORT, loadConfig } from "../arsenal/src/server/config.ts";
 
 const made: string[] = [];
@@ -52,7 +52,15 @@ describe("data root precedence", () => {
     const { repo, engine } = fakeRepo();
     // A folder with the marker's name: it exists, but reading it fails.
     mkdirSync(join(engine, DATA_ROOT_MARKER));
-    expect(loadConfig({}, repo).dataRoot).toBe(engine);
+    const spies = (["log", "error", "warn", "info", "debug"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => undefined),
+    );
+    try {
+      expect(loadConfig({}, repo).dataRoot).toBe(engine);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 
   it("resolves a relative variable from the engine folder, like the engine does", () => {
