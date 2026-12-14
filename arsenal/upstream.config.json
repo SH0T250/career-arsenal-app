@@ -1,0 +1,9 @@
+{
+  "remoteName": "upstream",
+  "remoteUrl": "https://github.com/career-ops-hq/career-ops.git",
+  "tagPrefix": "career-ops-v",
+  "engineDir": "engine",
+  "versionFile": "arsenal/UPSTREAM_VERSION",
+  "prBase": "main",
+  "prTitlePrefix": "Update engine to v"
+}

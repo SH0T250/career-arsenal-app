@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+coverage/
+dist/
+
+# Secrets. .env.example is the empty template and stays in git.
+.env
+.env.*
+!.env.example
+
+# User data. Real job-search files stay on the machine.
+# Leading slashes anchor these to the repository root so the committed
+# fictional dataset under demo/ is not ignored.
+/data/
+/reports/
+/output/
+/jds/
+/cv.md
+/portals.yml
+
+# Operating system and editor noise
+.DS_Store
+*.log

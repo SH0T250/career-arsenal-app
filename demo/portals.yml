@@ -1,0 +1,15 @@
+# career-arsenal-demo-seed
+# Fictional boards. Every company is disabled and points at example.com.
+title_filter:
+  positive:
+    - engineer
+    - analyst
+  negative: []
+
+tracked_companies:
+  - name: Northwind Labs
+    careers_url: https://jobs.example.com/northwind
+    enabled: false
+  - name: Paper Lantern Studio
+    careers_url: https://jobs.example.com/paper-lantern
+    enabled: false

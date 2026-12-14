@@ -1,0 +1,16 @@
+# career-arsenal-demo-seed
+name: Quinn Hale
+email: quinn.hale@example.com
+location: Riverton, Exampleland
+timezone: Etc/UTC
+target_roles:
+  - Platform Engineer
+  - Product Analyst
+  - Data Engineer
+salary_target:
+  min: 90000
+  max: 120000
+  currency: USD
+narrative: >
+  Fictional candidate used to exercise the data contract.
+  The employers, roles, and people in this demo are not real.

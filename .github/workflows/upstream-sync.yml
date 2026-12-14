@@ -1,0 +1,187 @@
+name: Upstream sync
+
+# Monday 14:00 UTC, plus a manual run. The manual run can be a dry run.
+# This file starts working after it is on main. pull_request does not run it.
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report the decision only. Do not open a pull request.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      branch: ${{ steps.plan.outputs.branch }}
+      current: ${{ steps.plan.outputs.current }}
+      latest: ${{ steps.plan.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node arsenal/scripts/upstream-sync.ts --dry-run
+          else
+            node arsenal/scripts/upstream-sync.ts --plan
+          fi
+
+  prepare:
+    name: Prepare branch
+    needs: plan
+    if: needs.plan.outputs.action == 'open-pr' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Keep checkout line endings as LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Import the newer release onto a sync branch
+        env:
+          APPLY_UPSTREAM_SYNC: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: node arsenal/scripts/upstream-sync.ts --apply
+
+  check:
+    name: check (${{ matrix.os }})
+    needs: [plan, prepare]
+    if: needs.plan.outputs.action == 'open-pr' && needs.prepare.result == 'success'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Keep checkout line endings as LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.branch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - id: tests
+        run: npm run check
+      - name: Record the result
+        if: always()
+        run: |
+          if [ "${{ steps.tests.outcome }}" = "success" ]; then
+            echo "check (${{ matrix.os }}): passed" > "$RUNNER_TEMP/summary.txt"
+          else
+            echo "check (${{ matrix.os }}): failed" > "$RUNNER_TEMP/summary.txt"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/summary.txt
+
+  engine:
+    name: engine (${{ matrix.os }}, ${{ matrix.shard }}/2)
+    needs: [plan, prepare]
+    if: needs.plan.outputs.action == 'open-pr' && needs.prepare.result == 'success'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        shard: ["1", "2"]
+    steps:
+      - name: Keep checkout line endings as LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.branch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: tests
+        working-directory: engine
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          npm install --ignore-scripts
+          node test-all.mjs --quick --shard ${{ matrix.shard }}/2
+      - name: Record the result
+        if: always()
+        run: |
+          if [ "${{ steps.tests.outcome }}" = "success" ]; then
+            echo "engine (${{ matrix.os }}, ${{ matrix.shard }}/2): passed" > "$RUNNER_TEMP/summary.txt"
+          else
+            echo "engine (${{ matrix.os }}, ${{ matrix.shard }}/2): failed" > "$RUNNER_TEMP/summary.txt"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-engine-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/summary.txt
+
+  report:
+    name: Open pull request
+    needs: [plan, prepare, check, engine]
+    if: always() && needs.plan.outputs.action == 'open-pr' && needs.prepare.result == 'success' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: summaries
+      - name: Collect test summaries
+        run: find summaries -name summary.txt -print0 | xargs -0 -r cat | sort > sync-summary.txt
+      - name: Open the pull request with the test results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node arsenal/scripts/upstream-sync.ts --open-pr \
+            --latest "${{ needs.plan.outputs.latest }}" \
+            --summary sync-summary.txt
