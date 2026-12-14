@@ -4,9 +4,15 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { readJson, sendJson, startServer, type RunningServer } from "../arsenal/src/server/app.ts";
-import { safeRelativePath } from "../arsenal/src/server/security.ts";
-import { rawRequest, writeHeaders } from "./http-client.ts";
+import {
+  HttpError,
+  readJson,
+  sendJson,
+  startServer,
+  type RunningServer,
+} from "../arsenal/src/server/app.ts";
+import { CONTENT_SECURITY_POLICY, safeRelativePath } from "../arsenal/src/server/security.ts";
+import { expectError, openSocket, rawRequest, writeHeaders } from "./http-client.ts";
 
 const SECRET = "OUTSIDE-SECRET-7f3a";
 const BODY_CAP = 1024;
@@ -36,8 +42,10 @@ beforeAll(async () => {
   try {
     symlinkSync(join(outside, "secret.txt"), join(pub, "leak.txt"), "file");
     fileLinkMade = true;
-  } catch {
-    // File symlinks need Developer Mode or admin on Windows. The junction case still runs.
+  } catch (error) {
+    // File symlinks need Developer Mode or admin on Windows. Any other failure is a real error.
+    if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM")
+      throw error;
   }
   server = await startServer({
     port: 0,
@@ -56,6 +64,13 @@ beforeAll(async () => {
           throw new Error(`internal failure ${SECRET}`);
         },
       },
+      {
+        method: "GET",
+        path: "/api/bad-status",
+        handler: () => {
+          throw new HttpError(1000, "teapot", "A route used a status Node cannot send.");
+        },
+      },
     ],
   });
   port = server.port;
@@ -66,12 +81,9 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function errorCode(body: string): string {
-  return (JSON.parse(body) as { error: { code: string } }).error.code;
-}
-
 describe("SEC1: loopback only", () => {
-  it("listens on 127.0.0.1", () => {
+  it("is bound to 127.0.0.1 by the operating system", () => {
+    expect(server.server.address()).toEqual({ address: "127.0.0.1", family: "IPv4", port });
     expect(server.url).toBe(`http://127.0.0.1:${port}`);
   });
 
@@ -79,7 +91,7 @@ describe("SEC1: loopback only", () => {
     .flat()
     .find((info) => info && info.family === "IPv4" && !info.internal)?.address;
 
-  it.skipIf(!external)("refuses a connection on a non-loopback address", async () => {
+  it.skipIf(!external)("refuses a connection on a non-loopback address", async (ctx) => {
     const outcome = await new Promise<string>((resolve) => {
       const socket = connect({ host: external ?? "", port });
       socket.setTimeout(1000);
@@ -91,9 +103,11 @@ describe("SEC1: loopback only", () => {
         socket.destroy();
         resolve("timeout");
       });
-      socket.on("error", () => resolve("refused"));
+      socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "error"));
     });
     expect(outcome).not.toBe("connected");
+    // A firewall that drops the packet proves nothing either way.
+    if (outcome !== "ECONNREFUSED") ctx.skip();
   });
 });
 
@@ -111,19 +125,32 @@ describe("SEC2: Host allow-list blocks DNS rebinding", () => {
     () => "localhost",
   ])("refuses a rebound or wrong Host (%#)", async (host) => {
     const res = await rawRequest(port, { headers: { host: host() } });
-    expect(res.status).toBe(403);
-    expect(errorCode(res.body)).toBe("host_not_allowed");
+    expectError(res, 403, "host_not_allowed");
     expect(res.body).not.toContain("Quinn Hale");
   });
 
-  it("refuses a rebound Host on writes too", async () => {
+  it("refuses a rebound Host on writes even when the Origin matches it", async () => {
     const res = await rawRequest(port, {
       method: "POST",
       path: "/api/echo",
-      headers: { ...writeHeaders(port), host: `attacker.example:${port}` },
+      headers: {
+        ...writeHeaders(port),
+        host: `attacker.example:${port}`,
+        origin: `http://attacker.example:${port}`,
+      },
       body: "{}",
     });
-    expect(res.status).toBe(403);
+    expectError(res, 403, "host_not_allowed");
+  });
+
+  it("refuses a request with a second, conflicting Host line", async () => {
+    const socket = openSocket(port);
+    socket.write(
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nHost: attacker.example\r\nConnection: close\r\n\r\n`,
+    );
+    await socket.closed;
+    expect(socket.text()).toMatch(/^HTTP\/1\.1 403 /);
+    expect(socket.text()).toContain('"code":"host_not_allowed"');
   });
 });
 
@@ -140,23 +167,23 @@ describe("SEC3: writes need same Origin and X-Dashboard", () => {
   });
 
   it.each([
-    ["a cross-origin page", { origin: "http://attacker.example" }],
-    ["an opaque origin", { origin: "null" }],
-    ["no Origin header", { origin: undefined }],
-  ])("refuses a write from %s", async (_label, override) => {
-    const headers: OutgoingHttpHeaders = { ...writeHeaders(port), ...override };
-    if (override.origin === undefined) delete headers.origin;
+    ["a cross-origin page", () => "http://attacker.example"],
+    ["the same host on another port", () => `http://127.0.0.1:${port + 1}`],
+    ["the same host over https", () => `https://127.0.0.1:${port}`],
+    ["an opaque origin", () => "null"],
+    ["no Origin header", () => undefined],
+  ])("refuses a write from %s", async (_label, origin) => {
+    const headers: OutgoingHttpHeaders = { ...writeHeaders(port), origin: origin() };
+    if (headers.origin === undefined) delete headers.origin;
     const res = await rawRequest(port, { method: "POST", path: "/api/echo", headers, body: "{}" });
-    expect(res.status).toBe(403);
-    expect(errorCode(res.body)).toBe("origin_not_allowed");
+    expectError(res, 403, "origin_not_allowed");
   });
 
   it.each([undefined, "0", "true"])("refuses a write with X-Dashboard %s", async (value) => {
     const headers: OutgoingHttpHeaders = { ...writeHeaders(port), "x-dashboard": value };
     if (value === undefined) delete headers["x-dashboard"];
     const res = await rawRequest(port, { method: "POST", path: "/api/echo", headers, body: "{}" });
-    expect(res.status).toBe(403);
-    expect(errorCode(res.body)).toBe("missing_dashboard_header");
+    expectError(res, 403, "missing_dashboard_header");
   });
 
   it.each(["PUT", "DELETE", "PATCH", "OPTIONS"])("treats %s as a write", async (method) => {
@@ -175,18 +202,16 @@ describe("SEC4: body caps count bytes", () => {
     });
   }
 
-  it("refuses a body over the cap", async () => {
+  it("refuses a chunked body over the cap", async () => {
     const res = await post(JSON.stringify({ text: "a".repeat(BODY_CAP * 2) }));
-    expect(res.status).toBe(413);
-    expect(errorCode(res.body)).toBe("body_too_large");
+    expectError(res, 413, "body_too_large");
   });
 
   it("counts bytes, not characters", async () => {
     // 600 characters, 1200 bytes in UTF-8.
     const text = JSON.stringify("\u00e9".repeat(600));
     expect(text.length).toBeLessThan(BODY_CAP);
-    const res = await post(text);
-    expect(res.status).toBe(413);
+    expectError(await post(text), 413, "body_too_large");
   });
 
   it("stops a chunked body with no length header", async () => {
@@ -194,29 +219,97 @@ describe("SEC4: body caps count bytes", () => {
     const res = await post(['{"t":"', chunk, chunk, chunk, '"}'], {
       "transfer-encoding": "chunked",
     });
-    expect(res.status).toBe(413);
+    expectError(res, 413, "body_too_large");
+  });
+
+  it("accepts a body of exactly the cap", async () => {
+    const text = JSON.stringify("a".repeat(BODY_CAP - 2));
+    expect(Buffer.byteLength(text)).toBe(BODY_CAP);
+    const res = await post(text, { "content-length": String(BODY_CAP) });
+    expect(res.status).toBe(200);
+  });
+
+  /** A POST head that passes every gate, with these extra header lines. */
+  function writeHead(extra: string): string {
+    return (
+      `POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\n` +
+      `X-Dashboard: 1\r\nContent-Type: application/json\r\nConnection: close\r\n${extra}\r\n`
+    );
+  }
+
+  it("refuses an oversized declared length before any body is sent", async () => {
+    const socket = openSocket(port);
+    socket.write(writeHead(`Content-Length: ${BODY_CAP * 5}\r\n`));
+    const text = await socket.waitFor(/body_too_large/);
+    socket.destroy();
+    expect(text).toMatch(/^HTTP\/1\.1 413 /);
+  });
+
+  it("sends 100 Continue only after the gates and the declared size pass", async () => {
+    const good = openSocket(port);
+    good.write(writeHead("Expect: 100-continue\r\nContent-Length: 2\r\n"));
+    await good.waitFor(/^HTTP\/1\.1 100 Continue/);
+    good.write("{}");
+    await good.closed;
+    expect(good.text()).toContain("HTTP/1.1 200 OK");
+
+    const crossSite = openSocket(port);
+    crossSite.write(
+      writeHead("Expect: 100-continue\r\nContent-Length: 2\r\n").replace(
+        `Origin: http://127.0.0.1:${port}`,
+        "Origin: http://attacker.example",
+      ),
+    );
+    await crossSite.closed;
+    expect(crossSite.text()).toMatch(/^HTTP\/1\.1 403 /);
+    expect(crossSite.text()).not.toContain("100 Continue");
+
+    const big = openSocket(port);
+    big.write(writeHead(`Expect: 100-continue\r\nContent-Length: ${BODY_CAP * 5}\r\n`));
+    await big.waitFor(/body_too_large/);
+    big.destroy();
+    expect(big.text()).toMatch(/^HTTP\/1\.1 413 /);
   });
 
   it("returns the error envelope for bad JSON without echoing the body", async () => {
     const res = await post(`{"token": "${SECRET}"`);
-    expect(res.status).toBe(400);
-    expect(errorCode(res.body)).toBe("bad_json");
+    expectError(res, 400, "bad_json");
     expect(res.body).not.toContain(SECRET);
   });
 });
 
-describe("SEC5: CSP and no-store on every response", () => {
+describe("SEC5: security headers on every application response", () => {
   it.each([
-    ["a page", "/", {}],
-    ["a missing file", "/nope.html", {}],
-    ["an API error", "/api/nope", {}],
-    ["a refused host", "/", { host: "attacker.example" }],
-  ])("sets both on %s", async (_label, path, headers) => {
+    ["a page", "/", {}, 200],
+    ["a missing file", "/nope.html", {}, 404],
+    ["a bad path", "/%2e%2e/x", {}, 400],
+    ["an API error", "/api/nope", {}, 404],
+    ["a server error", "/api/boom", {}, 500],
+    ["a refused host", "/", { host: "attacker.example" }, 403],
+  ])("sets all of them on %s", async (_label, path, headers, status) => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const res = await rawRequest(port, { path, headers });
-    expect(res.headers["content-security-policy"]).toContain("default-src 'self'");
-    expect(res.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    spy.mockRestore();
+    expect(res.status).toBe(status);
+    expect(res.headers["content-security-policy"]).toBe(CONTENT_SECURITY_POLICY);
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["referrer-policy"]).toBe("no-referrer");
+  });
+
+  it("keeps every documented CSP rule", () => {
+    for (const rule of [
+      "default-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ]) {
+      expect(CONTENT_SECURITY_POLICY.split("; ")).toContain(rule);
+    }
   });
 });
 
@@ -241,28 +334,27 @@ describe("SEC6 and SEC9: files stay inside the served folder", () => {
     "/index.html::$DATA",
     "/%e0%a4%a",
     "http://attacker.example/secret.txt",
-  ])("refuses %s", async (path) => {
+  ])("refuses %s as a bad path", async (path) => {
     const res = await rawRequest(port, { path });
-    expect([400, 404]).toContain(res.status);
+    expectError(res, 400, "bad_path");
     expect(res.body).not.toContain(SECRET);
-    expect(res.headers["content-type"]).toContain("application/json");
   });
 
   it("refuses a junction or folder symlink that points outside", async () => {
     const res = await rawRequest(port, { path: "/escape/secret.txt" });
-    expect(res.status).toBe(404);
+    expectError(res, 404, "not_found");
     expect(res.body).not.toContain(SECRET);
   });
 
   it("refuses a file symlink that points outside", async (ctx) => {
     if (!fileLinkMade) ctx.skip();
     const res = await rawRequest(port, { path: "/leak.txt" });
-    expect(res.status).toBe(404);
+    expectError(res, 404, "not_found");
     expect(res.body).not.toContain(SECRET);
   });
 
   it("does not serve a folder", async () => {
-    expect((await rawRequest(port, { path: "/sub" })).status).toBe(404);
+    expectError(await rawRequest(port, { path: "/sub" }), 404, "not_found");
   });
 
   it.each([
@@ -282,7 +374,7 @@ describe("SEC6 and SEC9: files stay inside the served folder", () => {
 describe("errors and logging", () => {
   it("answers unknown endpoints with the JSON envelope", async () => {
     const res = await rawRequest(port, { path: "/api/nope" });
-    expect(res.status).toBe(404);
+    expectError(res, 404, "not_found");
     expect(JSON.parse(res.body)).toEqual({
       ok: false,
       error: { code: "not_found", message: "No such endpoint." },
@@ -298,8 +390,7 @@ describe("errors and logging", () => {
         path: "/api/boom",
         headers: { authorization: `Bearer ${SECRET}`, cookie: `s=${SECRET}` },
       });
-      expect(crash.status).toBe(500);
-      expect(errorCode(crash.body)).toBe("internal");
+      expectError(crash, 500, "internal");
       expect(crash.body).not.toContain(SECRET);
       await rawRequest(port, {
         method: "POST",
@@ -314,6 +405,26 @@ describe("errors and logging", () => {
       expect(logged).not.toContain(SECRET);
     } finally {
       for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it("turns a status Node cannot send into a 500 instead of crashing", async () => {
+    expectError(await rawRequest(port, { path: "/api/bad-status" }), 500, "teapot");
+  });
+
+  it("logs fixed labels, not the request path or a file error message", async () => {
+    const missing = await startServer({ port: 0, staticDir: join(dir, "does-not-exist") });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const res = await rawRequest(missing.port, { path: `/${SECRET}/notes.txt` });
+      expectError(res, 500, "internal");
+      const logged = spy.mock.calls.flat().map(String).join("\n");
+      expect(logged).toBe("Request failed: static file Error ENOENT");
+      expect(logged).not.toContain(SECRET);
+      expect(logged).not.toContain(dir);
+    } finally {
+      spy.mockRestore();
+      await missing.close();
     }
   });
 });

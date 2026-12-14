@@ -259,23 +259,25 @@ Then open `http://127.0.0.1:7777` in a browser. You see a placeholder page. `htt
 
 All of it lives in `arsenal/src/server/`, plus a start script and one placeholder page.
 
-1. **One config module** (`config.ts`). It is the only file that reads the environment for the server. It checks `PORT` with Zod and turns a bad value into a clear message that names the setting but never repeats the value. It also finds the data root, the folder that holds your tracker and notes, using the same order the engine uses, so the dashboard and the engine always read the same folder:
+1. **One config module** (`config.ts`). It is the only file that reads the environment for the server. It checks `PORT` with Zod and turns a bad value into a clear message that names the setting but never repeats the value. `PORT=80` is refused with its own reason: browsers leave `:80` out of the address they send, so the exact-port checks below would refuse every page. It also finds the data root, the folder that holds your tracker and notes, using the same order the engine uses, so the dashboard and the engine read the same folder:
    1. `CAREER_OPS_ROOT`, if set.
    2. Else `CAREER_OPS_DATA_DIR`, if set.
-   3. Else the text inside a marker file named `.career-ops-data` in `engine/`.
+   3. Else the text inside a marker file named `.career-ops-data` in `engine/`. A marker that cannot be read, or holds only blanks, is ignored, as the engine does.
    4. Else the `engine/` folder itself.
 
    A relative path is resolved from `engine/`, the same as the engine does. These variable names are the engine's own names, explained in Section 0.
 
+   This is a supported subset of the engine's rule, not a full copy. The engine has two more rules for when it runs as a Claude Code plugin install: it refuses a data root inside the plugin's folder, and it falls back to a folder in your home directory. This app always runs from a git checkout, never from a plugin install, so those two rules are left out. The tests cover the four steps above and the unreadable marker.
+
 2. **Small check functions** (`security.ts`). Each one answers one yes or no question, such as "is this Host one of ours?". They take plain values and return plain values, so a test can call them without a server.
 
-3. **The server factory** (`app.ts`). A factory is a function that builds something. `startServer` builds the server, runs the checks on every request, and listens on 127.0.0.1 only. The address is written in code, not read from a setting, so no setting can open it to the network.
+3. **The server factory** (`app.ts`). A factory is a function that builds something. `startServer` builds the server, runs the checks on every request, and listens on 127.0.0.1 only. The address is written in code, not read from a setting, so no setting can open it to the network. It also sets time limits suited to a local service: 10 seconds to send the headers, 30 seconds to send the whole request, and 60 seconds of silence before a connection is dropped. Node's own defaults allow minutes and never drop a silent connection.
 
-4. **A JSON body reader** with a cap in bytes, and **one error shape**. Every error comes back as `{"ok":false,"error":{"code":"...","message":"..."}}`, so the future pages need one way to show a problem.
+4. **A JSON body reader** with a cap in bytes, and **one error shape**. Every error the app itself writes comes back as `{"ok":false,"error":{"code":"...","message":"..."}}`, so the future pages need one way to show a problem. A few errors are written by Node before the app sees the request at all: text that is not valid HTTP, headers that are too large, a request that runs past the time limits, or an `Expect` header with a value other than `100-continue`. Those get Node's short plain reply, without the JSON shape or the security headers. None of them carries data.
 
 5. **A confined file helper** (`files.ts`). Confined means "kept inside one folder". It serves the placeholder page today, and later pull requests reuse it for resumes and documents.
 
-6. **Graceful shutdown.** Ctrl+C or a stop signal makes the server stop taking new requests, finish the ones already running, and then exit.
+6. **Graceful shutdown.** Ctrl+C or a stop signal makes the server stop taking new connections, finish the requests already running, and then exit. A new request that arrives on a connection that was already open gets `503 shutting_down`.
 
 7. **`npm start`**, one command to run it.
 
@@ -284,12 +286,13 @@ All of it lives in `arsenal/src/server/`, plus a start script and one placeholde
 Picture a guard desk with a fixed list of questions. A request must pass each one in order. The first "no" ends it with a JSON error.
 
 1. **Security headers are attached first**, so even a refused request carries them. They are described below.
-2. **Which name did you use to reach me?** The browser puts the server name it was asked for in the `Host` header. It must be `localhost`, `127.0.0.1`, or `[::1]`, plus our exact port. Anything else gets `403 host_not_allowed`.
+2. **Which name did you use to reach me?** The browser puts the server name it was asked for in the `Host` header. There must be exactly one, and it must be `localhost`, `127.0.0.1`, or `[::1]`, plus our exact port. Anything else gets `403 host_not_allowed`. (Node keeps only the first of two `Host` lines in its usual header list, so the server reads every line to catch a second one.)
 3. **Is it a write?** A `GET` or `HEAD` skips to step 6.
 4. **Which page sent it?** For a write, the browser puts the sending page's address in the `Origin` header. It must be this same server. A page on another site, an empty origin, or no origin at all gets `403 origin_not_allowed`.
 5. **Does it carry the dashboard's own header?** A write must send `X-Dashboard: 1`. Without it: `403 missing_dashboard_header`.
-6. **Which endpoint?** A known endpoint runs. An endpoint that reads a body calls the JSON reader with its own cap. Too many bytes gets `413 body_too_large`. Text that is not JSON gets `400 bad_json`.
-7. **Otherwise it is a file request.** The path is decoded and checked, then the file's real location is checked. A bad path gets `400 bad_path`. A missing file, a folder, or a file whose real location is outside the folder gets `404 not_found`.
+6. **Is the server stopping?** Then `503 shutting_down`, and the connection is closed.
+7. **Which endpoint?** A known endpoint runs. An endpoint that reads a body calls the JSON reader with its own cap. A declared size over the cap, or too many bytes as they arrive, gets `413 body_too_large`. Text that is not JSON gets `400 bad_json`. An unknown write, or any unknown path under `/api/`, gets `404 not_found` here and never reaches the file lookup.
+8. **Otherwise it is a file request.** The path is decoded and checked, then the file's real location is checked. A bad path gets `400 bad_path`. A missing file, a folder, or a file whose real location is outside the folder gets `404 not_found`.
 
 ```text
 browser request
@@ -307,7 +310,11 @@ browser request
      | yes                                |
      +------------------------------------+
      |
+ server stopping? --yes--> 503
+     | no
  known endpoint? --yes--> run it (body capped in bytes, 413 if over)
+     | no
+ a write, or under /api/? --yes--> 404
      | no
  safe path? -----no-----> 400
      | yes
@@ -322,21 +329,23 @@ browser request
 
 **Zod at the boundary.** A boundary is where outside data enters the program, here the environment variables. TypeScript checks shapes only while you write the code. Zod checks the real value when the program runs. `PORT=abc` or `PORT=70000` stops the server with a clear message instead of a confusing crash later.
 
-**127.0.0.1 only.** Listening on every network address (`0.0.0.0`) would let anyone on the same Wi-Fi reach your job search. Loopback means the operating system itself refuses those connections. A test connects to the machine's network address and checks that it is refused.
+**127.0.0.1 only.** Listening on every network address (`0.0.0.0`) would let anyone on the same Wi-Fi reach your job search. Loopback means the operating system itself refuses those connections. A test asks the operating system which address the server is really bound to and checks it is `127.0.0.1`. A second test connects to the machine's network address and counts only a clear "connection refused" as a pass. If a firewall silently drops the attempt instead, that proves nothing, so the test is skipped rather than passed.
 
 **A Host allow-list against DNS rebinding.** DNS is the internet's phone book: it turns a name like `attacker.example` into an address. In a DNS rebinding attack, a site you visit first points its name at its own server, then quickly changes the phone book entry to `127.0.0.1`. Your browser still thinks it is talking to `attacker.example`, so it lets that page read the answers, but the requests now land on your computer. The one thing the attacker cannot change is the `Host` header: the browser still writes `attacker.example` there. So the server answers only when `Host` is one of the loopback names with our port. Tests send a rebound Host and check for `403`.
 
 **A custom header instead of CSRF tokens.** CSRF (cross-site request forgery) is when another site makes your browser send a write to this server. The classic defense is a CSRF token: a secret value the server hands to its own page, which the page sends back on every write. That needs storage, expiry, and a way to hand the token out. Browsers already offer something simpler. A page on another site cannot add a custom header such as `X-Dashboard` without first asking permission in a preflight, a small "may I?" request the browser sends ahead of time. This server never says yes, so the real write is never sent. The `Origin` check is a second lock on the same door. Both are required.
 
-**Byte caps, not character caps.** One character can be up to four bytes. A cap that counts characters lets through a body up to four times larger than intended. The reader counts bytes as they arrive and stops as soon as the cap is passed. It also refuses early when the declared size is already too large. A test sends 600 accented letters, which is 600 characters but 1,200 bytes, against a 1,024 byte cap and expects `413`.
+**Byte caps, not character caps.** One character can be up to four bytes. A cap that counts characters lets through a body up to four times larger than intended. The reader counts bytes as they arrive and stops as soon as the cap is passed. It also refuses early when the declared size (the `Content-Length` header) is already too large, before any body is sent. A test sends 600 accented letters, which is 600 characters but 1,200 bytes, against a 1,024 byte cap and expects `413`. Another declares 5,120 bytes, sends no body, and expects `413` at once.
+
+A client can also send `Expect: 100-continue`, which means "may I send the body?". Node normally answers yes by itself before the app sees the request. This server answers instead: it says yes only after the Host, Origin, and `X-Dashboard` checks and the declared-size check pass, so a refused request never gets invited to upload.
 
 **Realpath confinement for files.** Checking the path text is not enough. A link inside the folder can point anywhere, and the text `/escape/secret.txt` looks innocent. `realpath` asks the operating system for the true final location after following every link and junction. The server serves the file only if that true location is still inside the true folder. Before that, the path text itself is refused if it contains `..`, encoded forms such as `%2e%2e`, double encoding such as `%252e`, a backslash, a NUL byte (a hidden character that once tricked file APIs into cutting a name short), a colon (Windows drive letters like `C:` and hidden stream names use one), or a full web address. Refused means refused. The server never tries to "fix" a bad path, because a repair step is where tricks slip through. A file outside the folder gets the same `404` as a file that does not exist, so a probe learns nothing.
 
-**CSP and no-store on every response.** CSP (Content-Security-Policy) is a header that tells the browser what a page may load: here only files from this same server, plus inline styles and `data:` images for the design shell. It also forbids plugins, framing the page inside another site, and sending forms elsewhere. If a bug ever let text from a job posting run as code, the browser would still refuse to load scripts from anywhere else. `Cache-Control: no-store` tells the browser not to keep copies of your job search on disk. `X-Content-Type-Options: nosniff` stops the browser from guessing a file is code. `Referrer-Policy: no-referrer` stops it from telling other sites which page you came from.
+**CSP and no-store on every response the app writes.** CSP (Content-Security-Policy) is a header that tells the browser what a page may load: here only files from this same server, plus inline styles and `data:` images for the design shell. It also forbids plugins, framing the page inside another site, and sending forms elsewhere. If a bug ever let text from a job posting run as code, the browser would still refuse to load scripts from anywhere else. `Cache-Control: no-store` tells the browser not to keep copies of your job search on disk. `X-Content-Type-Options: nosniff` stops the browser from guessing a file is code. `Referrer-Policy: no-referrer` stops it from telling other sites which page you came from.
 
-**No secret logging.** A log is the text a program prints while it runs. Logs get copied into bug reports and screenshots. The server prints one line when it starts and two when it stops. When something breaks, it prints the method, the path without the query string, and the error's type, never headers, bodies, error messages, or environment values. Error messages are left out on purpose: the JSON parser quotes the body it failed on. A test sends a fake secret in a header, a cookie, and a body, then checks that nothing printed contains it.
+**No secret logging.** A log is the text a program prints while it runs. Logs get copied into bug reports and screenshots. The server prints one line when it starts and two when it stops. When something breaks, it prints a fixed label (the endpoint as written in the code, or `static file`), the error's type, and a system error code such as `ENOENT` when there is one. It never prints the path the browser asked for, headers, bodies, error messages, or environment values. The requested path is left out because a path segment can hold private text. Error messages are left out because the JSON parser quotes the body it failed on and file errors quote full folder paths. For the same reason, a marker file that cannot be read is ignored instead of crashing with its path, and a startup failure other than "port in use" prints only its code. Tests send a fake secret in a header, a cookie, a body, and a requested path, then check that nothing printed contains it.
 
-**Graceful shutdown.** Stopping at once could cut a save in half. `close` stops accepting new connections, closes idle ones, lets running requests finish, and after five seconds closes anything left. The start script listens for SIGINT (Ctrl+C) and SIGTERM (the polite "please stop" a system sends).
+**Graceful shutdown.** Stopping at once could cut a save in half. `close` stops accepting new connections, closes idle ones, lets running requests finish, and after five seconds closes anything left. A connection that was already open can still deliver one more request during that time. It gets `503 shutting_down` instead of running. Calling `close` twice is safe: both calls get the same result. The start script listens for SIGINT (Ctrl+C) and SIGTERM (the polite "please stop" a system sends). Its listeners stay on during the drain, so pressing Ctrl+C a second time is ignored instead of killing the process halfway. If the shutdown itself fails, it says so and exits with code 1.
 
 **A clear "port in use" message.** If another program already uses the port, the server says so in plain words and exits with code 1, instead of printing a long error.
 
@@ -344,11 +353,11 @@ browser request
 
 The tests start a real server on port 0, which means "any free port", and send real HTTP requests to it. They do not peek inside the code. They check what a browser or an attacker would see: the status code, the headers, and whether a secret ever appears in a response.
 
-- `tests/server-security.test.ts`: one group per security rule. Loopback only. Rebound and wrong Host names refused on reads and writes. Cross-origin, opaque, and missing Origin refused. Missing or wrong `X-Dashboard` refused. Oversize bodies refused, counted in bytes, with and without a declared size. Bad JSON refused without echoing it. CSP and no-store on pages, errors, and refusals. Fourteen kinds of path climbing refused. A junction (Windows) or folder symlink (macOS and Linux) that points outside refused, while one that points inside still works. A file symlink that points outside refused (skipped only where the system will not create one). Nothing secret logged.
-- `tests/server-config.test.ts`: the data root order, step by step, and the `PORT` rules.
-- `tests/server-lifecycle.test.ts`: shutdown finishes an open request and refuses new ones, the port-in-use message, and `npm start` itself: it serves `/api/health` and, outside Windows, stops cleanly on SIGTERM. Windows has no catchable SIGTERM, so there the test only checks that it starts and serves.
+- `tests/server-security.test.ts`: one group per security rule. Bound to loopback. Rebound and wrong Host names refused on reads and writes, including a rebound write whose Origin matches its Host, and a request with two Host lines. Cross-origin, other-port, `https`, opaque, and missing Origin refused. Missing or wrong `X-Dashboard` refused. Oversize bodies refused, counted in bytes: chunked, multibyte, and an oversize declared size with no body. A body of exactly the cap accepted. `100 Continue` sent only after the checks pass. Bad JSON refused without echoing it. All four security headers and the full CSP on pages, missing files, bad paths, API errors, server errors, and refusals. Fourteen kinds of path climbing refused with `400 bad_path`. A junction (Windows) or folder symlink (macOS and Linux) that points outside refused with `404`, while one that points inside still works. A file symlink that points outside refused (skipped only on Windows when it lacks the right to create one). A bad status from a route becomes `500`. Nothing secret logged. Every error is checked against the full JSON shape.
+- `tests/server-config.test.ts`: the data root order, step by step, an unreadable marker, and the `PORT` rules, including `PORT=80`.
+- `tests/server-lifecycle.test.ts`: shutdown finishes an open request and refuses new connections, a request on an already open connection during shutdown gets `503`, `close` twice, a runtime server error is logged, the time limits (a silent client is dropped), the port-in-use message, and the real `npm start` command: it serves `/api/health`, prints the port-in-use message, and, outside Windows, drains on SIGTERM, ignores a second SIGTERM, and exits 0. Windows has no catchable SIGTERM, so there that one test is skipped. The test always ends the started process, even when a check fails.
 
-The test for links was also checked the other way: with the realpath check removed on purpose, those tests fail.
+The tests were also checked the other way: with each fix removed on purpose, its test fails. That was done for the realpath check, the shutdown port, the time limit, the Host and `100 Continue` checks, the declared-size check, the log labels, the marker, `close` twice, the runtime error log, the status check, and `PORT=80`.
 
 ### How to explain it in an interview
 
@@ -364,7 +373,10 @@ The test for links was also checked the other way: with the realpath check remov
 - Inline styles are still allowed by the CSP, as in the original app, so the design shell can land. Removing them is a later hardening item.
 - Writes must send an `Origin` header, even from tools such as curl. Browsers always send it on writes, so the dashboard is not affected.
 - A link that points somewhere inside the served folder is allowed. Only the real final location matters.
-- There is one small known gap, noted in the code: a link swapped in at the exact moment between the location check and opening the file is not checked again. On a single-user computer that needs an attacker who can already write to your folders.
+- Two known limits, both noted in `files.ts`. Both need a program that can already write inside the served folder, which is outside what this app defends against (a web page in your browser). Such a program could change the served files directly anyway.
+  1. The server checks where a file really is, then opens it by name. A program that swaps a folder or file for a link in that instant is not caught.
+  2. On Windows, the inside-the-folder check ignores upper and lower case. That is correct for normal Windows folders. Windows can switch a folder to case-sensitive mode. In such a folder, a sibling whose name differs from the served folder only by case could hold a link that looks inside.
+- `PORT=80` is refused. Use any other free port.
 
 ## PR 2. Design shell and Settings
 

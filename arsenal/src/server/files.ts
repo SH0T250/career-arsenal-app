@@ -22,7 +22,7 @@ export function contentTypeFor(path: string): string {
   return CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 }
 
-/** True when child is parent or sits below it. path.relative is case-insensitive on Windows. */
+/** True when child is parent or sits below it. path.relative ignores case on Windows (see below). */
 export function isInside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
@@ -58,7 +58,16 @@ export async function streamConfinedFile(
 ): Promise<boolean> {
   const real = await confinedRealPath(baseDir, relPath);
   if (!real) return false;
-  // shortcut: a link swapped in between realpath and open is not re-checked; fine for a single-user loopback app.
+  // Known limitations, accepted for a single-user app on loopback:
+  // 1. The real location is checked, then the file is opened by name. A program that can
+  //    already write inside the served folder could swap a folder or file for a link in that
+  //    instant. Such a program can already change what the app serves, so this is outside the
+  //    threat model (a web page in the browser).
+  // 2. On Windows, path.relative compares names ignoring case. That is right for default NTFS.
+  //    A folder switched to case-sensitive mode could hold a sibling whose name differs from the
+  //    served folder only by case, and a link to it would look inside. Making that needs write
+  //    access to the folder, the same local attacker as in 1.
+  // shortcut: re-verify the opened handle if this helper ever serves folders other users can write.
   const handle = await open(real, "r").catch(() => null);
   if (!handle) return false;
   try {

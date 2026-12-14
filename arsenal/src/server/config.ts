@@ -21,6 +21,8 @@ export const envSchema = z.object({
       .regex(/^\d{1,5}$/, "PORT must be a whole number")
       .transform(Number)
       .pipe(z.number().int().min(1).max(65535))
+      // Browsers leave :80 out of Host and Origin, so the exact-port checks would refuse every page.
+      .refine((port) => port !== 80, "PORT 80 is not supported, pick another port such as 7777")
       .default(DEFAULT_PORT),
   ),
   CAREER_OPS_ROOT: z.preprocess(blankToUndefined, z.string().trim().optional()),
@@ -35,17 +37,27 @@ export interface ServerConfig {
 }
 
 /**
- * Same rule as the engine, so the dashboard and the engine read one folder:
+ * The engine's order, so the dashboard and the engine read one folder:
  * CAREER_OPS_ROOT, then CAREER_OPS_DATA_DIR, then the marker file in the
- * engine directory, then the engine directory. Relative values resolve from
- * the engine directory.
+ * engine directory (ignored when unreadable or blank, as the engine does),
+ * then the engine directory. Relative values resolve from the engine directory.
+ *
+ * A supported subset of engine/path-resolver.mjs, not a copy: the engine also
+ * refuses roots inside a Claude Code plugin install and falls back to a home
+ * folder when it runs from one. This app runs from a git checkout, never from
+ * a plugin install, so those two rules are left out.
  */
 export function resolveDataRoot(env: z.infer<typeof envSchema>, engineDir: string): string {
   const explicit = env.CAREER_OPS_ROOT ?? env.CAREER_OPS_DATA_DIR;
   if (explicit) return resolve(engineDir, explicit);
   const marker = resolve(engineDir, DATA_ROOT_MARKER);
   if (existsSync(marker)) {
-    const named = readFileSync(marker, "utf8").trim();
+    let named = "";
+    try {
+      named = readFileSync(marker, "utf8").trim();
+    } catch {
+      // Unreadable marker: ignored, like the engine. Its error message would print the full path.
+    }
     if (named) return resolve(engineDir, named);
   }
   return engineDir;
@@ -54,9 +66,12 @@ export function resolveDataRoot(env: z.infer<typeof envSchema>, engineDir: strin
 export function loadConfig(rawEnv: NodeJS.ProcessEnv, repoRoot: string): ServerConfig {
   const parsed = envSchema.safeParse(rawEnv);
   if (!parsed.success) {
-    // Name the variable only. Never echo the value back.
+    // Name the variable and our rule only. Never echo the value back.
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))];
-    throw new Error(`Invalid environment setting: ${names.join(", ")}. See .env.example.`);
+    const portRule = parsed.error.issues.find((issue) => issue.code === "custom")?.message;
+    throw new Error(
+      `Invalid environment setting: ${names.join(", ")}.${portRule ? ` ${portRule}.` : ""} See .env.example.`,
+    );
   }
   const engineDir = resolve(repoRoot, "engine");
   return {

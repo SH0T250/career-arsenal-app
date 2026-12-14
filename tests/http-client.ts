@@ -1,4 +1,7 @@
 import { request, type OutgoingHttpHeaders } from "node:http";
+import { connect } from "node:net";
+import { expect } from "vitest";
+import { z } from "zod";
 
 export interface RawResponse {
   status: number;
@@ -60,4 +63,48 @@ export function writeHeaders(port: number): OutgoingHttpHeaders {
     "x-dashboard": "1",
     "content-type": "application/json",
   };
+}
+
+/**
+ * A bare TCP socket for what an HTTP client will not send: repeated Host lines,
+ * a declared length with no body, or a second request on a connection kept open.
+ */
+export function openSocket(port: number) {
+  const socket = connect({ host: "127.0.0.1", port });
+  let text = "";
+  let ended = false;
+  socket.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+  const closed = new Promise<void>((done) => socket.on("close", () => ((ended = true), done())));
+  socket.on("error", () => undefined);
+  return {
+    write: (data: string): void => void socket.write(data),
+    /** Resolves when the received text matches, or rejects after timeoutMs. */
+    waitFor: (pattern: RegExp, timeoutMs = 3000): Promise<string> =>
+      new Promise((done, fail) => {
+        const started = Date.now();
+        const tick = (): void => {
+          if (pattern.test(text)) done(text);
+          else if (ended || Date.now() - started > timeoutMs)
+            fail(new Error(`No ${pattern} in: ${text}`));
+          else setTimeout(tick, 10);
+        };
+        tick();
+      }),
+    closed,
+    text: (): string => text,
+    destroy: (): void => void socket.destroy(),
+  };
+}
+
+const errorEnvelope = z.strictObject({
+  ok: z.literal(false),
+  error: z.strictObject({ code: z.string(), message: z.string().min(1) }),
+});
+
+/** Asserts the status and the full JSON error envelope. */
+export function expectError(res: RawResponse, status: number, code: string): void {
+  expect(res.status).toBe(status);
+  expect(res.headers["content-type"]).toBe("application/json; charset=utf-8");
+  const parsed: unknown = JSON.parse(res.body);
+  expect(errorEnvelope.parse(parsed).error.code).toBe(code);
 }

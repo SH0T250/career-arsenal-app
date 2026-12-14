@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { streamConfinedFile } from "./files.ts";
 import {
   DASHBOARD_HEADER,
@@ -22,10 +21,14 @@ export class HttpError extends Error {
   constructor(status: number, code: string, message: string) {
     super(message);
     this.name = "HttpError";
-    this.status = status;
+    // writeHead throws on a bad status, so anything that is not a 4xx or 5xx becomes 500.
+    this.status = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
     this.code = code;
   }
 }
+
+/** Time limits for a local service. Node's defaults allow minutes and no idle limit. */
+export const TIMEOUTS = { headersMs: 10_000, requestMs: 30_000, idleMs: 60_000 } as const;
 
 export interface Route {
   method: string;
@@ -36,7 +39,12 @@ export interface Route {
 export interface ServerOptions {
   staticDir: string;
   routes?: readonly Route[];
+  /** Socket inactivity limit. Tests shorten it. */
+  idleTimeoutMs?: number;
 }
+
+/** Requests that sent Expect: 100-continue, waiting for readJson to invite the body. */
+const awaitingContinue = new WeakMap<IncomingMessage, ServerResponse>();
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
@@ -57,6 +65,8 @@ export async function readJson(req: IncomingMessage, maxBytes: number): Promise<
   const tooLarge = new HttpError(413, "body_too_large", `Request body is over ${maxBytes} bytes.`);
   const declared = Number(req.headers["content-length"]);
   if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge;
+  // Only now, with every gate and the declared size passed, invite the body.
+  awaitingContinue.get(req)?.writeContinue();
   // Events, not for-await: leaving a for-await early destroys the socket before the 413 is sent.
   const chunks: Buffer[] = [];
   let size = 0;
@@ -85,8 +95,10 @@ export async function readJson(req: IncomingMessage, maxBytes: number): Promise<
 
 /** The gate every request passes before any route runs. Throws on refusal. */
 export function checkRequest(req: IncomingMessage, port: number): void {
-  const host = req.headers.host;
-  if (host === undefined || !isAllowedHost(host, port)) {
+  // headersDistinct keeps every Host line. Node's req.headers drops all but the first.
+  const hosts = req.headersDistinct.host ?? [];
+  const host = hosts[0];
+  if (hosts.length !== 1 || host === undefined || !isAllowedHost(host, port)) {
     throw new HttpError(403, "host_not_allowed", "Host is not this local server.");
   }
   if (!isWriteMethod(req.method)) return;
@@ -98,16 +110,26 @@ export function checkRequest(req: IncomingMessage, port: number): void {
   }
 }
 
+function findRoute(req: IncomingMessage, options: ServerOptions): Route | undefined {
+  const rawPath = (req.url ?? "").split(/[?#]/, 1)[0] ?? "";
+  return options.routes?.find((r) => r.method === req.method && r.path === rawPath);
+}
+
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   options: ServerOptions,
   port: number,
+  draining: boolean,
 ): Promise<void> {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
   checkRequest(req, port);
+  if (draining) {
+    res.setHeader("Connection", "close");
+    throw new HttpError(503, "shutting_down", "The server is stopping.");
+  }
   const rawPath = (req.url ?? "").split(/[?#]/, 1)[0] ?? "";
-  const route = options.routes?.find((r) => r.method === req.method && r.path === rawPath);
+  const route = findRoute(req, options);
   if (route) return route.handler(req, res);
   if (isWriteMethod(req.method) || rawPath.startsWith("/api/")) {
     throw new HttpError(404, "not_found", "No such endpoint.");
@@ -119,16 +141,38 @@ async function handle(
   }
 }
 
+/** A system error code such as ENOENT, or nothing. Never the message, which can hold a path. */
+function safeCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,40}$/.test(code) ? ` ${code}` : "";
+}
+
 /** Builds the server. Nothing listens until startServer. */
 export function createAppServer(options: ServerOptions): Server {
-  const server = createServer((req, res) => {
-    const port = (server.address() as AddressInfo).port;
-    handle(req, res, options, port).catch((error: unknown) => {
+  const server = createServer();
+  server.headersTimeout = TIMEOUTS.headersMs;
+  server.requestTimeout = TIMEOUTS.requestMs;
+  server.setTimeout(options.idleTimeoutMs ?? TIMEOUTS.idleMs);
+  // Read once at bind time: address() is null as soon as close() starts, while
+  // kept-alive sockets can still deliver requests.
+  let port = 0;
+  server.on("listening", () => {
+    const address = server.address();
+    if (address !== null && typeof address === "object") port = address.port;
+  });
+  const dispatch = (req: IncomingMessage, res: ServerResponse): void => {
+    const draining = !server.listening;
+    // Requests that finish during shutdown release their keep-alive socket at once.
+    res.on("finish", () => {
+      if (!server.listening) setImmediate(() => server.closeIdleConnections());
+    });
+    handle(req, res, options, port, draining).catch((error: unknown) => {
       if (!(error instanceof HttpError)) {
-        // Name and path only: messages can quote bodies, and headers can hold secrets.
+        // Fixed labels only: paths, messages, headers and bodies can all hold private text.
+        const route = findRoute(req, options);
         const name = error instanceof Error ? error.name : "Error";
         console.error(
-          `Request failed: ${req.method ?? "?"} ${(req.url ?? "").split("?")[0]} ${name}`,
+          `Request failed: ${route ? `${route.method} ${route.path}` : "static file"} ${name}${safeCode(error)}`,
         );
       }
       if (res.headersSent) {
@@ -139,10 +183,20 @@ export function createAppServer(options: ServerOptions): Server {
         error instanceof HttpError
           ? error
           : new HttpError(500, "internal", "Something went wrong.");
-      // Node discards an unread body. Close the socket afterwards so it is not reused.
-      if (httpError.status === 413) res.setHeader("Connection", "close");
-      sendError(res, httpError);
+      try {
+        // Node discards an unread body. Close the socket afterwards so it is not reused.
+        if (httpError.status === 413) res.setHeader("Connection", "close");
+        sendError(res, httpError);
+      } catch {
+        res.destroy();
+      }
     });
+  };
+  server.on("request", dispatch);
+  // With this listener Node no longer sends 100 Continue on its own: readJson does, after the gates.
+  server.on("checkContinue", (req: IncomingMessage, res: ServerResponse) => {
+    awaitingContinue.set(req, res);
+    dispatch(req, res);
   });
   return server;
 }
@@ -159,6 +213,8 @@ export class PortInUseError extends Error {
 export interface RunningServer {
   port: number;
   url: string;
+  server: Server;
+  /** Safe to call more than once: every call gets the same promise. */
   close: () => Promise<void>;
 }
 
@@ -167,27 +223,37 @@ export function startServer(
   options: ServerOptions & { port: number; graceMs?: number },
 ): Promise<RunningServer> {
   const server = createAppServer(options);
-  let closing = false;
-  // Requests that finish during shutdown release their keep-alive socket at once.
-  server.on("request", (_req: IncomingMessage, res: ServerResponse) => {
-    res.on("finish", () => {
-      if (closing) setImmediate(() => server.closeIdleConnections());
-    });
-  });
+  let closed: Promise<void> | undefined;
   const close = (): Promise<void> =>
-    new Promise((resolve, reject) => {
-      closing = true;
-      server.close((error) => (error ? reject(error) : resolve()));
+    (closed ??= new Promise((resolve, reject) => {
+      const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
+      timer.unref();
+      server.close((error) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      });
       server.closeIdleConnections();
-      setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000).unref();
-    });
+    }));
   return new Promise((resolve, reject) => {
-    server.once("error", (error: NodeJS.ErrnoException) => {
+    const onStartError = (error: NodeJS.ErrnoException): void => {
       reject(error.code === "EADDRINUSE" ? new PortInUseError(options.port) : error);
-    });
+    };
+    server.once("error", onStartError);
     server.listen(options.port, LOOPBACK_HOST, () => {
-      const port = (server.address() as AddressInfo).port;
-      resolve({ port, url: `http://${LOOPBACK_HOST}:${port}`, close });
+      server.off("error", onStartError);
+      server.on("error", (error) => console.error(`Server error:${safeCode(error) || " unknown"}`));
+      const address = server.address();
+      if (address === null || typeof address !== "object") {
+        reject(new Error("The server did not report its port."));
+        return;
+      }
+      resolve({
+        port: address.port,
+        url: `http://${LOOPBACK_HOST}:${address.port}`,
+        server,
+        close,
+      });
     });
   });
 }
