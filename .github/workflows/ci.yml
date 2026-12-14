@@ -55,14 +55,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-latest is 26.04. This engine's web unit batch exits 1 there
-          # and passes on 24.04 with the same Node and the same npm ci install.
+          # ubuntu-latest is 26.04. This engine's web unit batch is run on 24.04.
+          # Three shards, and two suites at a time, keep that batch from sharing
+          # the machine with a full parallel set.
           - os: ubuntu-24.04
             shard: "1"
-            of: "2"
+            of: "3"
           - os: ubuntu-24.04
             shard: "2"
-            of: "2"
+            of: "3"
+          - os: ubuntu-24.04
+            shard: "3"
+            of: "3"
           - os: macos-latest
             shard: "1"
             of: "2"
@@ -105,6 +109,30 @@ jobs:
           # with EBUSY even though the assertions passed. Skipping the scan of
           # this temp folder leaves the tests themselves unchanged.
           powershell.exe -NoProfile -Command "Add-MpPreference -ExclusionPath '$RUNNER_TEMP\\tmp'"
+      - name: Give this shard its own temp directory
+        run: |
+          shard="${{ matrix.shard }}"
+          mkdir -p "$RUNNER_TEMP/engine-shard-$shard"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            {
+              echo "TEMP=$RUNNER_TEMP\\engine-shard-$shard"
+              echo "TMP=$RUNNER_TEMP\\engine-shard-$shard"
+            } >> "$GITHUB_ENV"
+          else
+            echo "TMPDIR=$RUNNER_TEMP/engine-shard-$shard" >> "$GITHUB_ENV"
+          fi
+      - name: Lower parallelism and keep the web batch output on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          # The suite has no full-output switch. It clips a failed child to
+          # 2000 characters. This require-hook writes that child's full output
+          # before the clip. --jobs 1 cannot be combined with --shard, so 2 is
+          # the lower parallel setting.
+          {
+            echo "CAREER_OPS_TEST_JOBS=2"
+            echo "CAREER_ARSENAL_WEB_BATCH_LOG=$RUNNER_TEMP/web-batch-full.txt"
+            echo "NODE_OPTIONS=--require $GITHUB_WORKSPACE/arsenal/scripts/capture-web-batch.cjs"
+          } >> "$GITHUB_ENV"
       - name: Install the judge
         run: npm ci
       - name: Install engine dependencies
@@ -125,3 +153,11 @@ jobs:
             exit 0
           fi
           node ../arsenal/scripts/judge-engine-log.ts suite.log "$code"
+      - name: Upload the full web batch output
+        if: failure() && matrix.os == 'ubuntu-24.04'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-batch-ubuntu-${{ matrix.shard }}
+          path: ${{ runner.temp }}/web-batch-full.txt
+          retention-days: 7
+          if-no-files-found: ignore

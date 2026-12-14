@@ -124,8 +124,9 @@ describe("sync decisions", () => {
   it("requires every summary to pass on the tested commit", () => {
     const sha = "a".repeat(40);
     const other = "b".repeat(40);
-    expect(SYNC_SUMMARY_LABELS).toHaveLength(10);
-    expect(SYNC_SUMMARY_LABELS).toContain("engine (ubuntu-24.04, 1/2)");
+    expect(SYNC_SUMMARY_LABELS).toHaveLength(11);
+    expect(SYNC_SUMMARY_LABELS).toContain("engine (ubuntu-24.04, 1/3)");
+    expect(SYNC_SUMMARY_LABELS).toContain("engine (ubuntu-24.04, 3/3)");
     expect(SYNC_SUMMARY_LABELS).toContain("engine (windows-latest, 3/3)");
     const lines = SYNC_SUMMARY_LABELS.map((label) => `${sha} ${label}: passed`);
     expect(evaluateSyncSummaries(lines, sha).ok).toBe(true);
