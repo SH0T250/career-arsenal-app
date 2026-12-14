@@ -87,6 +87,14 @@ beforeAll(async () => {
       },
       {
         method: "GET",
+        path: "/api/code-lookalike",
+        handler: () => {
+          // Shaped like a system code, but app text: only codes the platform defines are logged.
+          throw Object.assign(new Error("x"), { code: "ESECRET_7F3A" });
+        },
+      },
+      {
+        method: "GET",
         path: "/api/bad-code",
         handler: () => {
           throw {
@@ -192,6 +200,12 @@ describe("SEC2: Host allow-list blocks DNS rebinding", () => {
     );
     await socket.closedWithin();
     expectError(finalResponse(socket.text()), 403, "host_not_allowed");
+  });
+
+  it("serves a request with a legal header named like an object property", async () => {
+    // On Node 22.18, req.headersDistinct throws on these names, so reading Host from it would 500.
+    const res = await rawRequest(port, { headers: { constructor: "1" } });
+    expect(res.status).toBe(200);
   });
 
   it("sees a second Host line after 2000 other header lines", async () => {
@@ -495,6 +509,7 @@ describe("errors and logging", () => {
 
   it.each([
     ["an error name and code it set itself", "/api/named"],
+    ["an app code shaped like a system code", "/api/code-lookalike"],
     ["a code that throws when read", "/api/bad-code"],
     ["a Proxy that throws on every check", "/api/proxy"],
   ])("answers 500 and logs only the route for %s", async (_label, path) => {

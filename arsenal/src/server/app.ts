@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { getSystemErrorMap } from "node:util";
 import { streamConfinedFile } from "./files.ts";
 import {
   DASHBOARD_HEADER,
@@ -150,6 +151,9 @@ async function handle(
   }
 }
 
+/** Every code libuv can report, the same on every platform. App code can set any string. */
+const SYSTEM_CODES = new Set([...getSystemErrorMap().values()].map(([name]) => name));
+
 /**
  * A system error code such as ENOENT, or undefined. Never the message, which can hold a path.
  * Never throws, even when reading the error does.
@@ -157,7 +161,7 @@ async function handle(
 export function systemCode(error: unknown): string | undefined {
   try {
     const code: unknown = Reflect.get(Object(error), "code");
-    return typeof code === "string" && /^E[A-Z0-9_]{1,40}$/.test(code) ? code : undefined;
+    return typeof code === "string" && SYSTEM_CODES.has(code) ? code : undefined;
   } catch {
     return undefined;
   }
