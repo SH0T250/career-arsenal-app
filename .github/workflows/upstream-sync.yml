@@ -197,9 +197,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tmp"
           {
-            echo "TEMP=$RUNNER_TEMP\\tmp"
-            echo "TMP=$RUNNER_TEMP\\tmp"
-            echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
+            printf '%s\n' "TEMP=$RUNNER_TEMP\\tmp"
+            printf '%s\n' "TMP=$RUNNER_TEMP\\tmp"
+            printf '%s\n' "npm_config_cache=$RUNNER_TEMP\\npm-cache"
           } >> "$GITHUB_ENV"
           # The engine deletes temp directories as soon as a test ends. Windows
           # Defender locks those files for a moment, and the delete then fails
@@ -212,8 +212,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/engine-shard-$shard"
           if [ "$RUNNER_OS" = "Windows" ]; then
             {
-              echo "TEMP=$RUNNER_TEMP\\engine-shard-$shard"
-              echo "TMP=$RUNNER_TEMP\\engine-shard-$shard"
+              printf '%s\n' "TEMP=$RUNNER_TEMP\\engine-shard-$shard"
+              printf '%s\n' "TMP=$RUNNER_TEMP\\engine-shard-$shard"
             } >> "$GITHUB_ENV"
           else
             echo "TMPDIR=$RUNNER_TEMP/engine-shard-$shard" >> "$GITHUB_ENV"
