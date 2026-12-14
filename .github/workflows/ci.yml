@@ -2,16 +2,18 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new commit on a pull request stops the run it replaced.
+# Pushes to main, and a manual full run, are left to finish.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -20,6 +22,14 @@ defaults:
 jobs:
   check:
     name: check (${{ matrix.os }})
+    # Ordinary pull requests and branch pushes run Ubuntu only.
+    # The full matrix runs for a manual dispatch, a push to main,
+    # and a pull request labeled full-ci.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) ||
+      matrix.os == 'ubuntu-latest'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
@@ -47,6 +57,11 @@ jobs:
 
   engine:
     name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) ||
+      matrix.os == 'ubuntu-24.04'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
