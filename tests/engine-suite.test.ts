@@ -13,7 +13,14 @@ describe("engine suite log", () => {
   });
 
   it("accepts only a timeout of the bundled web batch when it is the sole failure", () => {
-    const log = `${header}\n  • test-all.mjs\n${timeoutLine}\nResults: 100 passed, 1 failed, 2 warnings`;
+    const log = [
+      header,
+      "  • test-all.mjs",
+      timeoutLine,
+      "      rerun: node test-all.mjs",
+      "==================================================",
+      "📊 Results: 100 passed, 1 failed, 2 warnings",
+    ].join("\n");
     expect(engineSuiteAcceptable(log, 1)).toBe(true);
   });
 

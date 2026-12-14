@@ -177,6 +177,11 @@ jobs:
             echo "TMP=$RUNNER_TEMP\\tmp"
             echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
           } >> "$GITHUB_ENV"
+          # The engine deletes temp directories as soon as a test ends. Windows
+          # Defender locks those files for a moment, and the delete then fails
+          # with EBUSY even though the assertions passed. Skipping the scan of
+          # this temp folder leaves the tests themselves unchanged.
+          powershell.exe -NoProfile -Command "Add-MpPreference -ExclusionPath '$RUNNER_TEMP\\tmp'"
       - name: Install engine dependencies
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"

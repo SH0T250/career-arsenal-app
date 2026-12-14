@@ -11,15 +11,17 @@ export function engineSuiteAcceptable(log: string, exitCode: number): boolean {
   if (exitCode === 0) return true;
   const start = log.lastIndexOf("What failed");
   if (start < 0) return false;
-  const end = log.indexOf("Results:", start);
-  if (end < 0) return false;
-  const resultsLine = log.slice(
-    end,
-    log.indexOf("\n", end) === -1 ? undefined : log.indexOf("\n", end),
-  );
-  const failedCount = /([0-9]+) failed/.exec(resultsLine);
-  if (failedCount?.[1] !== "1") return false;
-  const block = log.slice(start, end);
+  // The suite summary is the last "N passed, N failed" line. A failure detail
+  // can mention the word Results earlier, and the summary line itself starts
+  // with a marker character before that word.
+  const summary = /Results:\s*[0-9]+ passed,\s*([0-9]+) failed/g;
+  let found: RegExpExecArray | null = null;
+  for (const next of log.matchAll(summary)) {
+    if (next.index >= start) found = next;
+  }
+  if (!found || found[1] !== "1") return false;
+  const lineStart = log.lastIndexOf("\n", found.index) + 1;
+  const block = log.slice(start, lineStart);
   if (!block.includes(WEB_BATCH) || !TIMEOUT_SIGNAL.test(block)) return false;
   const details = block
     .split(/\r?\n/)
@@ -27,7 +29,8 @@ export function engineSuiteAcceptable(log: string, exitCode: number): boolean {
     .filter((line) => line.length > 0)
     .filter((line) => !/^what failed/i.test(line))
     .filter((line) => !line.startsWith("──") && !line.startsWith("--"))
-    .filter((line) => !line.startsWith("•") && !line.startsWith("rerun:") && !line.startsWith("…"));
+    .filter((line) => !line.startsWith("•") && !line.startsWith("rerun:") && !line.startsWith("…"))
+    .filter((line) => !/^=+$/.test(line));
   if (details.length === 0) return false;
   return details.every((line) => line.includes(WEB_BATCH));
 }
