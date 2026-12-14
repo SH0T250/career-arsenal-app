@@ -36,6 +36,14 @@ CAREER_OPS_ROOT=../demo node stats.mjs
 
 Real resumes, trackers, and `.env` files stay out of git. See `.env.example` and `.gitignore`.
 
+### How to try it: the local server
+
+```bash
+npm start
+```
+
+Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. The dashboard pages arrive in later releases. Today it serves a placeholder page and `/api/health`.
+
 ---
 
 ## Presets

@@ -229,7 +229,142 @@ Each heading below is a placeholder. The pull request that builds that module re
 
 ## PR 1. Server core and security
 
-Not started. This section will be written when that pull request is built.
+### How to try it
+
+```bash
+npm start
+```
+
+Then open `http://127.0.0.1:7777` in a browser. You see a placeholder page. `http://127.0.0.1:7777/api/health` answers `{"ok":true}`. Press Ctrl+C to stop. To use another port, set `PORT`, for example `PORT=8080 npm start` in a Bash shell.
+
+### The words
+
+**A server** is a program that waits for requests and answers them. A browser asks "give me this page", and the server sends it back.
+
+**HTTP** is the language a browser and a server use for those requests. Each request has a **method** (`GET` means "read", `POST` means "do or save something"), a **path** (`/api/health`), **headers** (labeled notes such as `Host` or `Origin`), and sometimes a **body** (the data being sent).
+
+**A port** is a numbered door on a computer. One program listens behind each door. This server uses door 7777 unless you set `PORT`.
+
+**127.0.0.1** is the address every computer uses to mean "myself". It is also called **loopback**. A program that listens only on loopback cannot be reached from the network, not even from another device on your Wi-Fi.
+
+**An endpoint** is one path the server answers, such as `/api/health`.
+
+**A write** is any request that could change something. Here that means every method except `GET` and `HEAD`.
+
+**A link** in a folder is an entry that points to another place. A **symlink** works on every system. A **junction** is the Windows kind of folder link, and it does not need admin rights. A link can point outside the folder it sits in, which is why the server checks where each file really is.
+
+**JSON** is a plain text format for data, like `{"ok":true}`.
+
+### What was built
+
+All of it lives in `arsenal/src/server/`, plus a start script and one placeholder page.
+
+1. **One config module** (`config.ts`). It is the only file that reads the environment for the server. It checks `PORT` with Zod and turns a bad value into a clear message that names the setting but never repeats the value. It also finds the data root, the folder that holds your tracker and notes, using the same order the engine uses, so the dashboard and the engine always read the same folder:
+   1. `CAREER_OPS_ROOT`, if set.
+   2. Else `CAREER_OPS_DATA_DIR`, if set.
+   3. Else the text inside a marker file named `.career-ops-data` in `engine/`.
+   4. Else the `engine/` folder itself.
+
+   A relative path is resolved from `engine/`, the same as the engine does. These variable names are the engine's own names, explained in Section 0.
+
+2. **Small check functions** (`security.ts`). Each one answers one yes or no question, such as "is this Host one of ours?". They take plain values and return plain values, so a test can call them without a server.
+
+3. **The server factory** (`app.ts`). A factory is a function that builds something. `startServer` builds the server, runs the checks on every request, and listens on 127.0.0.1 only. The address is written in code, not read from a setting, so no setting can open it to the network.
+
+4. **A JSON body reader** with a cap in bytes, and **one error shape**. Every error comes back as `{"ok":false,"error":{"code":"...","message":"..."}}`, so the future pages need one way to show a problem.
+
+5. **A confined file helper** (`files.ts`). Confined means "kept inside one folder". It serves the placeholder page today, and later pull requests reuse it for resumes and documents.
+
+6. **Graceful shutdown.** Ctrl+C or a stop signal makes the server stop taking new requests, finish the ones already running, and then exit.
+
+7. **`npm start`**, one command to run it.
+
+### How one request moves through the checks
+
+Picture a guard desk with a fixed list of questions. A request must pass each one in order. The first "no" ends it with a JSON error.
+
+1. **Security headers are attached first**, so even a refused request carries them. They are described below.
+2. **Which name did you use to reach me?** The browser puts the server name it was asked for in the `Host` header. It must be `localhost`, `127.0.0.1`, or `[::1]`, plus our exact port. Anything else gets `403 host_not_allowed`.
+3. **Is it a write?** A `GET` or `HEAD` skips to step 6.
+4. **Which page sent it?** For a write, the browser puts the sending page's address in the `Origin` header. It must be this same server. A page on another site, an empty origin, or no origin at all gets `403 origin_not_allowed`.
+5. **Does it carry the dashboard's own header?** A write must send `X-Dashboard: 1`. Without it: `403 missing_dashboard_header`.
+6. **Which endpoint?** A known endpoint runs. An endpoint that reads a body calls the JSON reader with its own cap. Too many bytes gets `413 body_too_large`. Text that is not JSON gets `400 bad_json`.
+7. **Otherwise it is a file request.** The path is decoded and checked, then the file's real location is checked. A bad path gets `400 bad_path`. A missing file, a folder, or a file whose real location is outside the folder gets `404 not_found`.
+
+```text
+browser request
+     |
+     v
+ attach CSP and no-store headers
+     |
+ Host is ours? ----no----> 403
+     | yes
+ is a write? ----no-----------------------+
+     | yes                                |
+ Origin is this page? --no--> 403         |
+     | yes                                |
+ X-Dashboard: 1? ------no--> 403          |
+     | yes                                |
+     +------------------------------------+
+     |
+ known endpoint? --yes--> run it (body capped in bytes, 413 if over)
+     | no
+ safe path? -----no-----> 400
+     | yes
+ real file inside folder? --no--> 404
+     | yes
+ stream the file
+```
+
+### Why each choice beats the alternatives
+
+**Node's built-in `http` instead of Express or Fastify.** Express and Fastify are popular frameworks, packages that add routing and plugins on top of Node's own server. They are good tools. This app is one user on one computer with a short list of endpoints. A framework would add dozens of packages we did not write and must keep updated, and its defaults would sit between us and the security checks. With the built-in module, every check is in our files, in plain sight, in the order shown above. Routing is a short list compared by method and exact path. No new dependency was added in this pull request.
+
+**Zod at the boundary.** A boundary is where outside data enters the program, here the environment variables. TypeScript checks shapes only while you write the code. Zod checks the real value when the program runs. `PORT=abc` or `PORT=70000` stops the server with a clear message instead of a confusing crash later.
+
+**127.0.0.1 only.** Listening on every network address (`0.0.0.0`) would let anyone on the same Wi-Fi reach your job search. Loopback means the operating system itself refuses those connections. A test connects to the machine's network address and checks that it is refused.
+
+**A Host allow-list against DNS rebinding.** DNS is the internet's phone book: it turns a name like `attacker.example` into an address. In a DNS rebinding attack, a site you visit first points its name at its own server, then quickly changes the phone book entry to `127.0.0.1`. Your browser still thinks it is talking to `attacker.example`, so it lets that page read the answers, but the requests now land on your computer. The one thing the attacker cannot change is the `Host` header: the browser still writes `attacker.example` there. So the server answers only when `Host` is one of the loopback names with our port. Tests send a rebound Host and check for `403`.
+
+**A custom header instead of CSRF tokens.** CSRF (cross-site request forgery) is when another site makes your browser send a write to this server. The classic defense is a CSRF token: a secret value the server hands to its own page, which the page sends back on every write. That needs storage, expiry, and a way to hand the token out. Browsers already offer something simpler. A page on another site cannot add a custom header such as `X-Dashboard` without first asking permission in a preflight, a small "may I?" request the browser sends ahead of time. This server never says yes, so the real write is never sent. The `Origin` check is a second lock on the same door. Both are required.
+
+**Byte caps, not character caps.** One character can be up to four bytes. A cap that counts characters lets through a body up to four times larger than intended. The reader counts bytes as they arrive and stops as soon as the cap is passed. It also refuses early when the declared size is already too large. A test sends 600 accented letters, which is 600 characters but 1,200 bytes, against a 1,024 byte cap and expects `413`.
+
+**Realpath confinement for files.** Checking the path text is not enough. A link inside the folder can point anywhere, and the text `/escape/secret.txt` looks innocent. `realpath` asks the operating system for the true final location after following every link and junction. The server serves the file only if that true location is still inside the true folder. Before that, the path text itself is refused if it contains `..`, encoded forms such as `%2e%2e`, double encoding such as `%252e`, a backslash, a NUL byte (a hidden character that once tricked file APIs into cutting a name short), a colon (Windows drive letters like `C:` and hidden stream names use one), or a full web address. Refused means refused. The server never tries to "fix" a bad path, because a repair step is where tricks slip through. A file outside the folder gets the same `404` as a file that does not exist, so a probe learns nothing.
+
+**CSP and no-store on every response.** CSP (Content-Security-Policy) is a header that tells the browser what a page may load: here only files from this same server, plus inline styles and `data:` images for the design shell. It also forbids plugins, framing the page inside another site, and sending forms elsewhere. If a bug ever let text from a job posting run as code, the browser would still refuse to load scripts from anywhere else. `Cache-Control: no-store` tells the browser not to keep copies of your job search on disk. `X-Content-Type-Options: nosniff` stops the browser from guessing a file is code. `Referrer-Policy: no-referrer` stops it from telling other sites which page you came from.
+
+**No secret logging.** A log is the text a program prints while it runs. Logs get copied into bug reports and screenshots. The server prints one line when it starts and two when it stops. When something breaks, it prints the method, the path without the query string, and the error's type, never headers, bodies, error messages, or environment values. Error messages are left out on purpose: the JSON parser quotes the body it failed on. A test sends a fake secret in a header, a cookie, and a body, then checks that nothing printed contains it.
+
+**Graceful shutdown.** Stopping at once could cut a save in half. `close` stops accepting new connections, closes idle ones, lets running requests finish, and after five seconds closes anything left. The start script listens for SIGINT (Ctrl+C) and SIGTERM (the polite "please stop" a system sends).
+
+**A clear "port in use" message.** If another program already uses the port, the server says so in plain words and exits with code 1, instead of printing a long error.
+
+### How it is tested
+
+The tests start a real server on port 0, which means "any free port", and send real HTTP requests to it. They do not peek inside the code. They check what a browser or an attacker would see: the status code, the headers, and whether a secret ever appears in a response.
+
+- `tests/server-security.test.ts`: one group per security rule. Loopback only. Rebound and wrong Host names refused on reads and writes. Cross-origin, opaque, and missing Origin refused. Missing or wrong `X-Dashboard` refused. Oversize bodies refused, counted in bytes, with and without a declared size. Bad JSON refused without echoing it. CSP and no-store on pages, errors, and refusals. Fourteen kinds of path climbing refused. A junction (Windows) or folder symlink (macOS and Linux) that points outside refused, while one that points inside still works. A file symlink that points outside refused (skipped only where the system will not create one). Nothing secret logged.
+- `tests/server-config.test.ts`: the data root order, step by step, and the `PORT` rules.
+- `tests/server-lifecycle.test.ts`: shutdown finishes an open request and refuses new ones, the port-in-use message, and `npm start` itself: it serves `/api/health` and, outside Windows, stops cleanly on SIGTERM. Windows has no catchable SIGTERM, so there the test only checks that it starts and serves.
+
+The test for links was also checked the other way: with the realpath check removed on purpose, those tests fail.
+
+### How to explain it in an interview
+
+- **Start with the threat, not the code.** "It is a local app, so the danger is not strangers on the internet. It is a web page in your own browser talking to your own computer. Every check answers one way that page could try."
+- **Name the layers.** Loopback stops the network. The Host allow-list stops DNS rebinding. Origin plus a custom header stops cross-site writes. Byte caps stop oversized bodies. Realpath confinement stops file escapes. CSP limits the damage if something slips past.
+- **Explain one trade-off you made.** "I used the built-in HTTP module because the whole security path fits in a few files a reviewer can read top to bottom, and it adds no dependencies to keep patched."
+- **Show you test like an attacker.** "The tests run a real server and send the actual attacks: a rebound Host, a forged Origin, an encoded `..`, a junction that points outside. They assert what comes back, not how the code is written."
+- **Cloud note.** In a hosted product you would not bind to loopback. You would put the service behind a load balancer, use real authentication, and keep the same ideas: an allow-list of hostnames, strict CORS, body limits at the edge and in the app, a CSP, and logs that never hold secrets.
+
+### Decisions the owner should know
+
+- The data root uses the engine's own variable names and marker file. The guard allows those names, as Section 0 explains. Our copy never uses the product name itself.
+- Inline styles are still allowed by the CSP, as in the original app, so the design shell can land. Removing them is a later hardening item.
+- Writes must send an `Origin` header, even from tools such as curl. Browsers always send it on writes, so the dashboard is not affected.
+- A link that points somewhere inside the served folder is allowed. Only the real final location matters.
+- There is one small known gap, noted in the code: a link swapped in at the exact moment between the location check and opening the file is not checked again. On a single-user computer that needs an attacker who can already write to your folders.
 
 ## PR 2. Design shell and Settings
 
