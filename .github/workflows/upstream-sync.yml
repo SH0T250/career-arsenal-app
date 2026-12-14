@@ -136,6 +136,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Keep temp files on the fast disk on Windows
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          {
+            echo "TEMP=$RUNNER_TEMP\\tmp"
+            echo "TMP=$RUNNER_TEMP\\tmp"
+            echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
+          } >> "$GITHUB_ENV"
       - id: tests
         working-directory: engine
         env:
