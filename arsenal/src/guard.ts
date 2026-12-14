@@ -25,32 +25,7 @@ export interface Finding {
   detail: string;
 }
 
-const TEXT_EXTENSIONS = new Set([
-  ".md",
-  ".ts",
-  ".tsx",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".yml",
-  ".yaml",
-  ".json",
-  ".svg",
-  ".html",
-  ".css",
-  ".txt",
-  ".example",
-]);
-
-const TEXT_BASENAMES = new Set([
-  "LICENSE",
-  "NOTICE",
-  ".gitignore",
-  ".prettierignore",
-  ".nvmrc",
-  "CODEOWNERS",
-  "UPSTREAM_VERSION",
-]);
+const PHRASE_DICTIONARY = "arsenal/guard.config.json";
 
 const EMAIL_RE = /\b[A-Z0-9._%+-]+@([A-Z0-9.-]+\.[A-Z]{2,})\b/gi;
 
@@ -71,23 +46,16 @@ export function loadGuardConfig(root: string): GuardConfig {
   return guardConfigSchema.parse(raw);
 }
 
-function isAllowlisted(path: string, config: GuardConfig): boolean {
+function isBrandAllowlisted(path: string, config: GuardConfig): boolean {
   return config.allowlist.includes(path);
-}
-
-function shouldScan(posixPath: string): boolean {
-  const base = posixPath.slice(posixPath.lastIndexOf("/") + 1);
-  if (TEXT_BASENAMES.has(base)) return true;
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0) return false;
-  return TEXT_EXTENSIONS.has(base.slice(dot).toLowerCase());
 }
 
 function stripBrandAllowances(line: string, tokens: readonly string[]): string {
   let out = line;
   for (const token of tokens) {
-    if (token.endsWith("_")) {
-      out = out.replace(new RegExp(`${escapeRegExp(token)}[A-Z0-9_]*`, "g"), "");
+    if (token.endsWith("_") || token.endsWith("-")) {
+      const tail = token.endsWith("_") ? "[A-Z0-9_]*" : "[A-Za-z0-9_-]*";
+      out = out.replace(new RegExp(`${escapeRegExp(token)}${tail}`, "g"), "");
     } else {
       out = out.replaceAll(token, "");
     }
@@ -95,27 +63,57 @@ function stripBrandAllowances(line: string, tokens: readonly string[]): string {
   return out;
 }
 
-function phrasePattern(phrase: { text: string; caseSensitive: boolean }): RegExp {
-  const flags = phrase.caseSensitive ? "" : "i";
-  return new RegExp(`\\b${escapeRegExp(phrase.text)}\\b`, flags);
+function decodeNumericEntities(line: string): string {
+  return line.replace(/&#(x[0-9a-f]+|\d+);/gi, (whole, body: string) => {
+    const codePoint = body.toLowerCase().startsWith("x")
+      ? Number.parseInt(body.slice(1), 16)
+      : Number.parseInt(body, 10);
+    if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return whole;
+    return String.fromCodePoint(codePoint);
+  });
 }
 
-function hasEmDash(line: string): boolean {
-  if (line.includes(String.fromCharCode(0x2014))) return true;
-  const entities = ["&" + "mdash;", "&#" + "8212;", "&#x" + "2014;"];
-  const lower = line.toLowerCase();
-  return entities.some((entity) => lower.includes(entity));
+function normalizePhrase(value: string): string {
+  return value
+    .replace(/\u200b/g, "")
+    .replace(/\u200c/g, "")
+    .replace(/\u200d/g, "")
+    .replace(/\ufeff/g, "")
+    .toLowerCase()
+    .replace(/[-_]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasPhrase(line: string, phrase: string): boolean {
+  const haystack = ` ${normalizePhrase(line)} `;
+  const needle = ` ${normalizePhrase(phrase)} `;
+  return needle.trim().length > 0 && haystack.includes(needle);
+}
+
+function hasLongDash(line: string): boolean {
+  const decoded = decodeNumericEntities(line)
+    .replaceAll("&" + "mdash;", "\u2014")
+    .replaceAll("&" + "ndash;", "\u2013");
+  return (
+    decoded.includes(String.fromCharCode(0x2014)) || decoded.includes(String.fromCharCode(0x2013))
+  );
 }
 
 export function findingsInText(path: string, text: string, config: GuardConfig): Finding[] {
-  if (isAllowlisted(path, config)) return [];
   const findings: Finding[] = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
     const lineNo = index + 1;
-    if (hasEmDash(line)) {
-      findings.push({ path, line: lineNo, rule: "em-dash", detail: "em dash in our copy" });
+    if (hasLongDash(line)) {
+      findings.push({
+        path,
+        line: lineNo,
+        rule: "em-dash",
+        detail: "em dash or en dash in our copy",
+      });
     }
 
     EMAIL_RE.lastIndex = 0;
@@ -153,28 +151,32 @@ export function findingsInText(path: string, text: string, config: GuardConfig):
       }
     }
 
-    for (const phrase of config.bannedPhrases) {
-      if (phrasePattern(phrase).test(line)) {
-        findings.push({
-          path,
-          line: lineNo,
-          rule: "banned-phrase",
-          detail: "excluded feature name",
-        });
-        break;
+    if (path !== PHRASE_DICTIONARY) {
+      for (const phrase of config.bannedPhrases) {
+        if (hasPhrase(line, phrase.text)) {
+          findings.push({
+            path,
+            line: lineNo,
+            rule: "banned-phrase",
+            detail: "excluded feature name",
+          });
+          break;
+        }
       }
     }
 
-    const stripped = stripBrandAllowances(line, config.brandAllowTokens);
-    for (const phrase of config.brandPhrases) {
-      if (new RegExp(`\\b${escapeRegExp(phrase)}\\b`, "i").test(stripped)) {
-        findings.push({
-          path,
-          line: lineNo,
-          rule: "brand",
-          detail: "upstream product name outside the credit and sync allowlist",
-        });
-        break;
+    if (!isBrandAllowlisted(path, config)) {
+      const stripped = stripBrandAllowances(line, config.brandAllowTokens);
+      for (const phrase of config.brandPhrases) {
+        if (hasPhrase(stripped, phrase)) {
+          findings.push({
+            path,
+            line: lineNo,
+            rule: "brand",
+            detail: "upstream product name outside the credit and sync allowlist",
+          });
+          break;
+        }
       }
     }
   }
@@ -202,10 +204,9 @@ export function scanRepository(root: string, config: GuardConfig): Finding[] {
     ) {
       continue;
     }
-    if (!shouldScan(posix)) continue;
     const buf = readFileSync(resolve(root, rel));
-    if (buf.includes(0)) continue;
-    findings.push(...findingsInText(posix, buf.toString("utf8"), config));
+    const text = buf.toString("utf8").replaceAll("\0", "");
+    findings.push(...findingsInText(posix, text, config));
   }
   return findings;
 }

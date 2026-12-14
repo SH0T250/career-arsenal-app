@@ -7,17 +7,44 @@ dist/
 .env
 .env.*
 !.env.example
+arsenal/guard.local.json
 
-# User data. Real job-search files stay on the machine.
-# Leading slashes anchor these to the repository root so the committed
-# fictional dataset under demo/ is not ignored.
+# User data at the repository root. The engine's own ignore file covers the
+# same names inside engine/. A data root pointed at this repository, or a CV
+# dropped beside the clone, must not be one git add away from a commit.
+# Leading slashes anchor directory rules to the root. Broader globs are
+# re-included under demo/ so the fictional dataset stays tracked.
 /data/
 /reports/
 /output/
 /jds/
+/config/
+/modes/
+/documents/
+/interview-prep/
+/writing-samples/
+/batch/
+/.career-ops-web/
 /cv.md
 /portals.yml
-
+/applications.md
+/follow-ups.md
+/voice-dna.md
+/article-digest.md
+/.career-ops-data
+.pii-token-map.json
+*.pdf
+*.PDF
+*.docx
+*.DOCX
+*.db
+*.bak
+*.bak*
+*.tmp
+*.tmp*
+!demo/
+!demo/**
 # Operating system and editor noise
 .DS_Store
 *.log
+!demo/**

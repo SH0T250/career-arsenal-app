@@ -1,17 +1,24 @@
 {
-  "allowlist": ["arsenal/guard.config.json", "arsenal/upstream.config.json", "LICENSE", "NOTICE"],
+  "allowlist": [
+    "arsenal/guard.config.json",
+    "arsenal/upstream.config.json",
+    "arsenal/engine-package-lock.json",
+    "LICENSE",
+    "NOTICE"
+  ],
   "bannedPhrases": [
     { "text": "stack-score", "caseSensitive": false },
     { "text": "stack score", "caseSensitive": false },
+    { "text": "stack scores", "caseSensitive": false },
     { "text": "stackscore", "caseSensitive": false },
     { "text": "stack_score", "caseSensitive": false },
     { "text": "stacking", "caseSensitive": false },
     { "text": "stack lane", "caseSensitive": false },
     { "text": "stack-lane", "caseSensitive": false },
     { "text": "stacklane", "caseSensitive": false },
-    { "text": "Capacity", "caseSensitive": true }
+    { "text": "Capacity", "caseSensitive": false }
   ],
   "brandPhrases": ["career-ops", "career ops"],
-  "brandAllowTokens": ["CAREER_OPS_", ".career-ops-data"],
+  "brandAllowTokens": ["CAREER_OPS_", ".career-ops-"],
   "extraPersonalTokens": []
 }

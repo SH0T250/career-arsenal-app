@@ -7,10 +7,15 @@ The engine/ directory is an unmodified import of the MIT-licensed project
 career-ops, published by Santiago Fernández de Valderrama:
 https://github.com/career-ops-hq/career-ops
 
-The imported release recorded in arsenal/UPSTREAM_VERSION is v1.41.0
-(commit 22a615dd3907d924bbb2995dbe76f64056a73f2e).
-That project's license stays at engine/LICENSE. Do not remove it.
+The imported release number is the text in arsenal/UPSTREAM_VERSION.
+The imported commit is the git-subtree-split line on the import commit.
+Those two stay in sync when a later pull request updates the engine.
+This file does not copy the number, so it does not go stale.
 
-Career Arsenal is not affiliated with that project. The project name appears
-in this file, in LICENSE, and in the sync configuration because attribution
-and updates need it. It is not used as the name of this product.
+That project's license stays at engine/LICENSE. Do not remove it.
+LICENSE carries both copyright lines. It does not name the upstream project
+and it does not include its address. The name and the address are in this
+file and in arsenal/upstream.config.json, because attribution and updates
+need them. They are not used as the name of this product.
+
+Career Arsenal is not affiliated with that project.

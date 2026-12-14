@@ -26,22 +26,24 @@ You can read this section without knowing how to program. It uses this repositor
 
 **A GitHub Action** is a small robot GitHub runs for you. The instructions live in `.github/workflows/`. A workflow is one file of those instructions. This repository has two. `ci.yml` runs the checks on every pull request and on every push to `main`. `upstream-sync.yml` runs once a week, and also when someone starts it by hand.
 
-**A release tag** is a name stuck to one commit, used to mark a version people can rely on. Tags look like `v1.41.0`. They do not move. A branch name moves every time someone commits. A tag stays on the commit it was given. We follow release tags for the imported engine, not the moving tip of its `main` branch, because that tip changes most days and a tag is a version someone chose to publish.
+**A release tag** is a name stuck to a commit, used to mark a version someone chose to publish. The engine tags we follow look like the prefix in `arsenal/upstream.config.json` plus a version, for example the v1.41.0 release recorded in `arsenal/UPSTREAM_VERSION`. A branch name moves every time someone commits. A tag is meant to stay, but a lightweight tag can be moved by the publisher. We also record the commit id (`git-subtree-split` on the import commit), so a moved tag shows up as a different commit. We follow release tags, not the moving tip of the upstream `main` branch, because that tip changes most days.
 
-**Upstream** means the project we import and update from. We did not write it. We keep a copy so Career Arsenal can use it. The copy in this repository is the `engine/` folder. The project's name, its address, and its copyright are in `NOTICE` and `LICENSE`. This walkthrough does not repeat the name, because our own pages are Career Arsenal.
+**Upstream** means the project we import and update from. We did not write it. We keep a copy so Career Arsenal can use it. The copy in this repository is the `engine/` folder. The copyright is in `NOTICE` and `LICENSE`. The project's name and address are in `NOTICE` and `arsenal/upstream.config.json`. `LICENSE` has both copyright lines and does not name the project. This walkthrough does not repeat the name, because our own pages are Career Arsenal.
 
-**A fork** is GitHub's "copy this whole repository under my account" button. The fork stays tied to the original. Your files and their files share one root, so your README and their README want the same path. Updating the fork means merging their new commits into that same root. Every file you edited in a path they also edit becomes a conflict you must resolve by hand.
+**A fork** is GitHub's "copy this whole repository under my account" button. The fork stays tied to the original. Your files and their files share one root, so your README and their README want the same path. Updating the fork means merging their new commits into that same root. A file you edited in a path they also edit can become a conflict you must resolve by hand.
 
 **An import** copies their files into a folder inside our repository and records which version we took. Their files stay as they published them. Our files live somewhere else. An update replaces that folder from a newer release tag and opens a pull request. We chose an import, not a fork, so our README, our checks, and our application code do not sit on top of their files.
 
 **The weekly sync** is the robot in `upstream-sync.yml`. Every Monday at 14:00 UTC it asks the upstream project whether a newer release tag exists.
 
-- If we are already on that tag, it stops. It does not open a pull request.
-- If a sync pull request is already open, it stops. It does not open a second one.
-- If a newer tag exists, it copies that release into `engine/` on a branch named `sync/engine-vX.Y.Z`, runs the tests, and opens a pull request into `main`. The pull request body lists the test results.
-- It never merges. It never pushes to `main`.
+- The plan step only looks. It does not fetch, commit, or push. If a newer tag exists, it reports `open-pr` and the version. If there is no release tag at all, the job fails. It does not pretend we are up to date.
+- A pull request that already tracks that same version stops a second copy. An older sync pull request is named in the log and does not hide the newer version.
+- The apply step imports only the version the plan step chose. It pushes `sync/engine-vX.Y.Z` with `--force-with-lease`, because that branch belongs to the workflow and a retry must be able to recreate it. It never pushes to `main`.
+- Test jobs check out that exact commit, not merely the branch name. Each writes a one-line summary that includes the commit id.
+- The report step opens a pull request only when all 9 summaries exist, every one says passed, and every one names that same commit. Otherwise it fails and leaves the branch in place.
+- It never merges.
 
-A pull request that a workflow opens with the default GitHub token does not start other workflows. That is a GitHub safety rule, so a robot cannot accidentally trigger itself forever. Because of that rule, the sync workflow runs the test suite itself and writes the results into the pull request. A person still reads them and decides.
+A pull request that a workflow opens with the default GitHub token does not start other workflows, except `workflow_dispatch`. The sync runs the tests itself, writes them into the pull request, and then starts the normal CI workflow on that same commit so branch protection can see the checks. A person still merges.
 
 You can start the same workflow by hand and ask for a dry run. A dry run prints the decision and opens nothing. The command on your own computer is the same idea:
 
@@ -52,7 +54,7 @@ node arsenal/scripts/upstream-sync.ts --dry-run --current 1.40.0
 
 The first command should say we are up to date when the recorded version is the newest release. The second pretends we are still on 1.40.0, so it can show what a newer tag looks like, and it still opens nothing.
 
-The scheduled workflow and the manual button use the copy of the workflow file that is on `main`. They start working after this pull request is merged. Until then, the dry run and the tests in this repository are the proof.
+The scheduled run and the manual button use the workflow file on the default branch. After this pull request is merged, that branch is `main`. Until then, the dry run and the tests in this repository are the proof.
 
 ### What Career Arsenal is
 
@@ -127,22 +129,22 @@ Vitest runs our TypeScript tests with one command and a clear summary. Node's ru
 
 CI runs the same checks on Ubuntu (Linux), macOS, and Windows. One operating system would be cheaper and faster. It would also hide bugs that only show up elsewhere: backslashes in paths, different line endings, and tools that exist on Linux and not on Windows.
 
-The person who will use this works on Windows and also has a Mac. Linux is what the automation itself uses. All three are in the matrix so a green pull request means all three, not "green on the machine I happen to have".
+Windows, macOS, and Linux are all in the matrix. A path bug or a line-ending bug on one of them fails the pull request before anyone merges it. Linux is also what the automation itself runs on.
 
-The engine suite is large. CI runs it with the engine's own `--quick` flag, split into two shards, which is the same shape the engine uses for its own pull requests. `--quick` skips building a Go dashboard that ships inside the engine. That build needs a Go toolchain and is not the job-search data path this foundation is proving. The Node test suite still runs. A full local run of that suite against this import passed: 28178 tests, 0 failures. Warnings in that run are the engine skipping browser checks when Chromium is not installed. CI installs the engine with `--ignore-scripts`, so those skips are expected there too. On Windows, CI also points temporary files at the runner's fast disk. The default Windows temp path uses a short folder name, and one engine check compares paths by text and fails when the two spellings differ. One part of that suite is not required. The engine runs every web unit test in a single child process and stops that child after 3 minutes. On GitHub's Windows runners the child is killed for taking too long. On Linux it often exits without a useful error. CI still runs it. If that batch is the only failure in the shard, the check passes. Any other failure still fails the check.
+The engine suite is large. CI runs it with the engine's own `--quick` flag, split into two shards, which is the same shape the engine uses for its own pull requests. `--quick` skips building a Go dashboard that ships inside the engine. That build needs a Go toolchain and is not the job-search data path this foundation is proving. The Node test suite still runs. A full local run of that suite against this import passed: 28178 tests, 0 failures. Warnings in that run are the engine skipping browser checks when Chromium is not installed. CI installs the engine with `--ignore-scripts`, so those skips are expected there too. On Windows, CI also points temporary files at the runner's fast disk. The default Windows temp path uses a short folder name, and one engine check compares paths by text and fails when the two spellings differ. One narrow exception is allowed. The engine runs every web unit test in a single child process and stops that child after 3 minutes. If the log shows that child was killed for time, the results line says exactly one failure, and no other recap line failed, the check passes. An ordinary exit from that batch fails the check. Any other failure fails the check.
 
 ### Why the guards exist
 
 A guard is a check that fails the build when a rule is broken. Remembering the rule is not the control. The computer is.
 
-`npm run guard` reads every text file we own and fails if it finds:
+`npm run guard` reads every non-binary file we track, including ledger files whose names end in `.tsv`. A null byte does not hide the rest of the file. It fails if it finds:
 
-- An excluded feature name. The names live only in `arsenal/guard.config.json`. The check skips that file, because the list has to be written somewhere. It also skips `engine/`, `LICENSE`, `NOTICE`, and the sync config. The engine is not ours, we are not allowed to edit it, and its tests use ordinary English that overlaps short words. Our pages must not grow those features, including under a new name.
-- The upstream product name, except in the license credit, the notice, and the sync config. Engine variable names such as `CAREER_OPS_ROOT` are allowed, because the engine reads them.
-- An em dash in our Markdown and interface copy. A hyphen is fine. The engine's own files are full of em dashes. We do not scan them, and we do not edit them to satisfy our rule.
-- Personal-data markers: an email address that is not on an example domain (or GitHub's noreply bot domain), a home-directory path, and any extra marker added to the guard config.
+- An excluded feature name. The names live in `arsenal/guard.config.json`. That file is the only one skipped for this rule, because the list has to be written somewhere. Matching ignores case, repeated spaces, hyphens, and underscores. The check still scans `LICENSE` and `NOTICE` for these names. It skips `engine/`, which we are not allowed to edit.
+- The upstream product name, except on the brand allowlist: `LICENSE`, `NOTICE`, the sync config, and the engine dependency lockfile kept under `arsenal/`. Engine variable names such as `CAREER_OPS_ROOT` are removed before that check, because the engine reads them.
+- An em dash or an en dash, including numeric forms such as a character reference with leading zeros. A hyphen is fine. This rule is not skipped for `LICENSE` or `NOTICE`.
+- Personal-data markers: an email address that is not on an example domain (or GitHub's noreply bot domain), a home-directory path, and any extra marker in the guard config. Do not put a real identifier in the committed config. That would commit the very thing the check exists to catch.
 
-The planning notes mentioned one abbreviation for an excluded feature and did not spell it. It is not in the list. Add it to `bannedPhrases` or `extraPersonalTokens` in the guard config if you want it checked. Those lists are the only place the excluded names should appear.
+The planning notes mentioned one abbreviation for an excluded feature and did not spell it. It is not in the list. Add it to `bannedPhrases` in the guard config if you want it checked.
 
 The tests do not only check the happy repository. They also build a bad string in memory, using the phrase loaded from the config, and assert that the guard flags it. A clean hyphen, an `example.com` address, and `CAREER_OPS_ROOT` are asserted to pass.
 
@@ -162,23 +164,23 @@ real tracker, CV, .env               demo/  (fictional, committed)
                                     state list and ledger sources
 ```
 
-1. A real job search never enters git. `.gitignore` ignores `data/`, `reports/`, `output/`, `jds/`, a root `cv.md`, `portals.yml`, and `.env` at the repository root. The engine has its own ignore rules for the same kinds of files inside `engine/`.
+1. A real job search never enters git. At the repository root, `.gitignore` ignores `data/`, `reports/`, `output/`, `jds/`, `config/`, `modes/`, `documents/`, `interview-prep/`, `writing-samples/`, `batch/`, `.career-ops-web/`, `cv.md`, `portals.yml`, `applications.md`, `follow-ups.md`, `voice-dna.md`, `article-digest.md`, `.career-ops-data`, `.pii-token-map.json`, PDFs, Word files, databases, backup and temp files, and `.env`. `demo/` is re-included after those rules, so the fictional files stay tracked. The engine has its own ignore rules for the same kinds of files inside `engine/`.
 2. `demo/` is the exception on purpose. It is fictional, it is committed, and a test fails if it does not match the contract. The companies are made up. The only email is `quinn.hale@example.com`. Every careers link is on `example.com`, and every demo board is turned off.
 3. The engine's default data folder is the engine directory itself. Set `CAREER_OPS_ROOT` to use another folder. A relative value is resolved from the engine directory, which is why the README runs that command from `engine/` with `../demo`.
 4. The demo test does not reimplement the tracker. It calls the engine's parser, the engine's pipeline headings, and the engine's scan-history reader. It loads the legal status names from the engine's state template and the legal ledger sources from the engine's source. If the engine's contract changes, this test fails instead of quietly accepting a demo the engine can no longer read.
-5. `npm run seed` writes `demo/`. Running it twice writes the same bytes. If the target already contains a tracker or a profile that is not this demo, the script refuses unless you pass `--force`. That is so a tired command cannot overwrite a real data folder.
+5. `npm run seed` writes `demo/`. Running it twice writes the same bytes. If any file that would be replaced is already there and is not this demo, including a lone CV or a lone README, the script refuses unless you pass `--force`. It also refuses the repository root and `engine/` without `--force`, and it refuses to write through a symlink.
 6. Once a week the sync robot may replace `engine/` from a newer release tag. Your ignored files are not in that diff. The pull request is the place you see what the engine changed before you accept it.
 
 ### How to run the checks
 
-From the repository root, with Node.js 22:
+From the repository root, with Node.js 22.18 or newer (that is the version that runs these TypeScript files directly):
 
 ```bash
 npm install
 npm run check
 ```
 
-That is the same sequence CI runs for our code: typecheck, lint, format, test, guard. CI then runs the engine suite as a separate job.
+`npm run check` type-checks, lints, checks formatting, runs the tests, and runs the guards. CI installs from the lockfile with `npm ci`, then runs that same check command. CI also runs the engine suite as a separate job.
 
 Useful single steps:
 

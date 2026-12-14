@@ -17,6 +17,7 @@ interface TrackerRow {
   role: string;
   score: string;
   status: string;
+  pdf: string;
 }
 
 const engineTracker = trackerParse as {
@@ -133,15 +134,35 @@ export function validateDemoWorkspace(dir: string, engineRoot: string): DemoIssu
   const trackerText = read(dir, "data/applications.md");
   const trackerLines = trackerText.split(/\r?\n/);
   const columns = engineTracker.resolveColumns(trackerLines);
-  const rows = trackerLines
-    .map((line) => engineTracker.parseTrackerRow(line, columns))
-    .filter((row): row is TrackerRow => row !== null);
+  const rows: TrackerRow[] = [];
+  const rowCounts = new Map<number, number>();
+  for (const line of trackerLines) {
+    if (!/^\|\s*\d+\s*\|/.test(line)) continue;
+    const row = engineTracker.parseTrackerRow(line, columns);
+    if (!row) {
+      issues.push({ file: "data/applications.md", detail: "a numbered tracker row did not parse" });
+      continue;
+    }
+    rows.push(row);
+    rowCounts.set(row.num, (rowCounts.get(row.num) ?? 0) + 1);
+  }
   if (rows.length < 3) {
     issues.push({ file: "data/applications.md", detail: "expected at least 3 tracker rows" });
+  }
+  for (const [num, count] of rowCounts) {
+    if (count > 1) {
+      issues.push({ file: "data/applications.md", detail: `row ${num} is duplicated` });
+    }
   }
   const rowNumbers = new Set<number>();
   for (const row of rows) {
     rowNumbers.add(row.num);
+    if (row.pdf.trim().toLowerCase() === "yes") {
+      issues.push({
+        file: "data/applications.md",
+        detail: `row ${row.num} claims a PDF, and this demo does not ship one`,
+      });
+    }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) {
       issues.push({ file: "data/applications.md", detail: `row ${row.num} has a bad date` });
     }
@@ -194,7 +215,7 @@ export function validateDemoWorkspace(dir: string, engineRoot: string): DemoIssu
     const from = cells[2] ?? "";
     const to = cells[3] ?? "";
     const source = cells[4] ?? "";
-    if (cells.length < 5) {
+    if (cells.length < 6) {
       issues.push({ file: "data/status-log.tsv", detail: `line ${index + 1} is short` });
       continue;
     }
@@ -213,7 +234,7 @@ export function validateDemoWorkspace(dir: string, engineRoot: string): DemoIssu
         detail: `line ${index + 1} has an unknown from state`,
       });
     }
-    if (!states.has(to.toLowerCase())) {
+    if (to !== "-" && !states.has(to.toLowerCase())) {
       issues.push({
         file: "data/status-log.tsv",
         detail: `line ${index + 1} has an unknown to state`,
@@ -251,11 +272,19 @@ export function validateDemoWorkspace(dir: string, engineRoot: string): DemoIssu
   const expectedHeader = header?.[1]?.replace(/\\t/g, "\t").replace(/\\n/g, "");
   const runLines = read(dir, "data/scan-runs.tsv").trim().split(/\r?\n/);
   const runHeader = runLines[0] ?? "";
-  const runRow = runLines[1] ?? "";
   if (!expectedHeader || runHeader !== expectedHeader) {
     issues.push({ file: "data/scan-runs.tsv", detail: "header does not match the engine" });
-  } else if (runRow.split("\t").length !== expectedHeader.split("\t").length) {
-    issues.push({ file: "data/scan-runs.tsv", detail: "row width does not match the header" });
+  } else if (runLines.length < 2) {
+    issues.push({ file: "data/scan-runs.tsv", detail: "expected at least one run row" });
+  } else {
+    for (const [index, runRow] of runLines.slice(1).entries()) {
+      if (runRow.split("\t").length !== expectedHeader.split("\t").length) {
+        issues.push({
+          file: "data/scan-runs.tsv",
+          detail: `row ${index + 1} width does not match the header`,
+        });
+      }
+    }
   }
 
   return issues;

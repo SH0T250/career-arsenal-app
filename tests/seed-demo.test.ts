@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,5 +37,36 @@ describe("demo seed", () => {
     expect(readFileSync(profile, "utf8")).toBe(original);
     seedDemo(dir, engine, { force: true });
     expect(readFileSync(profile, "utf8")).toContain(DEMO_MARKER);
+  });
+
+  it("refuses a directory whose only file is a CV", () => {
+    const dir = tempDir();
+    const cv = join(dir, "cv.md");
+    writeFileSync(cv, "REAL CV do not touch\n");
+    expect(() => seedDemo(dir, engine, { repoRoot: root })).toThrow(RealDataRootError);
+    expect(readFileSync(cv, "utf8")).toBe("REAL CV do not touch\n");
+  });
+
+  it("refuses a directory whose only file is a README", () => {
+    const dir = tempDir();
+    const readme = join(dir, "README.md");
+    writeFileSync(readme, "UPSTREAM README\n");
+    expect(() => seedDemo(dir, engine, { repoRoot: root })).toThrow(RealDataRootError);
+    expect(readFileSync(readme, "utf8")).toBe("UPSTREAM README\n");
+  });
+
+  it("refuses the repository root and the engine directory without force", () => {
+    expect(() => seedDemo(root, engine, { repoRoot: root })).toThrow(RealDataRootError);
+    expect(() => seedDemo(engine, engine, { repoRoot: root })).toThrow(RealDataRootError);
+    expect(readFileSync(join(root, "README.md"), "utf8")).toContain("Career Arsenal");
+  });
+
+  it("does not write through a symlink", () => {
+    const dir = tempDir();
+    const real = join(dir, "real-cv.md");
+    writeFileSync(real, "REAL CV do not touch\n");
+    symlinkSync(real, join(dir, "cv.md"));
+    expect(() => seedDemo(dir, engine, { repoRoot: root })).toThrow(/symlink/);
+    expect(readFileSync(real, "utf8")).toBe("REAL CV do not touch\n");
   });
 });

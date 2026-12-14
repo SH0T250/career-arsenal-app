@@ -1,18 +1,27 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { loadUpstreamConfig, readRecordedVersion } from "../src/upstream-config.ts";
+import {
+  loadUpstreamConfig,
+  readRecordedVersion,
+  type UpstreamConfig,
+} from "../src/upstream-config.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 import {
   assertSafeBranch,
+  compareVersions,
   decideSync,
-  findOpenSyncPr,
+  evaluateSyncSummaries,
   formatDecision,
+  isCommitSha,
   isReleaseVersion,
   newestVersion,
   parseTagNames,
+  requireLatestRelease,
   syncBranchName,
   syncPullRequestBody,
+  syncPullsFromHeads,
+  type OpenSyncPull,
   type SyncDecision,
 } from "../src/sync-plan.ts";
 
@@ -20,6 +29,12 @@ interface RunResult {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+interface ListedPull {
+  number: number;
+  title: string;
+  headRefName: string;
 }
 
 function run(cmd: string, args: readonly string[], cwd: string): RunResult {
@@ -57,25 +72,48 @@ function flagValue(flag: string): string | undefined {
   return process.argv[index + 1];
 }
 
-function listOpenPulls(root: string, titlePrefix: string): number | null {
-  const result = run(
-    "gh",
-    ["pr", "list", "--state", "open", "--limit", "50", "--json", "number,title"],
-    root,
-  );
-  if (result.status !== 0) {
-    throw new Error(`Could not list open pull requests.\n${result.stderr}`);
+function parsePull(item: unknown): ListedPull | null {
+  if (typeof item !== "object" || item === null) return null;
+  const number = "number" in item ? item.number : undefined;
+  const title = "title" in item ? item.title : undefined;
+  const head =
+    "head" in item && typeof item.head === "object" && item.head !== null ? item.head : null;
+  const headRefName =
+    "headRefName" in item ? item.headRefName : head && "ref" in head ? head.ref : undefined;
+  if (typeof number !== "number" || typeof title !== "string" || typeof headRefName !== "string") {
+    return null;
   }
-  const parsed: unknown = JSON.parse(result.stdout || "[]");
-  if (!Array.isArray(parsed)) throw new Error("Pull request list was not an array.");
-  const pulls = parsed.flatMap((item) => {
-    if (typeof item !== "object" || item === null) return [];
-    const number = "number" in item ? item.number : undefined;
-    const title = "title" in item ? item.title : undefined;
-    if (typeof number !== "number" || typeof title !== "string") return [];
-    return [{ number, title }];
-  });
-  return findOpenSyncPr(pulls, titlePrefix);
+  return { number, title, headRefName };
+}
+
+function listOpenPulls(root: string): ListedPull[] {
+  const repo = must(
+    "gh",
+    ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+    root,
+  ).trim();
+  const pulls: ListedPull[] = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const stdout = must(
+      "gh",
+      [
+        "api",
+        `repos/${repo}/pulls?state=open&per_page=100&page=${page}`,
+        "--jq",
+        ".[] | {number,title,headRefName:.head.ref}",
+      ],
+      root,
+    );
+    const batch = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => parsePull(JSON.parse(line) as unknown))
+      .filter((pull): pull is ListedPull => pull !== null);
+    pulls.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return pulls;
 }
 
 function ensureRemote(root: string, name: string, url: string): void {
@@ -87,12 +125,13 @@ function ensureRemote(root: string, name: string, url: string): void {
   }
 }
 
-function publishDecision(decision: SyncDecision, branch: string): void {
+function publishDecision(decision: SyncDecision, branch: string, sha = ""): void {
   console.log(formatDecision(decision));
   setOutput("action", decision.action);
   setOutput("current", decision.current);
   setOutput("latest", decision.latest ?? "");
   setOutput("branch", branch);
+  setOutput("sha", sha);
 }
 
 function ensureGitIdentity(cwd: string): void {
@@ -106,11 +145,15 @@ function ensureGitIdentity(cwd: string): void {
   must("git", ["config", "user.name", "github-actions[bot]"], cwd);
 }
 
-function applyUpdate(root: string, version: string, tag: string, remote: string): void {
+function applyUpdate(root: string, version: string, tag: string, remote: string): string {
   const branch = syncBranchName(version);
   assertSafeBranch(branch);
   ensureGitIdentity(root);
+  ensureRemote(root, remote, loadUpstreamConfig(root).remoteUrl);
   must("git", ["fetch", "origin", "main"], root);
+  // A missing sync branch is the first attempt. A failure here is not fatal.
+  run("git", ["fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], root);
+  must("git", ["fetch", remote, `refs/tags/${tag}:refs/tags/${tag}`], root);
   must("git", ["checkout", "-B", branch, "origin/main"], root);
   must(
     "git",
@@ -126,8 +169,7 @@ function applyUpdate(root: string, version: string, tag: string, remote: string)
     ],
     root,
   );
-  const versionPath = resolve(root, "arsenal/UPSTREAM_VERSION");
-  writeFileSync(versionPath, `${version}\n`);
+  writeFileSync(resolve(root, "arsenal/UPSTREAM_VERSION"), `${version}\n`);
   must("git", ["add", "arsenal/UPSTREAM_VERSION"], root);
   const dirty = run("git", ["diff", "--cached", "--quiet"], root);
   if (dirty.status === 1) {
@@ -135,21 +177,39 @@ function applyUpdate(root: string, version: string, tag: string, remote: string)
   } else if (dirty.status !== 0) {
     throw new Error(`Could not inspect the version commit.\n${dirty.stderr}`);
   }
-  must("git", ["push", "origin", `HEAD:refs/heads/${branch}`], root);
+  const tracked = run(
+    "git",
+    ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`],
+    root,
+  );
+  const expected = tracked.status === 0 ? tracked.stdout.trim() : "";
+  if (expected !== "" && !isCommitSha(expected)) {
+    throw new Error(`Refusing to lease ${branch} against a value that is not a commit.`);
+  }
+  // An empty expected value means the remote branch must not exist yet.
+  // A real expected value is the tip we just fetched, so a retry can replace
+  // that tip and a push by someone else is rejected.
+  must(
+    "git",
+    [
+      "push",
+      `--force-with-lease=refs/heads/${branch}:${expected}`,
+      "origin",
+      `HEAD:refs/heads/${branch}`,
+    ],
+    root,
+  );
+  return must("git", ["rev-parse", "HEAD"], root).trim();
 }
 
 function openPullRequest(
   root: string,
-  input: {
-    base: string;
-    branch: string;
-    title: string;
-    body: string;
-  },
+  input: { base: string; branch: string; title: string; body: string },
 ): void {
   assertSafeBranch(input.branch);
-  if (input.base !== "main")
+  if (input.base !== "main") {
     throw new Error("Refusing to open a pull request against anything but main.");
+  }
   const bodyFile = resolve(root, ".git", "sync-pr-body.md");
   writeFileSync(bodyFile, input.body);
   must(
@@ -170,13 +230,26 @@ function openPullRequest(
   );
 }
 
-const root = repoRootFromImport(import.meta.url);
+function readTags(root: string, config: UpstreamConfig): string | null {
+  const tags = must("git", ["ls-remote", "--tags", config.remoteUrl], root);
+  return newestVersion(parseTagNames(tags), config.tagPrefix);
+}
+
+function pullsForDecision(root: string): OpenSyncPull[] {
+  return syncPullsFromHeads(listOpenPulls(root));
+}
+
+const root = process.env.CAREER_ARSENAL_ROOT
+  ? resolve(process.env.CAREER_ARSENAL_ROOT)
+  : repoRootFromImport(import.meta.url);
 const config = loadUpstreamConfig(root);
 const apply = process.argv.includes("--apply");
 const openPr = process.argv.includes("--open-pr");
 const planOnly = process.argv.includes("--plan");
 const currentOverride = flagValue("--current");
 const summaryPath = flagValue("--summary");
+const requestedVersion = flagValue("--version");
+const requestedSha = flagValue("--sha");
 const dryRun = process.argv.includes("--dry-run") || (!apply && !planOnly && !openPr);
 
 if (
@@ -186,7 +259,7 @@ if (
   throw new Error("Use only one of --dry-run, --plan, --apply, or --open-pr.");
 }
 if (apply && process.env.APPLY_UPSTREAM_SYNC !== "1") {
-  throw new Error("Refusing to apply without APPLY_UPSTREAM_SYNC=1. Use --dry-run to preview.");
+  throw new Error("Refusing to apply without APPLY_UPSTREAM_SYNC=1. Use --dry-run or --plan.");
 }
 if (currentOverride && !dryRun) throw new Error("--current is only valid with --dry-run.");
 if (currentOverride && !isReleaseVersion(currentOverride)) {
@@ -200,39 +273,64 @@ if (!isReleaseVersion(current)) throw new Error(`Recorded version is not a relea
 if (openPr) {
   const latest = flagValue("--latest");
   if (!latest || !isReleaseVersion(latest)) throw new Error("--open-pr requires --latest X.Y.Z.");
+  if (!requestedSha) throw new Error("--open-pr requires --sha of the tested commit.");
   const branch = syncBranchName(latest);
-  const summary = summaryPath
-    ? readFileSync(resolve(root, summaryPath), "utf8").split(/\r?\n/).filter(Boolean)
-    : [];
-  const openNumber = listOpenPulls(root, config.prTitlePrefix);
-  if (openNumber !== null) {
-    console.log(
-      `A sync pull request is already open (#${openNumber}). No new pull request opened.`,
+  const summaryText = summaryPath ? readFileSync(resolve(root, summaryPath), "utf8") : "";
+  const lines = summaryText.split(/\r?\n/).filter((line) => line.trim());
+  const verdict = evaluateSyncSummaries(lines, requestedSha);
+  if (!verdict.ok) {
+    console.error(verdict.reason);
+    console.error("No pull request opened.");
+    process.exit(1);
+  }
+  const remoteTip = must(
+    "gh",
+    ["api", `repos/{owner}/{repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"],
+    root,
+  ).trim();
+  if (remoteTip !== requestedSha) {
+    throw new Error(
+      `Refusing to open a pull request. ${branch} points at ${remoteTip || "nothing"}, not the tested commit ${requestedSha}.`,
     );
-    process.exit(0);
   }
   openPullRequest(root, {
     base: config.prBase,
     branch,
     title: `${config.prTitlePrefix}${latest}`,
-    body: syncPullRequestBody({ current: recorded, latest, summaries: summary }),
+    body: syncPullRequestBody({ current: recorded, latest, sha: requestedSha, summaries: lines }),
   });
+  must("gh", ["workflow", "run", "ci.yml", "--ref", branch], root);
+  console.log(
+    `Opened a pull request for ${branch} at ${requestedSha} and started CI on that commit.`,
+  );
   process.exit(0);
 }
 
-ensureRemote(root, config.remoteName, config.remoteUrl);
-const tags = must("git", ["ls-remote", "--tags", config.remoteUrl], root);
-const latest = newestVersion(parseTagNames(tags), config.tagPrefix);
-const openPrNumber = listOpenPulls(root, config.prTitlePrefix);
-const decision = decideSync({ current, latest, openPrNumber, dryRun: dryRun || !apply });
-const branch =
-  decision.latest && decision.action !== "up-to-date" ? syncBranchName(decision.latest) : "";
-publishDecision(decision, branch);
-
-if (decision.action === "open-pr" && decision.latest) {
-  const tag = `${config.tagPrefix}${decision.latest}`;
-  const previous = `${config.tagPrefix}${current}`;
-  must("git", ["fetch", config.remoteName, `refs/tags/${previous}:refs/tags/${previous}`], root);
-  must("git", ["fetch", config.remoteName, `refs/tags/${tag}:refs/tags/${tag}`], root);
-  applyUpdate(root, decision.latest, tag, config.remoteName);
+if (apply) {
+  if (!requestedVersion || !isReleaseVersion(requestedVersion)) {
+    throw new Error("--apply requires --version X.Y.Z, the version the plan job chose.");
+  }
+  if (compareVersions(requestedVersion, current) <= 0) {
+    throw new Error(`Refusing to apply v${requestedVersion}, which is not newer than v${current}.`);
+  }
+  const tag = `${config.tagPrefix}${requestedVersion}`;
+  const sha = applyUpdate(root, requestedVersion, tag, config.remoteName);
+  const decision = decideSync({
+    current,
+    latest: requestedVersion,
+    openPulls: [],
+    dryRun: false,
+  });
+  publishDecision(decision, syncBranchName(requestedVersion), sha);
+  process.exit(0);
 }
+
+const latest = requireLatestRelease(readTags(root, config));
+const decision = decideSync({
+  current,
+  latest,
+  openPulls: pullsForDecision(root),
+  dryRun: dryRun && !planOnly,
+});
+const branch = decision.action === "up-to-date" ? "" : syncBranchName(latest);
+publishDecision(decision, branch);

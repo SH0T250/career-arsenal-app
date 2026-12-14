@@ -26,7 +26,7 @@ npm run check
 
 `npm run check` type-checks, lints, checks formatting, runs the tests, and runs the guards.
 
-The imported engine is in `engine/`. It is not required for the check above. When you want to run it, install its dependencies from that folder and point it at the fictional demo:
+The imported engine is in `engine/`. `npm run check` reads it, because the demo test uses the engine's parser. When you want to run the engine itself, install its dependencies from that folder and point it at the fictional demo:
 
 ```bash
 cd engine

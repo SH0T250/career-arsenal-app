@@ -8,8 +8,10 @@ import {
   assertSafeBranch,
   compareVersions,
   decideSync,
-  findOpenSyncPr,
+  evaluateSyncSummaries,
   formatDecision,
+  requireLatestRelease,
+  syncPullsFromHeads,
   newestVersion,
   parseTagNames,
   syncBranchName,
@@ -45,7 +47,7 @@ describe("sync decisions", () => {
     const decision = decideSync({
       current: "1.41.0",
       latest: "1.41.0",
-      openPrNumber: null,
+      openPulls: [],
       dryRun: true,
     });
     expect(decision.action).toBe("up-to-date");
@@ -56,7 +58,7 @@ describe("sync decisions", () => {
     const decision = decideSync({
       current: "1.40.0",
       latest: "1.41.0",
-      openPrNumber: null,
+      openPulls: [],
       dryRun: true,
     });
     expect(decision.action).toBe("dry-run");
@@ -64,22 +66,35 @@ describe("sync decisions", () => {
     expect(formatDecision(decision)).toContain("No pull request opened");
   });
 
-  it("does not open a second pull request when one is already open", () => {
+  it("does not open a second pull request when the same version is already open", () => {
     const decision = decideSync({
       current: "1.40.0",
       latest: "1.41.0",
-      openPrNumber: 12,
+      openPulls: [{ number: 12, version: "1.41.0" }],
       dryRun: false,
     });
     expect(decision.action).toBe("already-open");
     expect(decision.openPrNumber).toBe(12);
   });
 
+  it("does not let an older sync pull request hide a newer release", () => {
+    const decision = decideSync({
+      current: "1.41.0",
+      latest: "1.43.0",
+      openPulls: [{ number: 4, version: "1.42.0" }],
+      dryRun: false,
+    });
+    expect(decision.action).toBe("open-pr");
+    expect(decision.olderPulls.map((pull) => pull.number)).toEqual([4]);
+    expect(formatDecision(decision)).toContain("#4");
+    expect(formatDecision(decision)).toContain("does not block");
+  });
+
   it("prepares one pull request when a newer tag exists and none is open", () => {
     const decision = decideSync({
       current: "1.40.0",
       latest: "1.41.0",
-      openPrNumber: null,
+      openPulls: [],
       dryRun: false,
     });
     expect(decision.action).toBe("open-pr");
@@ -92,17 +107,40 @@ describe("sync decisions", () => {
     expect(() => assertSafeBranch("sync/engine-v1.41.0")).not.toThrow();
   });
 
-  it("treats an existing sync title as the open pull request", () => {
-    const prefix = loadUpstreamConfig(root).prTitlePrefix;
+  it("matches sync pull requests by head branch, not by title", () => {
     expect(
-      findOpenSyncPr(
-        [
-          { number: 4, title: "Add a page" },
-          { number: 9, title: `${prefix}1.42.0` },
-        ],
-        prefix,
-      ),
-    ).toBe(9);
+      syncPullsFromHeads([
+        { number: 4, headRefName: "feature/page" },
+        { number: 9, headRefName: "sync/engine-v1.42.0" },
+      ]),
+    ).toEqual([{ number: 9, version: "1.42.0" }]);
+  });
+
+  it("fails closed when no release tag exists", () => {
+    expect(() => requireLatestRelease(null)).toThrow(/up to date/);
+  });
+
+  it("requires every summary to pass on the tested commit", () => {
+    const sha = "a".repeat(40);
+    const other = "b".repeat(40);
+    const lines = [
+      "check (ubuntu-latest)",
+      "check (windows-latest)",
+      "check (macos-latest)",
+      "engine (ubuntu-latest, 1/2)",
+      "engine (ubuntu-latest, 2/2)",
+      "engine (windows-latest, 1/2)",
+      "engine (windows-latest, 2/2)",
+      "engine (macos-latest, 1/2)",
+      "engine (macos-latest, 2/2)",
+    ].map((label) => `${sha} ${label}: passed`);
+    expect(evaluateSyncSummaries(lines, sha).ok).toBe(true);
+    expect(evaluateSyncSummaries(lines.slice(1), sha).ok).toBe(false);
+    expect(evaluateSyncSummaries([`${other} check (ubuntu-latest): passed`], sha).ok).toBe(false);
+    const failed = lines.map((line, index) =>
+      index === 0 ? line.replace("passed", "failed") : line,
+    );
+    expect(evaluateSyncSummaries(failed, sha).ok).toBe(false);
   });
 });
 
@@ -111,6 +149,7 @@ describe("sync pull request body", () => {
     const body = syncPullRequestBody({
       current: "1.40.0",
       latest: "1.41.0",
+      sha: "a".repeat(40),
       summaries: ["check (ubuntu-latest): passed", "engine (windows-latest, 2/2): failed"],
     });
     expect(body).toContain("v1.40.0");
@@ -133,6 +172,6 @@ describe("recorded engine version", () => {
       .split(/\s+/)[0];
     expect(pkg.version).toBe(recorded);
     expect(engineVersion).toBe(recorded);
-    expect(recorded).toBe("1.41.0");
+    expect(recorded).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

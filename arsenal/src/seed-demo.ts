@@ -1,5 +1,14 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 export const DEMO_MARKER = "career-arsenal-demo-seed";
 
@@ -169,8 +178,8 @@ This brief is fictional demo copy.
 
 | # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |
 |---|------|---------|-----|------|-------|--------|-----|--------|-------|
-| 1 | 2026-11-03 | Northwind Labs | Direct | Platform Engineer | 4.4/5 | Applied | yes | [1](../reports/001-northwind-labs-2026-11-03.md) | Fictional application. A demo recruiter sent a scheduling note. |
-| 2 | 2026-11-06 | Paper Lantern Studio | Direct | Product Analyst | 4.1/5 | Interview | yes | - | Screening is on the calendar. |
+| 1 | 2026-11-03 | Northwind Labs | Direct | Platform Engineer | 4.4/5 | Applied | no | [1](../reports/001-northwind-labs-2026-11-03.md) | Fictional application. A demo recruiter sent a scheduling note. |
+| 2 | 2026-11-06 | Paper Lantern Studio | Direct | Product Analyst | 4.1/5 | Interview | no | - | Screening is on the calendar. |
 | 3 | 2026-11-10 | Blue Heron Analytics | Board | Data Engineer | 3.8/5 | Evaluated | no | - | Waiting on a decision in this demo. |
 | 4 | 2026-11-18 | Kindling Robotics | Direct | Field Support Engineer | 3.2/5 | Rejected | no | - | Closed in the demo ledger. |
 | 5 | 2026-12-01 | Harborlight Mutual | Board | Program Coordinator | 2.4/5 | SKIP | no | - | Below the demo bar. |
@@ -231,38 +240,127 @@ The posting text is not a real job. It exists so a report link in the tracker re
   ];
 }
 
-function assertInside(root: string, rel: string): string {
-  const abs = resolve(root, rel);
-  const relToRoot = relative(resolve(root), abs);
-  if (relToRoot.startsWith("..") || isAbsolute(relToRoot)) {
-    throw new Error(`Refusing to write outside the demo target: ${rel}`);
+function canonicalDir(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return resolve(dir);
+    throw error;
   }
-  return abs;
 }
 
-export function isForeignDataRoot(dir: string): boolean {
-  const checks = ["data/applications.md", "config/profile.yml"];
-  return checks.some((rel) => {
+function assertNotProtectedTarget(
+  dir: string,
+  repoRoot: string,
+  engineRoot: string,
+  force: boolean,
+): void {
+  if (force) return;
+  const target = canonicalDir(dir);
+  const protectedDirs = [canonicalDir(repoRoot), canonicalDir(engineRoot)];
+  if (protectedDirs.some((protectedDir) => protectedDir === target)) {
+    throw new RealDataRootError(dir);
+  }
+}
+
+function locateWithoutFollowingLinks(root: string, rel: string): string {
+  let current = resolve(root);
+  const rootStat = lstatSync(current);
+  if (rootStat.isSymbolicLink()) throw new Error(`Refusing to follow a symlink: ${root}`);
+  const parts = rel.split("/").filter(Boolean);
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] ?? "";
+    current = join(current, part);
     try {
-      return !readFileSync(resolve(dir, rel), "utf8").includes(DEMO_MARKER);
-    } catch {
-      return false;
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink()) throw new Error(`Refusing to follow a symlink: ${rel}`);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Refusing to follow")) throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return join(current, ...parts.slice(index + 1));
+      throw error;
     }
-  });
+  }
+  return current;
+}
+
+function existingFileIsForeign(abs: string, rel: string, next: string): boolean {
+  let stat;
+  try {
+    stat = lstatSync(abs);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return false;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) throw new Error(`Refusing to follow a symlink: ${rel}`);
+  if (!stat.isFile()) throw new RealDataRootError(abs);
+  let current: Buffer;
+  try {
+    current = readFileSync(abs);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return false;
+    throw new RealDataRootError(abs);
+  }
+  if (current.equals(Buffer.from(next))) return false;
+  return !current.toString("utf8").includes(DEMO_MARKER);
+}
+
+function writeFileNoFollow(abs: string, contents: string): void {
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(abs, flags, 0o644);
+  try {
+    writeSync(fd, contents);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function seedDemo(
   dir: string,
   engineRoot: string,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; repoRoot?: string } = {},
 ): string[] {
-  if (!options.force && isForeignDataRoot(dir)) throw new RealDataRootError(dir);
+  const repoRoot = options.repoRoot ?? resolve(engineRoot, "..");
+  assertNotProtectedTarget(dir, repoRoot, engineRoot, options.force === true);
   const header = scanRunsHeaderFromSource(readFileSync(resolve(engineRoot, "scan.mjs"), "utf8"));
   const files = demoFiles(header);
-  for (const file of files) {
-    const abs = assertInside(dir, file.path);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, file.contents.endsWith("\n") ? file.contents : `${file.contents}\n`, "utf8");
+  const destinations = files.map((file) => ({
+    file,
+    abs: locateWithoutFollowingLinks(dir, file.path),
+  }));
+  if (!options.force) {
+    for (const destination of destinations) {
+      const contents = destination.file.contents.endsWith("\n")
+        ? destination.file.contents
+        : `${destination.file.contents}\n`;
+      if (existingFileIsForeign(destination.abs, destination.file.path, contents)) {
+        throw new RealDataRootError(dir);
+      }
+    }
+  } else {
+    for (const destination of destinations) {
+      try {
+        const stat = lstatSync(destination.abs);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Refusing to follow a symlink: ${destination.file.path}`);
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Refusing to follow")) throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT") throw error;
+      }
+    }
+  }
+  for (const destination of destinations) {
+    const contents = destination.file.contents.endsWith("\n")
+      ? destination.file.contents
+      : `${destination.file.contents}\n`;
+    mkdirSync(dirname(destination.abs), { recursive: true });
+    writeFileNoFollow(destination.abs, contents);
   }
   return files.map((file) => file.path);
 }
