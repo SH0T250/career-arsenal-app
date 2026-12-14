@@ -223,6 +223,14 @@ These are for a Forward Deployed Engineer interview. The role is: you work insid
 - If the first sync run fails with a permissions error, the Actions setting in `docs/REPO_SETTINGS.md` is the fix. No new secret was added.
 - The repository stays private. Nothing was deployed, and nothing was purchased.
 
+### The logo
+
+The picture centered above the title in `README.md` is the Career Arsenal logo. The file is `docs/assets/career-arsenal-mark.svg`.
+
+The file is an SVG. An SVG is a picture written as text. It stays sharp at any size. The file is tiny. Git can show what changed, because the picture is lines of text.
+
+The logo is stored in this repository, and the README points at that file. It ships with the code. It keeps working if another website moves. The README does not hot-link the picture from another site.
+
 ## Later pull requests
 
 Each heading below is a placeholder. The pull request that builds that module replaces the placeholder with what was built, why that design won, how the data flows, and how to explain it.

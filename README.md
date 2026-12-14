@@ -1,7 +1,11 @@
-# Career Arsenal
+<p align="center"><img src="docs/assets/career-arsenal-mark.svg" width="112" alt="Career Arsenal logo"></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge)](https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/SH0T250/career-arsenal-app?label=Latest%20Release&style=for-the-badge)](https://github.com/SH0T250/career-arsenal-app/releases)
+<h1 align="center">Career Arsenal</h1>
+
+<p align="center">
+  <a href="https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge"></a>
+  <a href="https://github.com/SH0T250/career-arsenal-app/releases"><img alt="Release" src="https://img.shields.io/github/v/release/SH0T250/career-arsenal-app?label=Latest%20Release&style=for-the-badge"></a>
+</p>
 
 A local-first job search command center. It keeps your tracker, resumes, and notes on your machine, and it gives you one place to see what needs attention.
 
