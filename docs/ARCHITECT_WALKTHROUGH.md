@@ -127,7 +127,7 @@ Vitest runs our TypeScript tests with one command and a clear summary. Node's ru
 
 ### Why three operating systems
 
-A normal pull request, and a push to a branch, runs two things on Ubuntu only: our own checks, and the engine suite. That is the path that runs most often, so it is the one that should stay cheap. The full set, Windows and macOS as well as Ubuntu, runs in four cases: someone starts the workflow by hand, a commit lands on `main`, the pull request has the label `full-ci`, and the weekly engine update. A newer commit on a pull request stops the run it replaced, so an old commit does not keep spending minutes. A run on `main` is left to finish.
+A small planning job decides the operating systems before any test job starts. GitHub reads a job's condition before it builds the matrix, so the condition cannot name a matrix value. The planning job writes the list, and the test jobs read that list. A normal pull request, and a push to a branch, runs two things on Ubuntu only: our own checks, and the engine suite. That is the path that runs most often, so it is the one that should stay cheap. The full set, Windows and macOS as well as Ubuntu, runs in four cases: someone starts the workflow by hand, a commit lands on `main`, the pull request has the label `full-ci`, and the weekly engine update. A newer commit on a pull request stops the run it replaced, so an old commit does not keep spending minutes. A run on `main` is left to finish.
 
 Windows, macOS, and Linux are still all in that full set. A path bug or a line-ending bug on one of them fails before anyone merges to `main`. Linux is also what the automation itself runs on.
 

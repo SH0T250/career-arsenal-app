@@ -20,16 +20,40 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Choose operating systems
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      check_os: ${{ steps.set.outputs.check_os }}
+      engine_os: ${{ steps.set.outputs.engine_os }}
+      engine_include: ${{ steps.set.outputs.engine_include }}
+    steps:
+      - id: set
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FULL_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          full=false
+          if [ "$EVENT" = "workflow_dispatch" ]; then full=true; fi
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then full=true; fi
+          if [ "$FULL_LABEL" = "true" ]; then full=true; fi
+          if [ "$full" = "true" ]; then
+            echo 'check_os=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'engine_os=["ubuntu-24.04","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'engine_include=[{"os":"ubuntu-24.04","of":"3"},{"os":"windows-latest","of":"3"},{"os":"macos-latest","of":"2"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'check_os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'engine_os=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+            echo 'engine_include=[{"os":"ubuntu-24.04","of":"3"}]' >> "$GITHUB_OUTPUT"
+          fi
+
   check:
     name: check (${{ matrix.os }})
-    # Ordinary pull requests and branch pushes run Ubuntu only.
-    # The full matrix runs for a manual dispatch, a push to main,
-    # and a pull request labeled full-ci.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) ||
-      matrix.os == 'ubuntu-latest'
+    needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
@@ -37,13 +61,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.check_os) }}
     steps:
       - name: Keep checkout line endings as LF
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Lint the workflow files
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -57,11 +89,7 @@ jobs:
 
   engine:
     name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) ||
-      matrix.os == 'ubuntu-24.04'
+    needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -69,37 +97,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # ubuntu-latest is 26.04. This engine's web unit batch is run on 24.04.
-          # Three shards, and two suites at a time, keep that batch from sharing
-          # the machine with a full parallel set.
-          - os: ubuntu-24.04
-            shard: "1"
-            of: "3"
-          - os: ubuntu-24.04
-            shard: "2"
-            of: "3"
-          - os: ubuntu-24.04
-            shard: "3"
-            of: "3"
+        os: ${{ fromJSON(needs.plan.outputs.engine_os) }}
+        shard: ["1", "2", "3"]
+        # macOS uses two shards. The third combination is dropped.
+        # Ubuntu stays on 24.04. The floating Ubuntu image is 26.04.
+        exclude:
           - os: macos-latest
-            shard: "1"
-            of: "2"
-          - os: macos-latest
-            shard: "2"
-            of: "2"
-          # The engine's own workflow uses three Windows shards. Two shards
-          # leave each machine busy enough that a temp-directory delete hits
-          # EBUSY and a 5 second tokenizer budget is missed.
-          - os: windows-latest
-            shard: "1"
-            of: "3"
-          - os: windows-latest
-            shard: "2"
-            of: "3"
-          - os: windows-latest
             shard: "3"
-            of: "3"
+        include: ${{ fromJSON(needs.plan.outputs.engine_include) }}
     steps:
       - name: Keep checkout line endings as LF
         run: git config --global core.autocrlf false
