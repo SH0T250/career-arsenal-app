@@ -90,6 +90,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          cache: npm
       - name: Keep temp files on the fast disk on Windows
         if: runner.os == 'Windows'
         run: |
@@ -104,6 +105,8 @@ jobs:
           # with EBUSY even though the assertions passed. Skipping the scan of
           # this temp folder leaves the tests themselves unchanged.
           powershell.exe -NoProfile -Command "Add-MpPreference -ExclusionPath '$RUNNER_TEMP\\tmp'"
+      - name: Install the judge
+        run: npm ci
       - name: Install engine dependencies
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
