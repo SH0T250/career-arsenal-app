@@ -128,11 +128,7 @@ jobs:
           # 2000 characters. This require-hook writes that child's full output
           # before the clip. --jobs 1 cannot be combined with --shard, so 2 is
           # the lower parallel setting.
-          {
-            echo "CAREER_OPS_TEST_JOBS=2"
-            echo "CAREER_ARSENAL_WEB_BATCH_LOG=$RUNNER_TEMP/web-batch-full.txt"
-            echo "NODE_OPTIONS=--require $GITHUB_WORKSPACE/arsenal/scripts/capture-web-batch.cjs"
-          } >> "$GITHUB_ENV"
+          echo "CAREER_OPS_TEST_JOBS=2" >> "$GITHUB_ENV"
       - name: Install the judge
         run: npm ci
       - name: Install engine dependencies
@@ -146,6 +142,10 @@ jobs:
         working-directory: engine
         run: |
           set +e
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            export NODE_OPTIONS="--require $GITHUB_WORKSPACE/arsenal/scripts/capture-web-batch.cjs"
+            export CAREER_ARSENAL_WEB_BATCH_LOG="$RUNNER_TEMP/web-batch-full.txt"
+          fi
           node test-all.mjs --quick --shard ${{ matrix.shard }}/${{ matrix.of }} > suite.log 2>&1
           code=$?
           cat suite.log
