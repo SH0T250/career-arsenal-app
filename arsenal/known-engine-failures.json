@@ -1,0 +1,18 @@
+{
+  "failures": [
+    {
+      "file": "tests/reply-watch.test.mjs",
+      "os": "win32",
+      "signature": "EBUSY: resource busy or locked, rmdir",
+      "reason": "The test's own checks passed. Windows still had the temp directory open when the test deleted it. The engine already retries that delete, and the retry is not always long enough.",
+      "upstream": "https://github.com/career-ops-hq/career-ops/blob/career-ops-v1.41.0/tests/helpers.mjs#L214"
+    },
+    {
+      "file": "tests/render-lint-tokenizer.test.mjs",
+      "os": "win32",
+      "signature": " ms: <",
+      "reason": "The upstream test records any HTML case that takes 5 seconds or longer. A busy Windows runner crossed that budget. A different mismatch on this file does not contain this timing text.",
+      "upstream": "https://github.com/career-ops-hq/career-ops/blob/career-ops-v1.41.0/tests/render-lint-tokenizer.test.mjs#L111"
+    }
+  ]
+}
