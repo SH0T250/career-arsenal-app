@@ -9,6 +9,7 @@ import {
   compareVersions,
   decideSync,
   evaluateSyncSummaries,
+  SYNC_SUMMARY_LABELS,
   formatDecision,
   requireLatestRelease,
   syncPullsFromHeads,
@@ -123,17 +124,10 @@ describe("sync decisions", () => {
   it("requires every summary to pass on the tested commit", () => {
     const sha = "a".repeat(40);
     const other = "b".repeat(40);
-    const lines = [
-      "check (ubuntu-latest)",
-      "check (windows-latest)",
-      "check (macos-latest)",
-      "engine (ubuntu-latest, 1/2)",
-      "engine (ubuntu-latest, 2/2)",
-      "engine (windows-latest, 1/2)",
-      "engine (windows-latest, 2/2)",
-      "engine (macos-latest, 1/2)",
-      "engine (macos-latest, 2/2)",
-    ].map((label) => `${sha} ${label}: passed`);
+    expect(SYNC_SUMMARY_LABELS).toHaveLength(10);
+    expect(SYNC_SUMMARY_LABELS).toContain("engine (ubuntu-24.04, 1/2)");
+    expect(SYNC_SUMMARY_LABELS).toContain("engine (windows-latest, 3/3)");
+    const lines = SYNC_SUMMARY_LABELS.map((label) => `${sha} ${label}: passed`);
     expect(evaluateSyncSummaries(lines, sha).ok).toBe(true);
     expect(evaluateSyncSummaries(lines.slice(1), sha).ok).toBe(false);
     expect(evaluateSyncSummaries([`${other} check (ubuntu-latest): passed`], sha).ok).toBe(false);

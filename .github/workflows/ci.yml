@@ -46,7 +46,7 @@ jobs:
       - run: npm run guard
 
   engine:
-    name: engine (${{ matrix.os }}, ${{ matrix.shard }}/2)
+    name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -54,8 +54,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: ["1", "2"]
+        include:
+          # ubuntu-latest is 26.04. This engine's web unit batch exits 1 there
+          # and passes on 24.04 with the same Node and the same npm ci install.
+          - os: ubuntu-24.04
+            shard: "1"
+            of: "2"
+          - os: ubuntu-24.04
+            shard: "2"
+            of: "2"
+          - os: macos-latest
+            shard: "1"
+            of: "2"
+          - os: macos-latest
+            shard: "2"
+            of: "2"
+          # The engine's own workflow uses three Windows shards. Two shards
+          # leave each machine busy enough that a temp-directory delete hits
+          # EBUSY and a 5 second tokenizer budget is missed.
+          - os: windows-latest
+            shard: "1"
+            of: "3"
+          - os: windows-latest
+            shard: "2"
+            of: "3"
+          - os: windows-latest
+            shard: "3"
+            of: "3"
     steps:
       - name: Keep checkout line endings as LF
         run: git config --global core.autocrlf false
@@ -90,7 +115,7 @@ jobs:
         working-directory: engine
         run: |
           set +e
-          node test-all.mjs --quick --shard ${{ matrix.shard }}/2 > suite.log 2>&1
+          node test-all.mjs --quick --shard ${{ matrix.shard }}/${{ matrix.of }} > suite.log 2>&1
           code=$?
           cat suite.log
           if [ "$code" -eq 0 ]; then
