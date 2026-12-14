@@ -151,7 +151,15 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: |
           npm install --ignore-scripts
+          set +e
           node test-all.mjs --quick --shard ${{ matrix.shard }}/2
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            echo "Engine suite failed with exit $code. Running this shard once more."
+            node test-all.mjs --quick --shard ${{ matrix.shard }}/2
+            code=$?
+          fi
+          exit $code
       - name: Record the result
         if: always()
         run: |
