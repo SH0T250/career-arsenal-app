@@ -1,6 +1,8 @@
 # Repository settings checklist
 
-These are GitHub settings. They are not code, so this pull request cannot flip them. The owner applies them after reading this list. Leave the repository private.
+These are GitHub settings. They are not code, so this pull request cannot flip them. The owner applies them after reading this list.
+
+The repository is public. Austin decided this on 15 December 2026. Public repositories get GitHub Actions on standard GitHub-hosted runners for free, with no monthly minute cap, on Linux, Windows and macOS. That is what lets every pull request run the full three-system test matrix.
 
 ## Branch protection on main
 
@@ -26,6 +28,6 @@ No extra secret is required for the foundation sync. It uses the default workflo
 
 ## What not to turn on
 
-- Do not make the repository public until you decide to.
+- Do not switch to paid or larger runners. The standard GitHub-hosted runners are free for this public repository.
 - Do not enable workflows that live under `engine/.github/`. GitHub only runs workflows in the root `.github/workflows/` directory, which is the set this repository owns.
 - Do not add a sponsor account to `.github/FUNDING.yml` until one exists. The entries there are comments on purpose.
