@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
   push:
   workflow_dispatch:
 
@@ -35,12 +35,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          FULL_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
+          # Every pull request, every commit on main, and every manual run
+          # tests on Linux, Windows and macOS. Only a push to some other
+          # branch, with no pull request yet, stays on Ubuntu alone.
           full=false
+          if [ "$EVENT" = "pull_request" ]; then full=true; fi
           if [ "$EVENT" = "workflow_dispatch" ]; then full=true; fi
           if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then full=true; fi
-          if [ "$FULL_LABEL" = "true" ]; then full=true; fi
           if [ "$full" = "true" ]; then
             {
               echo 'check_os=["ubuntu-latest","windows-latest","macos-latest"]'

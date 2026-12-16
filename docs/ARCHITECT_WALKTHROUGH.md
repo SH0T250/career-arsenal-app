@@ -127,7 +127,7 @@ Vitest runs our TypeScript tests with one command and a clear summary. Node's ru
 
 ### Why three operating systems
 
-A small planning job decides the operating systems before any test job starts. GitHub reads a job's condition before it builds the matrix, so the condition cannot name a matrix value. The planning job writes the list, and the test jobs read that list. A normal pull request, and a push to a branch, runs two things on Ubuntu only: our own checks, and the engine suite. That is the path that runs most often, so it is the one that should stay cheap. The full set, Windows and macOS as well as Ubuntu, runs in four cases: someone starts the workflow by hand, a commit lands on `main`, the pull request has the label `full-ci`, and the weekly engine update. A newer commit on a pull request stops the run it replaced, so an old commit does not keep spending minutes. A run on `main` is left to finish.
+A small planning job decides the operating systems before any test job starts. GitHub reads a job's condition before it builds the matrix, so the condition cannot name a matrix value. The planning job writes the list, and the test jobs read that list. Every pull request runs the full set: our own checks and the engine suite, on Windows and macOS as well as Ubuntu. The full set also runs when someone starts the workflow by hand and when a commit lands on `main`. A push to a branch that has no pull request yet runs Ubuntu only. The weekly engine update runs its own tests. (Until 15 December 2026, pull requests ran Ubuntu only unless they carried a `full-ci` label. The infra note after PR 1 explains the change.) A newer commit on a pull request stops the run it replaced, so an old commit does not keep spending minutes. A run on `main` is left to finish.
 
 Windows, macOS, and Linux are still all in that full set. A path bug or a line-ending bug on one of them fails before anyone merges to `main`. Linux is also what the automation itself runs on.
 
@@ -221,7 +221,7 @@ These are for a Forward Deployed Engineer interview. The role is: you work insid
 - Branch protection is not turned on by this pull request. The checklist is `docs/REPO_SETTINGS.md`. Turn it on after the first green CI run, or GitHub will require a check that has never reported.
 - The weekly sync cannot run until this workflow file is on `main`. Merging this pull request is what turns it on. It still will not merge its own future pull requests.
 - If the first sync run fails with a permissions error, the Actions setting in `docs/REPO_SETTINGS.md` is the fix. No new secret was added.
-- The repository stays private. Nothing was deployed, and nothing was purchased.
+- The repository stays private. Nothing was deployed, and nothing was purchased. (Changed on 15 December 2026: the repository is now public. See the infra note after PR 1.)
 
 ### The logo
 
@@ -387,6 +387,32 @@ The tests were also checked the other way: with each fix removed on purpose, its
   1. The server checks where a file really is, then opens it by name. A program that swaps a file, the folder, or a folder above it for a link in that instant is not caught.
   2. On Windows, the inside-the-folder check ignores upper and lower case. That is correct for normal Windows folders. Windows can switch a folder to case-sensitive mode. In such a parent folder, a sibling could have the served folder's name in different case, for example `Public` next to `public`. A link inside the served folder that points to a file in that sibling would pass the check.
 - `PORT=80` is refused. Use any other free port.
+
+## Infra note. Full CI on every pull request
+
+This is a small change to how testing runs, not a numbered module.
+
+### The words
+
+- **CI** (continuous integration) is a robot that runs every check on a clean computer each time code changes. Here it is GitHub Actions, driven by `.github/workflows/ci.yml`.
+- A **runner** is the computer GitHub lends for one job. A **matrix** is one job copied across a list, here a list of operating systems.
+- A **pull request** (PR) is a proposed change waiting for review before it joins `main`.
+
+### What changed
+
+Before, a pull request tested on Ubuntu Linux only. Windows and macOS ran only after a merge to `main`, on a manual run, or when someone added the `full-ci` label. Now every pull request runs our checks and the engine suite on Ubuntu, Windows and macOS. The `full-ci` label is gone because it no longer adds anything. A newer commit on the same pull request still cancels the run it replaced. The planning job and the known engine failures list work as before.
+
+### Why test on three operating systems
+
+Career Arsenal runs on the user's own computer, and that computer could be any of the three. Each one differs in small ways: Windows uses backslashes in file paths and different line endings, macOS file names often ignore upper and lower case, and temp folders live in different places. A bug that only shows on one system is cheapest to catch before it merges. Testing every pull request on all three keeps `main` green everywhere, not just on Linux.
+
+### Why public makes it free
+
+GitHub gives public repositories unlimited minutes on its standard runners for all three systems. A private repository gets a monthly allowance, and macOS minutes use it up ten times faster than Linux. Austin chose to keep the repository public on 15 December 2026, so full testing on every pull request costs nothing. No secrets, paid runners or larger machines were added.
+
+### How to explain it in an interview
+
+"Every pull request runs the full test suite on Linux, Windows and macOS in parallel, because the app is local first and has to work on whatever machine the user owns. The repository is public, so standard GitHub runners are free, and a newer commit cancels the older run so the queue stays short."
 
 ## PR 2. Design shell and Settings
 
