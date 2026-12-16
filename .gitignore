@@ -48,3 +48,10 @@ arsenal/guard.local.json
 .DS_Store
 *.log
 !demo/**
+
+# The local SQLite index and its side files, wherever the data root is.
+# Last in the file so the demo/ re-includes above cannot bring it back.
+.arsenal/
+*.db-wal
+*.db-shm
+*.db-journal

@@ -414,98 +414,205 @@ GitHub gives public repositories unlimited minutes on its standard runners for a
 
 "Every pull request runs the full test suite on Linux, Windows and macOS in parallel, because the app is local first and has to work on whatever machine the user owns. The repository is public, so standard GitHub runners are free, and a newer commit cancels the older run so the queue stays short."
 
-## PR 2. Design shell and Settings
+## PR 2. SQLite storage foundation
+
+This pull request was added to the plan ahead of the design shell, so every later heading moved down by one number. The design shell is now PR 3, and the engine patches item is now PR 25.
+
+### How to try it
+
+Nothing new shows in the browser yet. This pull request adds a storage layer that later screens will use. To see it work, run the checks:
+
+```bash
+npm run check
+```
+
+The new tests are in `tests/db-*.test.ts`. To run only those: `npx vitest run tests/db-`.
+
+### The words
+
+**A database** is a program, or a file, that stores data so it can be found again quickly. Instead of reading every file each time, you ask a question and get the matching rows.
+
+**SQLite** is a database that lives in one ordinary file on your computer. There is no separate database server to install or keep running. Phones, browsers and many desktop apps use it. It speaks **SQL**, the standard language for asking a database questions.
+
+**A table** is like a spreadsheet tab: named columns, one row per item.
+
+**A schema** is the list of tables and their columns. It is the shape of the database.
+
+**A migration** is one numbered step that changes the schema, for example "add a table for job leads". Migrations run in order, each one exactly once. Every copy of the app, on every computer, ends up with the same shape by running the same steps.
+
+**A transaction** is a group of changes that either all happen or none happen. If step 3 of 5 fails, steps 1 and 2 are undone, so the database is never left half changed. Undoing is called a **rollback**.
+
+**A checksum** is a short fingerprint of a file's contents. Change one character and the fingerprint changes completely. This app uses SHA-256, a standard fingerprint method.
+
+**Full-text search** means searching inside the words of documents, the way a search engine does, instead of matching a whole field exactly.
+
+**FTS5** is SQLite's built-in full-text search. You give it documents, and it builds an index, like the index at the back of a book, that says which words appear in which documents.
+
+**bm25** is the standard formula FTS5 uses to rank results. A document scores higher when the search words appear more often in it, when the words are rare across all documents, and when the document is short.
+
+**WAL** (write-ahead log) is a SQLite mode where changes are first written to a side file and folded into the main file later. Readers are not blocked while a write is happening, and a crash cannot corrupt the file.
+
+**A pragma** is a SQLite setting, such as "turn on foreign keys".
+
+**A foreign key** is a column that points to a row in another table. With foreign keys turned on, SQLite refuses a pointer to a row that does not exist.
+
+### What was built
+
+All of it lives in `arsenal/src/db/`.
+
+1. **`sqlite.ts`** loads Node's built-in SQLite module. On Node 22 that module prints "SQLite is an experimental feature" when it first loads. The loader hides exactly that one line while the module loads, then puts Node's warning function back. Every other warning still prints. Node 24 and later print nothing there.
+2. **`database.ts`** opens the database file, creating it and its folder if needed. It turns on foreign keys, sets a 5 second wait when another connection holds the lock, and turns on WAL. It refuses a relative path, so the file never lands somewhere unexpected. `:memory:` gives a throwaway database for tests. `closeDatabase` is safe to call twice.
+3. **`databasePath`** decides where the file lives: `<data root>/.arsenal/arsenal.db`. When nothing names a data root, the data root is the `engine/` folder itself, and this app never writes inside `engine/`. In that case the file goes in `.arsenal/` at the repository root instead. Git ignores `.arsenal/` everywhere, including inside `demo/`, along with SQLite's side files. A test checks each of those places with git itself.
+4. **`migrate.ts`** is the migration runner. Migration files sit in `arsenal/src/db/migrations/` and are named like `001_init.sql`. The runner:
+   - Checks every name with Zod: three digits, an underscore, lowercase words. Numbers must run 001, 002, 003 with no gaps or repeats.
+   - Keeps a table named `schema_migrations` with the number, name, checksum and time of each applied step.
+   - Runs each pending step in its own transaction. If a step fails, it is rolled back, the run stops, and the steps before it stay applied. Fix the file and run again, and it continues from there.
+   - Does nothing on a second run.
+   - Stops with a clear error if an applied file was edited (its checksum no longer matches), or if the database has a step this version of the app does not know, which means a newer version opened it.
+   - Takes the write lock before checking each step, so two copies of the app starting at once cannot apply the same step twice.
+   - Ignores Windows versus Unix line endings when computing the checksum, so the same file checked out on Windows does not look edited.
+5. **`migrations/001_init.sql`** is the first schema. It is deliberately small:
+   - `meta`: a key and value table for small settings, such as when the index was last built.
+   - `search_index`: one FTS5 table with `doc_type` (what kind of document), `doc_id` (which one), `title` and `body`. Only the title and body are searched. The `unicode61` tokenizer with accent removal means "resume" finds "résumé".
+6. **`search.ts`** is a small typed helper over that table, with Zod checking every input:
+   - `upsertDocument` adds a document or replaces the one with the same type and id. "Upsert" means update or insert.
+   - `removeDocument` deletes one.
+   - `search` returns the best matches first, each with a short snippet around the match and a score. A match in the title counts five times as much as one in the body. Results can be filtered by type and are capped at 100.
+   - `toFtsQuery` makes typed text safe. FTS5 has its own query language where quotes, `AND`, `OR`, `NOT`, `NEAR`, `*`, `^` and `column:` all mean something. Typed text never reaches it raw: each word is wrapped in quotes, with any quote inside doubled, so every character is plain text. Every word must appear.
+
+Nothing is wired into the server yet. The server does not open the database at startup, and there are no new endpoints or screens. The first pull request that needs stored data will open it and run the migrations at startup.
+
+### Why each choice beats the alternatives
+
+**Node's built-in `node:sqlite` instead of a package.** The popular packages, such as better-sqlite3, ship compiled code that has to match your exact Node version and operating system. Installs then fail on some machines, and the package needs updates. Node 22 already contains SQLite, with FTS5 included, so this pull request adds no new dependency. It needs no flag on Node 22.13 or later, and `package.json` already requires 22.18. It was tested on Node 22.18.0, the newest Node 22, and Node 24. Its one cost is that Node still labels it experimental, which is why the loader hides that single warning.
+
+**SQLite instead of a database server.** A server such as PostgreSQL must be installed, started and kept running. For one person on one computer, a single file is simpler, faster, and easy to back up or delete.
+
+**A local index, not a replacement for the files.** The engine stores your tracker, reports and notes as plain files, and it keeps doing that. The database only holds a copy built from those files, so search is fast. If it is ever deleted or corrupted, it can be rebuilt from the files and nothing is lost. The engine never has to know it exists.
+
+**Plain numbered SQL files instead of a migration framework.** A framework adds a dependency and its own rules. Ordered SQL files plus a runner of about 150 lines cover what this app needs, and anyone who reads SQL can review a migration.
+
+**Checksums on applied migrations.** Editing an applied migration is a classic mistake: your database has the old shape, a fresh install gets the new shape, and the two drift apart silently. The checksum turns that into a loud error on the first run.
+
+**FTS5 instead of a search service or AI search.** A search server, or a vector database for AI search, is heavy to run and is not needed for finding words in a few thousand documents. FTS5 is built into SQLite, answers in milliseconds, and keeps everything on your computer.
+
+**Quoting every word instead of passing the query through.** Raw text such as `"` or `NOT` would either crash the search or change its meaning. Quoting makes the result predictable for every input.
+
+### How it is tested
+
+- `tests/db-migrate.test.ts`: file name rules, including nine bad names. Files load in number order whatever their order on disk. A gap or repeated number is refused. CRLF and LF copies have the same checksum. The shipped migrations apply once, and a second run does nothing. A later migration applies alone. A failing migration is rolled back, the step after it never runs, the earlier step stays, and fixing the file lets the run continue. An edited or renamed applied migration is refused. A database with an unknown, newer step is refused.
+- `tests/db-search.test.ts`: matching and ranking (title matches first), every word required, type filter, limit, case and accents ignored, a snippet around the match. Eleven inputs full of quotes and operators run without error, and `OR` is searched as a word, not used as an operator. Blank or punctuation-only text returns nothing. Upsert replaces, remove deletes. Bad input is refused before it reaches the database. An upsert inside a caller's transaction rolls back with it.
+- `tests/db-database.test.ts`: where the file goes, including that it never goes inside `engine/`. Git ignores the file in every place it can land, `demo/` included. A relative path is refused. Foreign keys are on and enforced, and the busy timeout is set. A real file in a temp folder is created in WAL mode and keeps its data after closing and opening again. Loading SQLite prints no experimental warning, while other warnings still print.
+
+Continuous integration runs them on Linux, Windows and macOS with the newest Node 22. They were also run by hand on Node 22.18.0, the oldest version `package.json` allows, and on Node 24. Adding them to the CI step that runs on Node 22.18.0 is a one-line workflow change left for a follow-up, because the access key used to push this pull request is not allowed to edit workflow files.
+
+### How to explain it in an interview
+
+- **Start with the why.** "The source of truth is plain files the user owns. I added SQLite as a derived index, so search is fast, but losing the database never loses data."
+- **Explain migrations simply.** "Schema changes are numbered SQL files. Each runs once, inside a transaction, and is recorded with a checksum. A failed step rolls back cleanly, and an edited old step is a hard error, so every install has the same shape."
+- **Show you think about safety.** "User text never reaches the full-text query language raw. Each word is quoted, so input like a stray quote or NOT cannot break or change the search."
+- **Name a trade-off.** "I used Node's built-in SQLite to avoid compiled dependencies that break across operating systems. The cost is that Node 22 still calls it experimental, so I pinned the minimum version, tested on it, and hide only that one warning."
+- **Cloud note.** In a hosted product you would use a managed database such as PostgreSQL with its own full-text search, and a migration tool run once per deploy. The same ideas carry over: ordered migrations, transactions, checksums, and never trusting raw search input.
+
+### Decisions the owner should know
+
+- The database is not opened by the server yet. Wiring it in waits for the first pull request that reads data, which will also add the engine's plugin-install refusal for the data root, as PR 1 promised.
+- When no data root is named, the database goes in `.arsenal/` at the repository root, not inside `engine/`.
+- The roadmap headings below moved down by one number to make room for this pull request.
+- Search uses AND: every typed word must appear. Prefix search (finding "implement" while typing "impl") is not included yet.
+
+## PR 3. Design shell and Settings
 
 Not started. This section will be written when that pull request is built.
 
-## PR 3. Live updates
+## PR 4. Live updates
 
 Not started. This section will be written when that pull request is built.
 
-## PR 4. Applications and selected role
+## PR 5. Applications and selected role
 
 Not started. This section will be written when that pull request is built.
 
-## PR 5. Overview
+## PR 6. Overview
 
 Not started. This section will be written when that pull request is built.
 
-## PR 6. Profile tabs
+## PR 7. Profile tabs
 
 Not started. This section will be written when that pull request is built.
 
-## PR 7. Interviews
+## PR 8. Interviews
 
 Not started. This section will be written when that pull request is built.
 
-## PR 8. Job leads
+## PR 9. Job leads
 
 Not started. This section will be written when that pull request is built.
 
-## PR 9. Email sweep
+## PR 10. Email sweep
 
 Not started. This section will be written when that pull request is built.
 
-## PR 10. Action queue
+## PR 11. Action queue
 
 Not started. This section will be written when that pull request is built.
 
-## PR 11. Ready to send
+## PR 12. Ready to send
 
 Not started. This section will be written when that pull request is built.
 
-## PR 12. Documents and packet mirror
+## PR 13. Documents and packet mirror
 
 Not started. This section will be written when that pull request is built.
 
-## PR 13. Answers
+## PR 14. Answers
 
 Not started. This section will be written when that pull request is built.
 
-## PR 14. Learn
+## PR 15. Learn
 
 Not started. This section will be written when that pull request is built.
 
-## PR 15. Platforms and websites
+## PR 16. Platforms and websites
 
 Not started. This section will be written when that pull request is built.
 
-## PR 16. Targeting
+## PR 17. Targeting
 
 Not started. This section will be written when that pull request is built.
 
-## PR 17. Scans and source health
+## PR 18. Scans and source health
 
 Not started. This section will be written when that pull request is built.
 
-## PR 18. Tools and connectors
+## PR 19. Tools and connectors
 
 Not started. This section will be written when that pull request is built.
 
-## PR 19. Edit mode
+## PR 20. Edit mode
 
 Not started. This section will be written when that pull request is built.
 
-## PR 20. Interview prep pack
+## PR 21. Interview prep pack
 
 Not started. This section will be written when that pull request is built.
 
-## PR 21. Desktop integration
+## PR 22. Desktop integration
 
 Not started. This section will be written when that pull request is built.
 
-## PR 22. Engine additions: parsers and sources
+## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.
 
-## PR 23. Engine additions: urgent alerts
+## PR 24. Engine additions: urgent alerts
 
 Not started. This section will be written when that pull request is built.
 
-## PR 24. Engine additions: patches
+## PR 25. Engine additions: patches
 
 Not started. This section will be written when that pull request is built.
 
-## PR 25. Demo mode, docs, and first release
+## PR 26. Demo mode, docs, and first release
 
 Not started. This section will be written when that pull request is built.
