@@ -2,7 +2,7 @@
 
 These are GitHub settings. They are not code, so this pull request cannot flip them. The owner applies them after reading this list.
 
-The repository is public. Austin decided this on 15 December 2026. Public repositories get GitHub Actions on standard GitHub-hosted runners for free, with no monthly minute cap, on Linux, Windows and macOS. That is what lets every pull request run the full three-system test matrix.
+The repository is public. The owner decided this on 15 December 2026. Public repositories get GitHub Actions on standard GitHub-hosted runners for free, with no monthly minute cap, on Linux, Windows and macOS. That is what lets every pull request run the full three-system test matrix.
 
 ## Branch protection on main
 
