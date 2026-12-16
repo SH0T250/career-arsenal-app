@@ -408,7 +408,7 @@ Career Arsenal runs on the user's own computer, and that computer could be any o
 
 ### Why public makes it free
 
-GitHub gives public repositories unlimited minutes on its standard runners for all three systems. A private repository gets a monthly allowance, and macOS minutes use it up ten times faster than Linux. Austin chose to keep the repository public on 15 December 2026, so full testing on every pull request costs nothing. No secrets, paid runners or larger machines were added.
+GitHub gives public repositories unlimited minutes on its standard runners for all three systems. A private repository gets a monthly allowance, and macOS minutes use it up ten times faster than Linux. The owner chose to keep the repository public on 15 December 2026, so full testing on every pull request costs nothing. No secrets, paid runners or larger machines were added.
 
 ### How to explain it in an interview
 
@@ -542,6 +542,16 @@ Two independent reviews of the first version of this pull request found one bloc
 - Follow-up: the CI step that runs on the oldest Node should also run the database tests. It needs a workflow edit, which this pull request's access key cannot make.
 - The roadmap headings below moved down by one number to make room for this pull request.
 - Search uses AND: every typed word must appear. Prefix search (finding "implement" while typing "impl") is not included yet.
+
+## Docs note. No personal names in the docs
+
+### What changed
+
+Two docs named the owner by first name when recording the decision to make the repository public: the "Why public makes it free" part of the CI note above and `docs/REPO_SETTINGS.md`. Both now say "the owner". No code changed.
+
+### Why
+
+The repository is public, and the docs should describe decisions, not people. This matches the rule that no personal data goes into the repository. The guard already blocks email addresses and home-directory paths. It does not block names: a name list would itself be personal data in a public file, and common first names also appear as ordinary place names in job data.
 
 ## PR 3. Design shell and Settings
 
