@@ -71,7 +71,7 @@ Career Arsenal is a private workspace for a job search:
 - Room for our own dashboard, added later, one module at a time, under `arsenal/`.
 - A `pro/` folder reserved for future paid modules. It has no license check and no payment code today.
 
-Your data stays on your computer. A local SQLite index under a `.arsenal/` folder makes it searchable; your files stay the source of truth, and git ignores the index. The repository ships a small fictional dataset in `demo/` so tests and examples never need a real resume.
+Your data stays on your computer. The foundation for a local SQLite search index is in place under a `.arsenal/` folder. Nothing is indexed or searchable in the app yet. Your files stay the source of truth, and git ignores the index. The repository ships a small fictional dataset in `demo/` so tests and examples never need a real resume.
 
 ---
 

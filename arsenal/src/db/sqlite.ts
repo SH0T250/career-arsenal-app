@@ -8,7 +8,8 @@ import { createRequire } from "node:module";
  * 22.18, so that line is noise for our users. This loader drops exactly that
  * one warning while the module loads and puts process.emitWarning back right
  * after. Every other warning, including other experimental ones, still prints.
- * Node 24 and later print nothing here, so the filter then has nothing to do.
+ * Newer Node releases may print nothing here (Node 24.22.3 did not when checked,
+ * Node 22.18.0 did), and then the filter has nothing to do.
  */
 
 export type Sqlite = typeof import("node:sqlite");
