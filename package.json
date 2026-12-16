@@ -5,7 +5,7 @@
   "description": "Career Arsenal is a local-first job search command center.",
   "type": "module",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.18.0 <23 || >=24"
   },
   "scripts": {
     "start": "node arsenal/scripts/serve.ts",
