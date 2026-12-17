@@ -39,10 +39,37 @@ const ROOT_TOKENS: Readonly<Record<string, string>> = {
   "--topbar-height": "64px",
 };
 
-const MINT: Readonly<Record<string, string>> = {
-  "--accent": "#2ee59d",
-  "--accent-ink": "#04140d",
-  "--accent-soft": "rgb(46 229 157 / 14%)",
+const ACCENTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  mint: {
+    "--accent": "#2ee59d",
+    "--accent-ink": "#04140d",
+    "--accent-soft": "rgb(46 229 157 / 14%)",
+  },
+  ice: {
+    "--accent": "#66d9f7",
+    "--accent-ink": "#04141b",
+    "--accent-soft": "rgb(102 217 247 / 14%)",
+  },
+  amber: {
+    "--accent": "#f2b84b",
+    "--accent-ink": "#1a1102",
+    "--accent-soft": "rgb(242 184 75 / 14%)",
+  },
+  silver: {
+    "--accent": "#c4d1d6",
+    "--accent-ink": "#0b1114",
+    "--accent-soft": "rgb(196 209 214 / 14%)",
+  },
+  red: {
+    "--accent": "#ff6b81",
+    "--accent-ink": "#1c0408",
+    "--accent-soft": "rgb(255 107 129 / 14%)",
+  },
+  blue: {
+    "--accent": "#66aaff",
+    "--accent-ink": "#041021",
+    "--accent-soft": "rgb(102 170 255 / 14%)",
+  },
 };
 
 const css = readPublic("css/tokens.css");
@@ -65,7 +92,14 @@ describe("War Room design tokens", () => {
 
   it("makes Mint the default accent, on :root and on [data-accent=mint]", () => {
     const mint = customProperties(css, ':root, [data-accent="mint"]');
-    expect(Object.fromEntries(mint)).toEqual(MINT);
+    expect(Object.fromEntries(mint)).toEqual(ACCENTS.mint);
+  });
+
+  it("defines all five additional accents: Ice, Amber, Silver, Red and Blue", () => {
+    for (const id of ["ice", "amber", "silver", "red", "blue"]) {
+      const props = customProperties(css, `[data-accent="${id}"]`);
+      expect(Object.fromEntries(props), id).toEqual(ACCENTS[id]);
+    }
   });
 
   it("puts Outfit first in the sans stack and JetBrains Mono first in the mono stack", () => {
@@ -80,8 +114,10 @@ describe("War Room design tokens", () => {
     expect(html).not.toContain("data-look");
   });
 
-  it("keeps every color in the shell CSS a token, not a literal", () => {
-    const shell = readPublic("css/shell.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(shell).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+  it("keeps every color in shell.css and settings.css a token, not a literal", () => {
+    for (const file of ["css/shell.css", "css/settings.css"]) {
+      const source = readPublic(file).replace(/\/\*[\s\S]*?\*\//g, "");
+      expect(source, file).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    }
   });
 });

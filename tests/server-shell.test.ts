@@ -69,15 +69,19 @@ describe("design shell over HTTP", () => {
     expect(linkedUrls()).toEqual([
       "/brand/career-arsenal-mark.svg",
       "/css/fonts.css",
+      "/css/settings.css",
       "/css/shell.css",
       "/css/tokens.css",
       "/fonts/jetbrains-mono-latin-wght-normal.woff2",
       "/fonts/outfit-latin-wght-normal.woff2",
       "/js/app.js",
+      "/js/boot.js",
       "/js/icons.js",
       "/js/nav.js",
       "/js/pages/overview.js",
+      "/js/pages/settings.js",
       "/js/router.js",
+      "/js/settings-model.js",
     ]);
   });
 

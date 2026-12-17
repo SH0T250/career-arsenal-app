@@ -3,9 +3,18 @@ import { contrastRatio, customProperties, readPublic } from "./shell-paths.ts";
 
 const html = readPublic("index.html");
 const shellCss = readPublic("css/shell.css");
+const settingsCss = readPublic("css/settings.css");
 const tokens = readPublic("css/tokens.css");
 const root = customProperties(tokens, ":root");
-const mint = customProperties(tokens, ':root, [data-accent="mint"]');
+
+const ACCENT_SELECTORS: readonly [string, string][] = [
+  ["mint", ':root, [data-accent="mint"]'],
+  ["ice", '[data-accent="ice"]'],
+  ["amber", '[data-accent="amber"]'],
+  ["silver", '[data-accent="silver"]'],
+  ["red", '[data-accent="red"]'],
+  ["blue", '[data-accent="blue"]'],
+];
 
 function token(map: Map<string, string>, name: string): string {
   const value = map.get(name);
@@ -47,6 +56,9 @@ describe("design shell accessibility", () => {
 
   it("shows a visible focus ring and honors reduced motion", () => {
     expect(shellCss).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/);
+    expect(settingsCss).toMatch(
+      /\.accent-option:has\(\.accent-radio:focus-visible\)\s*\{[^}]*outline:\s*2px solid var\(--accent\)/,
+    );
     const start = shellCss.indexOf("@media (prefers-reduced-motion: reduce)");
     expect(start).toBeGreaterThan(-1);
     const block = shellCss.slice(start);
@@ -58,6 +70,7 @@ describe("design shell accessibility", () => {
   it("has no safe-area code that the viewport settings would leave inert", () => {
     expect(html).not.toContain("viewport-fit=cover");
     expect(shellCss).not.toContain("env(safe-area-inset");
+    expect(settingsCss).not.toContain("env(safe-area-inset");
   });
 
   it("switches to the bottom dock at 900 px and under, and keeps the main focus ring", () => {
@@ -72,13 +85,15 @@ describe("design shell accessibility", () => {
       if (!name.startsWith("--text-")) continue;
       expect(Number.parseFloat(value) * 16, name).toBeGreaterThanOrEqual(11.5);
     }
-    for (const match of shellCss.matchAll(/font-size:\s*([\d.]+)(px|rem)/g)) {
-      const px = Number(match[1]) * (match[2] === "rem" ? 16 : 1);
-      expect(px).toBeGreaterThanOrEqual(11.5);
+    for (const cssText of [shellCss, settingsCss]) {
+      for (const match of cssText.matchAll(/font-size:\s*([\d.]+)(px|rem)/g)) {
+        const px = Number(match[1]) * (match[2] === "rem" ? 16 : 1);
+        expect(px).toBeGreaterThanOrEqual(11.5);
+      }
     }
   });
 
-  it("keeps every text color at 4.5:1 or better on every ground", () => {
+  it("keeps every text color and every accent at 4.5:1 or better on every ground", () => {
     const grounds = ["--ground", "--surface", "--surface-raised"];
     const texts = ["--ink", "--muted", "--faint", "--violet", "--gold"];
     for (const ground of grounds) {
@@ -86,15 +101,20 @@ describe("design shell accessibility", () => {
         const ratio = contrastRatio(token(root, text), token(root, ground));
         expect(ratio, `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
       }
-      const accent = contrastRatio(token(mint, "--accent"), token(root, ground));
-      expect(accent, `--accent on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      for (const [name, selector] of ACCENT_SELECTORS) {
+        const map = customProperties(tokens, selector);
+        const ratio = contrastRatio(token(map, "--accent"), token(root, ground));
+        expect(ratio, `${name} --accent on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
-  it("keeps the accent ink readable on the accent, and the ink on the main ground", () => {
-    expect(contrastRatio(token(mint, "--accent-ink"), token(mint, "--accent"))).toBeGreaterThan(
-      4.5,
-    );
+  it("keeps every accent ink readable on its accent, and the ink on the main ground", () => {
+    for (const [name, selector] of ACCENT_SELECTORS) {
+      const map = customProperties(tokens, selector);
+      const ratio = contrastRatio(token(map, "--accent-ink"), token(map, "--accent"));
+      expect(ratio, `${name} --accent-ink on --accent`).toBeGreaterThanOrEqual(4.5);
+    }
     expect(contrastRatio(token(root, "--ink"), "#0a0f11")).toBeGreaterThan(4.5);
   });
 

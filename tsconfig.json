@@ -19,5 +19,10 @@
   },
   "include": ["arsenal/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
   // These import the browser scripts or use DOM types: tsconfig.dom-tests.json checks them.
-  "exclude": ["tests/router.test.ts", "e2e/**", "playwright.config.ts"]
+  "exclude": [
+    "tests/router.test.ts",
+    "tests/settings-model.test.ts",
+    "e2e/**",
+    "playwright.config.ts"
+  ]
 }

@@ -3,9 +3,12 @@ import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "../arsenal/public/js/nav.js";
 import { hashFor, MAX_HASH_LENGTH, navState, pageFromHash } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: Overview", () => {
-    expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([["overview", "Overview"]]);
-    expect(pageIds()).toEqual(["overview"]);
+  it("lists only the pages that exist: Overview and Settings", () => {
+    expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
+      ["overview", "Overview"],
+      ["settings", "Settings"],
+    ]);
+    expect(pageIds()).toEqual(["overview", "settings"]);
   });
 
   it("has unique ids, a default that is listed, and frozen entries", () => {
@@ -25,12 +28,15 @@ describe("hash router", () => {
   it.each([
     ["#overview", "overview"],
     ["overview", "overview"],
+    ["#settings", "settings"],
+    ["settings", "settings"],
     ["", "overview"],
     ["#", "overview"],
     ["#does-not-exist", "overview"],
-    ["#settings", "overview"],
     ["#Overview", "overview"],
+    ["#Settings", "overview"],
     ["#overview/extra", "overview"],
+    ["#settings/extra", "overview"],
     ["#__proto__", "overview"],
     ["#constructor", "overview"],
     ["#<img src=x>", "overview"],
@@ -66,11 +72,14 @@ describe("hash router", () => {
 
   it("builds the hash for a page", () => {
     expect(hashFor("overview")).toBe("#overview");
+    expect(hashFor("settings")).toBe("#settings");
   });
 
   it("marks exactly one menu entry as current", () => {
-    const state = navState(NAV_ITEMS, DEFAULT_PAGE);
-    expect(state.filter((entry) => entry.current)).toEqual([{ id: "overview", current: true }]);
+    const overview = navState(NAV_ITEMS, "overview");
+    expect(overview.filter((entry) => entry.current)).toEqual([{ id: "overview", current: true }]);
+    const settings = navState(NAV_ITEMS, "settings");
+    expect(settings.filter((entry) => entry.current)).toEqual([{ id: "settings", current: true }]);
     const longer = navState([{ id: "a" }, { id: "b" }, { id: "c" }], "b");
     expect(longer.filter((entry) => entry.current).map((entry) => entry.id)).toEqual(["b"]);
   });

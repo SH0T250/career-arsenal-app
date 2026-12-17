@@ -10,13 +10,18 @@
 import { createIcon } from "./icons.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { renderOverview } from "./pages/overview.js";
+import { renderSettings } from "./pages/settings.js";
 import { hashFor, navState, pageFromHash } from "./router.js";
+import { STORAGE_KEY, loadSettings } from "./settings-model.js";
 
 /** @typedef {import("./nav.js").PageId} PageId */
 
 /** One renderer per page id. The type makes a missing renderer a typecheck error. */
 /** @type {Readonly<Record<PageId, (doc: Document) => HTMLElement>>} */
-const PAGES = Object.freeze({ overview: renderOverview });
+const PAGES = Object.freeze({
+  overview: renderOverview,
+  settings: renderSettings,
+});
 
 /**
  * @param {string} id
@@ -33,6 +38,17 @@ const view = requireElement("view");
 const main = requireElement("main");
 const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
+
+function syncAccentFromStorage() {
+  let storage = null;
+  try {
+    storage = window.localStorage;
+  } catch {
+    // Locked-down browsers throw when reading localStorage; fall back to Mint.
+  }
+  const { accent } = loadSettings(storage);
+  document.documentElement.setAttribute("data-accent", accent);
+}
 
 function buildNav() {
   for (const item of NAV_ITEMS) {
@@ -81,6 +97,16 @@ skipLink.addEventListener("click", (event) => {
   main.focus();
 });
 
+window.addEventListener("storage", (event) => {
+  if (event.key === null || event.key === STORAGE_KEY) {
+    syncAccentFromStorage();
+    if (pageFromHash(window.location.hash, pageIds(), DEFAULT_PAGE) === "settings") {
+      route();
+    }
+  }
+});
+
+syncAccentFromStorage();
 buildNav();
 window.addEventListener("hashchange", route);
 route();

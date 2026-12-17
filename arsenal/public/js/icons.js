@@ -7,7 +7,7 @@
  */
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @typedef {"overview"} IconName */
+/** @typedef {"overview" | "settings"} IconName */
 
 /** @type {Readonly<Record<IconName, readonly string[]>>} */
 const ICON_PATHS = Object.freeze({
@@ -17,6 +17,7 @@ const ICON_PATHS = Object.freeze({
     "M13 13a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
     "M4 17a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
   ],
+  settings: ["M4 7h6", "M14 7h6", "M10 5h4v4h-4z", "M4 17h10", "M18 17h2", "M14 15h4v4h-4z"],
 });
 
 /**

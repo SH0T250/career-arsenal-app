@@ -1,0 +1,169 @@
+// @ts-check
+
+/**
+ * The Settings page: lets the owner pick one of the six War Room accent colors
+ * or reset to Mint. Changes apply immediately to <html data-accent="..."> and
+ * save in this browser's localStorage.
+ */
+
+import {
+  ACCENTS,
+  DEFAULT_ACCENT,
+  clearSettings,
+  loadSettings,
+  normalizeAccent,
+  saveSettings,
+} from "../settings-model.js";
+
+/** @typedef {import("../settings-model.js").AccentId} AccentId */
+/** @typedef {import("../settings-model.js").StorageLike} StorageLike */
+
+/**
+ * Read window.localStorage safely. Some locked-down browsers throw on access.
+ *
+ * @param {Document} doc
+ * @returns {StorageLike | null}
+ */
+function browserStorage(doc) {
+  try {
+    return doc.defaultView?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {Document} doc
+ * @param {AccentId} accent
+ */
+function applyAccent(doc, accent) {
+  doc.documentElement.setAttribute("data-accent", accent);
+}
+
+/**
+ * @param {AccentId} id
+ * @returns {string}
+ */
+function labelFor(id) {
+  return ACCENTS.find((item) => item.id === id)?.label ?? id;
+}
+
+/**
+ * @param {Document} doc
+ * @returns {HTMLElement}
+ */
+export function renderSettings(doc) {
+  const storage = browserStorage(doc);
+  const current = loadSettings(storage).accent;
+  applyAccent(doc, current);
+
+  const section = doc.createElement("section");
+  section.className = "page";
+  section.setAttribute("aria-labelledby", "settings-heading");
+
+  const eyebrow = doc.createElement("p");
+  eyebrow.className = "page-eyebrow";
+  eyebrow.textContent = "Appearance";
+
+  const heading = doc.createElement("h1");
+  heading.className = "page-heading";
+  heading.id = "settings-heading";
+  heading.textContent = "Settings";
+
+  const panel = doc.createElement("div");
+  panel.className = "settings-panel";
+
+  const fieldset = doc.createElement("fieldset");
+  fieldset.className = "accent-fieldset";
+  fieldset.setAttribute("aria-describedby", "accent-hint");
+
+  const legend = doc.createElement("legend");
+  legend.className = "settings-legend";
+  legend.textContent = "Accent color";
+
+  const hint = doc.createElement("p");
+  hint.className = "settings-hint";
+  hint.id = "accent-hint";
+  hint.textContent = "Pick the War Room highlight color. Saved in this browser on this computer.";
+
+  const grid = doc.createElement("div");
+  grid.className = "accent-grid";
+
+  const status = doc.createElement("p");
+  status.className = "settings-status";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.setAttribute("data-testid", "settings-status");
+
+  /** @type {HTMLInputElement[]} */
+  const radios = [];
+
+  for (const option of ACCENTS) {
+    const label = doc.createElement("label");
+    label.className = "accent-option";
+    label.setAttribute("data-testid", `accent-option-${option.id}`);
+
+    const radio = doc.createElement("input");
+    radio.className = "accent-radio";
+    radio.type = "radio";
+    radio.name = "accent";
+    radio.value = option.id;
+    radio.checked = option.id === current;
+    radio.addEventListener("change", () => {
+      if (!radio.checked) return;
+      const next = normalizeAccent(radio.value);
+      applyAccent(doc, next);
+      const saved = saveSettings(browserStorage(doc), { accent: next });
+      status.textContent = saved.ok
+        ? `Accent set to ${labelFor(next)}.`
+        : `Accent set to ${labelFor(next)} for this session (browser storage unavailable).`;
+    });
+    radios.push(radio);
+
+    const swatch = doc.createElement("span");
+    swatch.className = "accent-swatch";
+    swatch.setAttribute("data-accent", option.id);
+    swatch.setAttribute("aria-hidden", "true");
+
+    const meta = doc.createElement("span");
+    meta.className = "accent-meta";
+
+    const name = doc.createElement("span");
+    name.className = "accent-name";
+    name.textContent = option.label;
+
+    const desc = doc.createElement("span");
+    desc.className = "accent-desc";
+    desc.textContent = option.description;
+
+    meta.append(name, desc);
+    label.append(radio, swatch, meta);
+    grid.append(label);
+  }
+
+  fieldset.append(legend, hint, grid);
+
+  const actions = doc.createElement("div");
+  actions.className = "settings-actions";
+
+  const reset = doc.createElement("button");
+  reset.type = "button";
+  reset.className = "settings-reset";
+  reset.setAttribute("data-testid", "reset-accent");
+  reset.textContent = "Reset to default";
+  reset.addEventListener("click", () => {
+    applyAccent(doc, DEFAULT_ACCENT);
+    const cleared = clearSettings(browserStorage(doc));
+    for (const radio of radios) {
+      radio.checked = radio.value === DEFAULT_ACCENT;
+    }
+    status.textContent = cleared
+      ? `Reset to ${labelFor(DEFAULT_ACCENT)}.`
+      : `Reset to ${labelFor(DEFAULT_ACCENT)} for this session (browser storage unavailable).`;
+  });
+
+  actions.append(reset, status);
+  panel.append(fieldset, actions);
+  section.append(eyebrow, heading, panel);
+  return section;
+}
