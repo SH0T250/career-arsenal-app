@@ -47,10 +47,22 @@ describe("design shell accessibility", () => {
 
   it("shows a visible focus ring and honors reduced motion", () => {
     expect(shellCss).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/);
-    expect(shellCss).toContain("@media (prefers-reduced-motion: reduce)");
+    const start = shellCss.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(start).toBeGreaterThan(-1);
+    const block = shellCss.slice(start);
+    expect(block).toMatch(/transition-duration:\s*0\.01ms\s*!important/);
+    expect(block).toMatch(/animation-duration:\s*0\.01ms\s*!important/);
+    expect(block).toMatch(/scroll-behavior:\s*auto\s*!important/);
   });
 
-  it("switches to the bottom dock at 900 px and under", () => {
+  it("has no safe-area code that the viewport settings would leave inert", () => {
+    expect(html).not.toContain("viewport-fit=cover");
+    expect(shellCss).not.toContain("env(safe-area-inset");
+  });
+
+  it("switches to the bottom dock at 900 px and under, and keeps the main focus ring", () => {
+    expect(shellCss).toMatch(/\.content:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
+    expect(shellCss).not.toMatch(/\.content:focus\s*\{/);
     expect(shellCss).toContain("@media (max-width: 900px)");
     expect(token(root, "--rail-width")).toBe("84px");
   });

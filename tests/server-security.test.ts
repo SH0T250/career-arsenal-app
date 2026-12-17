@@ -11,7 +11,7 @@ import {
   startServer,
   type RunningServer,
 } from "../arsenal/src/server/app.ts";
-import { safeRelativePath } from "../arsenal/src/server/security.ts";
+import { CONTENT_SECURITY_POLICY, safeRelativePath } from "../arsenal/src/server/security.ts";
 import {
   expectError,
   finalResponse,
@@ -374,10 +374,11 @@ describe("SEC5: security headers on every application response", () => {
     "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; " +
     "frame-ancestors 'none'";
 
-  it("allows no inline style or script and no eval", () => {
-    expect(EXPECTED_CSP).not.toContain("unsafe-");
-    expect(EXPECTED_CSP).toContain("style-src 'self';");
-    expect(EXPECTED_CSP).not.toContain("script-src");
+  it("allows no inline style or script and no eval in the policy the server really sends", () => {
+    expect(CONTENT_SECURITY_POLICY).toBe(EXPECTED_CSP);
+    expect(CONTENT_SECURITY_POLICY).not.toContain("unsafe-");
+    expect(CONTENT_SECURITY_POLICY).toContain("style-src 'self';");
+    expect(CONTENT_SECURITY_POLICY).not.toContain("script-src");
   });
 
   it.each<[string, () => Parameters<typeof rawRequest>[1], number]>([

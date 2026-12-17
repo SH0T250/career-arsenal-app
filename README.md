@@ -55,7 +55,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The first line downloads Chromium once. `npm run test:e2e` starts the app on `127.0.0.1`, runs the real-browser tests in headless Chromium, and stops the app. `npm run check` does not need a browser.
+The first line downloads Chromium. Run it again after a Playwright upgrade, because each version wants its own build. On a fresh Linux machine, use `npx playwright install --with-deps chromium` to add the system libraries too. `npm run test:e2e` starts the app on `127.0.0.1`, runs the real-browser tests in headless Chromium, and stops the app. `npm run check` does not need a browser.
 
 ---
 

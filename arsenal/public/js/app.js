@@ -56,12 +56,16 @@ function route() {
   // replaceState fixes the address without adding a history entry or firing hashchange again.
   if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
   const item = NAV_ITEMS.find((entry) => entry.id === id);
-  const label = item ? item.label : "Overview";
+  if (!item) throw new Error(`No menu entry for page ${id}.`);
+  const label = item.label;
   view.replaceChildren(PAGES[id](document));
-  const state = new Map(navState(NAV_ITEMS, id).map((entry) => [entry.id, entry.current]));
+  /** @type {string[]} */
+  const currentIds = navState(NAV_ITEMS, id)
+    .filter((entry) => entry.current)
+    .map((entry) => entry.id);
   for (const link of navList.querySelectorAll("a[data-page]")) {
     const page = link.getAttribute("data-page");
-    if (page !== null && state.get(/** @type {PageId} */ (page)) === true) {
+    if (page !== null && currentIds.includes(page)) {
       link.setAttribute("aria-current", "page");
     } else {
       link.removeAttribute("aria-current");

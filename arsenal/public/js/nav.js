@@ -17,11 +17,15 @@
 
 /** @type {readonly NavItem[]} */
 export const NAV_ITEMS = Object.freeze([
-  Object.freeze({ id: /** @type {PageId} */ ("overview"), label: "Overview", icon: "overview" }),
+  Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
 ]);
 
-/** Where an empty or unknown hash lands. */
-export const DEFAULT_PAGE = /** @type {PageId} */ ("overview");
+/**
+ * Where an empty or unknown hash lands. A plain annotation, not a cast, so a
+ * typo here is a type error.
+ * @type {PageId}
+ */
+export const DEFAULT_PAGE = "overview";
 
 /** @returns {PageId[]} */
 export function pageIds() {

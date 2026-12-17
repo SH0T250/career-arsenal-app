@@ -183,20 +183,29 @@ export function findingsInText(path: string, text: string, config: GuardConfig):
   return findings;
 }
 
-/** The first four bytes of every WOFF2 font file. */
+/** The only folder whose WOFF2 files skip the text scan. Paths here use forward slashes. */
+export const FONT_DIRECTORY = "arsenal/public/fonts/";
+
+/** The first four bytes of every WOFF2 file, and the two font kinds it can wrap. */
 const WOFF2_SIGNATURE = "wOF2";
+const WOFF2_FLAVORS = new Set(["\u0000\u0001\u0000\u0000", "OTTO"]);
+const WOFF2_HEADER_BYTES = 48;
 
 /**
- * True only for a real WOFF2 font: the name ends in .woff2 and the bytes start
- * with the WOFF2 signature. Font data is compressed binary, and random bytes
- * can spell the em dash byte pattern. A text file renamed to .woff2 lacks the
- * signature, so it is still scanned like any other file.
+ * True only for a shipped font: the file sits under arsenal/public/fonts/, its
+ * name ends in .woff2, and its bytes carry a real WOFF2 header. The header
+ * check needs the signature, a TrueType or OpenType flavor, and a length field
+ * (bytes 8 to 11, big-endian) equal to the file size. Font data is compressed
+ * binary, and random bytes can spell the em dash byte pattern, so these files
+ * cannot be read as text. Anything else named .woff2, such as a text file with a
+ * borrowed signature or a font outside that folder, is scanned like any other file.
  */
 export function isWoff2Font(path: string, bytes: Buffer): boolean {
-  return (
-    path.toLowerCase().endsWith(".woff2") &&
-    bytes.subarray(0, 4).toString("latin1") === WOFF2_SIGNATURE
-  );
+  if (!path.startsWith(FONT_DIRECTORY) || !path.toLowerCase().endsWith(".woff2")) return false;
+  if (bytes.length < WOFF2_HEADER_BYTES) return false;
+  if (bytes.subarray(0, 4).toString("latin1") !== WOFF2_SIGNATURE) return false;
+  if (!WOFF2_FLAVORS.has(bytes.subarray(4, 8).toString("latin1"))) return false;
+  return bytes.readUInt32BE(8) === bytes.length;
 }
 
 export function scanRepository(root: string, config: GuardConfig): Finding[] {

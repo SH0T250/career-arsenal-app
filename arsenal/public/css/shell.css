@@ -194,8 +194,9 @@ img {
   padding: var(--space-8) var(--space-6);
 }
 
-.content:focus {
-  outline: none;
+/* The skip link focuses this element. Keep the ring for keyboard use, drawn inside so the screen edge does not clip it. */
+.content:focus-visible {
+  outline-offset: -2px;
 }
 
 .page {
@@ -273,8 +274,8 @@ img {
     left: 0;
     z-index: 20;
     width: 100%;
-    height: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px));
-    padding: 0 var(--space-2) env(safe-area-inset-bottom, 0px);
+    height: var(--dock-height);
+    padding: 0 var(--space-2);
     border-top: 1px solid var(--line);
     border-right: 0;
   }

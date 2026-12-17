@@ -6,7 +6,12 @@ import { z } from "zod";
  * 127.0.0.1 and a test port, runs Chromium headless, and stops the server when
  * the run ends. E2E_PORT picks another port if 7787 is taken.
  */
-const port = z.coerce.number().int().min(1024).max(65535).default(7787).parse(process.env.E2E_PORT);
+// A blank value means "not set", as in arsenal/src/server/config.ts.
+const blankToUndefined = (value: unknown): unknown =>
+  typeof value === "string" && value.trim() === "" ? undefined : value;
+const port = z
+  .preprocess(blankToUndefined, z.coerce.number().int().min(1024).max(65535).default(7787))
+  .parse(process.env.E2E_PORT);
 const baseURL = `http://127.0.0.1:${port}`;
 const inCi = process.env.CI === "true";
 

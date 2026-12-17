@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 declare global {
   interface Window {
     __cspViolations?: string[];
+    __hashChanges?: number;
   }
 }
 
@@ -31,6 +32,10 @@ test.beforeEach(async ({ page }) => {
   // Runs before the page's own scripts and outside its CSP, so it sees every violation.
   await page.addInitScript(() => {
     window.__cspViolations = [];
+    window.__hashChanges = 0;
+    window.addEventListener("hashchange", () => {
+      window.__hashChanges = (window.__hashChanges ?? 0) + 1;
+    });
     document.addEventListener("securitypolicyviolation", (event) => {
       window.__cspViolations?.push(`${event.violatedDirective} ${event.blockedURI}`);
     });
@@ -114,10 +119,21 @@ test("has no console errors, page errors or CSP violations", async ({ page }) =>
   await page.waitForLoadState("networkidle");
   await page.goto("/#does-not-exist");
   await expect(page).toHaveURL(/#overview$/);
+  await page.evaluate(() => {
+    window.__hashChanges = 0;
+  });
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
-  const violations = await page.evaluate(() => window.__cspViolations ?? []);
+  // Reached by keyboard, so the destination shows a visible accent ring, not nothing.
+  await expect(page.locator("#main")).toHaveCSS("outline-style", "solid");
+  await expect(page.locator("#main")).toHaveCSS("outline-width", "2px");
+  await expect(page.locator("#main")).toHaveCSS("outline-color", MINT_RGB);
+  // The skip link moves focus only. It must not change the address or add a history entry.
+  await expect(page).toHaveURL(/#overview$/);
+  expect(await page.evaluate(() => window.__hashChanges)).toBe(0);
+  // The recorder must exist: an undefined value fails this, so a missing recorder cannot pass.
+  const violations = await page.evaluate(() => window.__cspViolations);
   expect(violations).toEqual([]);
   expect(seen.consoleErrors).toEqual([]);
   expect(seen.pageErrors).toEqual([]);
@@ -153,6 +169,47 @@ test.describe("mobile 390x844", () => {
     expect(box?.height).toBe(64);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
     await expect(page.locator(".rail-link")).toBeVisible();
+  });
+});
+
+test.describe("the 900 px breakpoint", () => {
+  test("is a bottom dock at 900 px wide", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.goto("/");
+    const box = await page.locator("nav.rail").boundingBox();
+    expect(box?.x).toBe(0);
+    expect(box?.width).toBe(900);
+    expect(box?.height).toBe(64);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(800);
+  });
+
+  test("is the 84 px left rail at 901 px wide", async ({ page }) => {
+    await page.setViewportSize({ width: 901, height: 800 });
+    await page.goto("/");
+    const box = await page.locator("nav.rail").boundingBox();
+    expect(box?.x).toBe(0);
+    expect(box?.y).toBe(0);
+    expect(box?.width).toBe(84);
+    expect(box?.height).toBe(800);
+  });
+});
+
+test.describe("motion", () => {
+  const firstSeconds = (page: Page): Promise<number> =>
+    page
+      .locator(".rail-link")
+      .evaluate((link) => Number.parseFloat(getComputedStyle(link).transitionDuration));
+
+  test("transitions run at 150 ms by default", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/");
+    expect(await firstSeconds(page)).toBeCloseTo(0.15, 5);
+  });
+
+  test("transitions all but stop when the system asks for reduced motion", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/");
+    expect(await firstSeconds(page)).toBeLessThan(0.001);
   });
 });
 

@@ -572,7 +572,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The first line downloads the Chromium browser once. It is only needed on a new machine.
+The first line downloads the Chromium browser. It is needed on a new machine, and again after a Playwright upgrade, because each Playwright version wants its own Chromium build. On a fresh Linux machine, use `npx playwright install --with-deps chromium` instead, which also installs the system libraries Chromium needs. CI does the same.
 
 ### The words
 
@@ -586,7 +586,7 @@ The first line downloads the Chromium browser once. It is only needed on a new m
 
 **Self-hosted fonts** are font files that ship inside the app instead of loading from a font service on the internet.
 
-**Content Security Policy (CSP)** is a header the server sends with every page. It tells the browser which sources it may load styles, scripts and images from. Ours says: only from this server.
+**Content Security Policy (CSP)** is a header the server sends with every page. It tells the browser which sources it may load styles, scripts and images from. Ours says: scripts, styles, fonts and connections only from this server, and images from this server or inline `data:` images. There are no inline styles or scripts.
 
 **Inline style or script** is code written directly inside the HTML, such as `style="color: red"`. Attackers who manage to inject text into a page often use exactly that, so blocking it closes a whole family of attacks.
 
@@ -598,14 +598,15 @@ The first line downloads the Chromium browser once. It is only needed on a new m
 
 1. **The page** (`arsenal/public/index.html`). A skip link, a top bar with the logo, the app name, the page title and a "Local only" chip, the menu, and the main content area. It loads three stylesheets and one script, all from this server.
 2. **Tokens** (`css/tokens.css`). The War Room ground `#0a0f11`, surfaces, text colors, violet `#8b84ff`, gold `#e4b65a`, radii 22, 18, 14, 12, 10, 6 and 999 pixels, spacing, text sizes, and the rail and dock sizes. The Mint accent is its own small block marked `[data-accent="mint"]`. PR 3b adds one block per accent next to it, without changing anything else.
-3. **Layout** (`css/shell.css`). An 84 pixel icon rail on screens wider than 900 pixels, and a 64 pixel bottom dock at 900 pixels and under. Focus rings use the accent color, and motion turns off for people who ask their system for reduced motion.
-4. **Fonts** (`arsenal/public/fonts/`). Outfit for text and JetBrains Mono for small labels, each one variable font file that covers every weight, with its license text next to it.
+3. **Layout** (`css/shell.css`). An 84 pixel icon rail on screens 901 pixels wide or more, and a 64 pixel bottom dock at 900 pixels and under (the 900 pixel width itself gets the dock). The skip link sends keyboard focus to the main area, which shows the accent focus ring when reached by keyboard. Focus rings use the accent color, and motion turns off for people who ask their system for reduced motion.
+4. **Fonts** (`arsenal/public/fonts/`). Outfit for text (weights 100 to 900) and JetBrains Mono for small labels (weights 100 to 800), each one variable font file, with its license text next to it.
 5. **Menu registry and router** (`js/nav.js`, `js/router.js`). One typed list of pages. Today it holds only Overview, because a menu link should never lead to a page that does not exist yet. The router turns the hash into a page id by exact match against that list. Anything else, including an empty hash, goes to Overview.
 6. **The shell script** (`js/app.js`) builds the menu, shows the page, marks the current menu entry for screen readers, and updates the title. It builds every element with the DOM API and `textContent`, never from HTML strings.
 7. **The Overview page** (`js/pages/overview.js`) is an empty state for now. It keeps the "Command center" label above the heading, and the empty card reads "War Room standing by", so both names appear. Live data arrives in a later pull request.
-8. **A logo route** (`arsenal/src/server/routes.ts`). `GET /brand/career-arsenal-mark.svg` streams the one logo file from `docs/assets/` through the same confined-file helper the static files use. The file name is fixed in code, never taken from the request, so the route cannot be pointed at any other file. The logo is never copied or edited.
+8. **A logo route** (`arsenal/src/server/routes.ts`). `GET` and `HEAD /brand/career-arsenal-mark.svg` stream the one logo file from `docs/assets/` through the same confined-file helper the static files use (`HEAD` sends the headers and no body). The file name is fixed in code, never taken from the request, so the route cannot be pointed at any other file. Before serving, the route also checks that the real location of `docs/assets/` is inside the real repository folder, so a link on the way there cannot move it elsewhere. If the folder or the file is missing, as in a partial checkout, the answer is `404`, not `500`. Other faults, such as a permission error, still answer `500` and are logged. The logo is never copied or edited.
 9. **A stricter CSP.** PR 1 allowed inline styles on purpose until this shell existed. The shell has none, so `style-src` is now `'self'` only.
-10. **The guard** now skips WOFF2 fonts, because random compressed font bytes can happen to spell a dash. It only skips a file whose name ends in `.woff2` and whose bytes start with the WOFF2 signature, so a text file renamed to `.woff2` is still checked.
+10. **The guard** now skips the shipped WOFF2 fonts, because random compressed font bytes can happen to spell a dash. It skips a file only when all of these hold: it is under `arsenal/public/fonts/`, its name ends in `.woff2`, and its first 48 bytes look like a real WOFF2 header (the `wOF2` signature, a TrueType or OpenType flavor, and a length field equal to the file size). A text file renamed to `.woff2`, or a font anywhere else, is still checked like any other file. This is a header check, not a full font parser.
+11. **Line endings** are pinned by a root `.gitattributes` (`* text=auto eol=lf`, fonts marked binary), so a Windows checkout gives the same file text as CI.
 
 ### Why each choice beats the alternatives
 
@@ -623,13 +624,14 @@ The first line downloads the Chromium browser once. It is only needed on a new m
 - `server-shell`: a real server on a random port serves the page, every stylesheet, script and font the page links to with the right type and the security headers, and the logo byte for byte from `docs/assets`. Writes and path tricks are refused.
 - `server-security`: the CSP is written out in full and has no `unsafe-` rule.
 - `shell-static`: no inline style, inline script or event handler in the HTML, no HTML strings or style changes in the scripts, every script type-checked, and no address outside this computer.
-- `design-tokens`: every War Room value, the radii, Mint as default, and no raw colors outside `tokens.css`.
-- `a11y-shell`: language, skip link, landmarks, focus ring, reduced motion, no text under 11.5 pixels, and a contrast of at least 4.5 to 1 for every text color on every background, computed with the WCAG formula.
+- `design-tokens`: every War Room value, the radii, Mint as default, and no hex colors written in `shell.css`, so colors come from `tokens.css`.
+- `a11y-shell`: language, skip link, landmarks, focus ring, reduced motion, no text under 11.5 pixels, the reduced-motion rules, and a contrast of at least 4.5 to 1, computed with the WCAG formula, for every text and accent color on the three solid grounds, and for the accent ink on the accent. The tinted background of the active menu entry is not in that list.
 - `router`: known, empty, unknown, oversized and odd hashes, and exactly one current menu entry.
-- `fonts`: each font is a real WOFF2 file with its license next to it and a matching `@font-face`.
-- `guard`: real fonts are skipped and a renamed text file is not.
+- `fonts`: each font has the WOFF2 signature and a sane size (a signature check, not a full parse), its license next to it, and a matching `@font-face`.
+- `guard`: the two shipped fonts are skipped. A font outside the font folder, a text file with a borrowed signature, and a header with the wrong length are all still checked.
+- `server-brand-route`: the logo route answers `404` for a missing `docs/assets/`, a missing file, and a link that leads outside the repository, and still serves a link that stays inside.
 
-`npm run test:e2e` runs Playwright in headless Chromium. Playwright starts the app with the same script as `npm start`, on `127.0.0.1` and test port 7787 (set `E2E_PORT` to change it), and stops it at the end. The tests check that the page lands on `#overview` with the `#0a0f11` ground and Mint accent, the logo loads, both fonts load, every request stays on this computer, there are no console errors, page errors or CSP violations, the rail is 84 pixels wide on a 1280 by 800 screen and a bottom dock on a 390 by 844 phone screen, and the menu holds only Overview while unknown hashes fall back to it.
+`npm run test:e2e` runs Playwright in headless Chromium. Playwright starts the app with the same script as `npm start`, on `127.0.0.1` and test port 7787 (set `E2E_PORT` to change it; a blank value means the default), and stops it at the end. The tests check that the page lands on `#overview` with the `#0a0f11` ground and Mint accent, the logo loads, both fonts load, every request stays on this computer, there are no console errors, page errors or CSP violations, the rail is 84 pixels wide on a 1280 by 800 screen and a bottom dock on a 390 by 844 phone screen, the switch happens exactly between 900 and 901 pixels, transitions run at 150 ms normally and all but stop under reduced motion, the skip link moves focus to the main area with a visible ring and without changing the address, and the menu holds only Overview while unknown hashes fall back to it.
 
 CI runs both. The `check` job installs Chromium after the Node checks, with its system libraries on Linux, then runs `npm run test:e2e` on all three operating systems. When a browser test fails, the report and screenshots are uploaded for seven days.
 

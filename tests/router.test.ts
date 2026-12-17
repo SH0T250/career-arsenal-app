@@ -38,6 +38,21 @@ describe("hash router", () => {
     expect(pageFromHash(hash, known, DEFAULT_PAGE)).toBe(page);
   });
 
+  it("applies the length cap at exactly 64 characters of hash, # included", () => {
+    expect(MAX_HASH_LENGTH).toBe(64);
+    const atCap = "a".repeat(MAX_HASH_LENGTH - 1);
+    const overCap = "a".repeat(MAX_HASH_LENGTH);
+    const pages = ["home", atCap, overCap];
+    expect(`#${atCap}`).toHaveLength(64);
+    expect(`#${overCap}`).toHaveLength(65);
+    // Both ids are in the list. Only the 64-character hash may match, so only the length cap stops the other.
+    expect(pageFromHash(`#${atCap}`, pages, "home")).toBe(atCap);
+    expect(pageFromHash(`#${overCap}`, pages, "home")).toBe("home");
+    // Without the #, the hash is its own length.
+    expect(pageFromHash(overCap, pages, "home")).toBe(overCap);
+    expect(pageFromHash(`x${overCap}`, pages, "home")).toBe("home");
+  });
+
   it("refuses an oversized hash and anything that is not a string", () => {
     expect(pageFromHash(`#${"a".repeat(MAX_HASH_LENGTH)}`, known, DEFAULT_PAGE)).toBe("overview");
     expect(pageFromHash(undefined, known, DEFAULT_PAGE)).toBe("overview");

@@ -47,9 +47,9 @@ describe("design shell source", () => {
     }
   });
 
-  it("type-checks every script: each one starts with // @ts-check", () => {
+  it("type-checks every script: each one starts with // @ts-check, with LF or CRLF endings", () => {
     for (const file of publicCodeFiles().filter((name) => name.endsWith(".js"))) {
-      expect(readPublic(file).startsWith("// @ts-check\n"), file).toBe(true);
+      expect(readPublic(file), file).toMatch(/^\/\/ @ts-check\r?\n/);
     }
   });
 
