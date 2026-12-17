@@ -164,7 +164,7 @@ test("lists only Overview and sends unknown hashes back to it", async ({ page })
   await expect(links).toHaveAttribute("href", "#overview");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
-  await expect(page.getByTestId("overview-empty")).toContainText("Nothing here yet");
+  await expect(page.getByTestId("overview-empty")).toContainText("War Room standing by");
 
   await page.goto("/#does-not-exist");
   await expect(page).toHaveURL(/\/#overview$/);

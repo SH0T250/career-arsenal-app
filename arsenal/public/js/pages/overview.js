@@ -26,7 +26,7 @@ export function renderOverview(doc) {
 
   const title = doc.createElement("h2");
   title.className = "empty-state-title";
-  title.textContent = "Nothing here yet";
+  title.textContent = "War Room standing by";
 
   const text = doc.createElement("p");
   text.className = "empty-state-text";
