@@ -6,11 +6,11 @@
  * save in this browser's localStorage.
  */
 
+import { SVG_NS } from "../icons.js";
 import {
   ACCENTS,
   DEFAULT_ACCENT,
   clearSettings,
-  loadSettings,
   normalizeAccent,
   saveSettings,
 } from "../settings-model.js";
@@ -50,12 +50,43 @@ function labelFor(id) {
 
 /**
  * @param {Document} doc
+ * @returns {SVGSVGElement}
+ */
+function createCheckIcon(doc) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "accent-check");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M3.5 8.5 6.5 11.5 12.5 4.5");
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * Sync the checked state of rendered accent radios in place without tearing
+ * down the view or dropping keyboard focus (used on cross-tab storage events).
+ *
+ * @param {ParentNode} root
+ * @param {AccentId} accent
+ */
+export function syncSettingsRadios(root, accent) {
+  for (const radio of root.querySelectorAll('input.accent-radio[name="accent"]')) {
+    if (radio instanceof HTMLInputElement) {
+      radio.checked = radio.value === accent;
+    }
+  }
+}
+
+/**
+ * @param {Document} doc
  * @returns {HTMLElement}
  */
 export function renderSettings(doc) {
-  const storage = browserStorage(doc);
-  const current = loadSettings(storage).accent;
-  applyAccent(doc, current);
+  // Read the active accent from <html> so a session-only choice after a failed
+  // storage write stays active when navigating away and back to Settings.
+  const current = normalizeAccent(doc.documentElement.getAttribute("data-accent"));
 
   const section = doc.createElement("section");
   section.className = "page";
@@ -95,9 +126,6 @@ export function renderSettings(doc) {
   status.setAttribute("aria-live", "polite");
   status.setAttribute("data-testid", "settings-status");
 
-  /** @type {HTMLInputElement[]} */
-  const radios = [];
-
   for (const option of ACCENTS) {
     const label = doc.createElement("label");
     label.className = "accent-option";
@@ -118,7 +146,6 @@ export function renderSettings(doc) {
         ? `Accent set to ${labelFor(next)}.`
         : `Accent set to ${labelFor(next)} for this session (browser storage unavailable).`;
     });
-    radios.push(radio);
 
     const swatch = doc.createElement("span");
     swatch.className = "accent-swatch";
@@ -137,7 +164,7 @@ export function renderSettings(doc) {
     desc.textContent = option.description;
 
     meta.append(name, desc);
-    label.append(radio, swatch, meta);
+    label.append(radio, swatch, meta, createCheckIcon(doc));
     grid.append(label);
   }
 
@@ -154,9 +181,7 @@ export function renderSettings(doc) {
   reset.addEventListener("click", () => {
     applyAccent(doc, DEFAULT_ACCENT);
     const cleared = clearSettings(browserStorage(doc));
-    for (const radio of radios) {
-      radio.checked = radio.value === DEFAULT_ACCENT;
-    }
+    syncSettingsRadios(grid, DEFAULT_ACCENT);
     status.textContent = cleared
       ? `Reset to ${labelFor(DEFAULT_ACCENT)}.`
       : `Reset to ${labelFor(DEFAULT_ACCENT)} for this session (browser storage unavailable).`;

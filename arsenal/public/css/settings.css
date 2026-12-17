@@ -62,11 +62,19 @@
 .accent-option:has(.accent-radio:checked) {
   border-color: var(--accent);
   background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .accent-option:has(.accent-radio:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+@supports not selector(:has(*)) {
+  .accent-option:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 .accent-radio {
@@ -89,6 +97,7 @@
 
 .accent-meta {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   min-width: 0;
 }
@@ -106,6 +115,24 @@
   line-height: 1.3;
 }
 
+/* Non-color selected cue: visible checkmark on the checked option. */
+.accent-check {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.accent-radio:checked ~ .accent-check {
+  opacity: 1;
+}
+
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -117,7 +144,7 @@
 }
 
 .settings-reset {
-  min-height: 40px;
+  min-height: 44px;
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
@@ -142,6 +169,22 @@
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-small);
+}
+
+@media (forced-colors: active) {
+  .accent-option:has(.accent-radio:checked) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .accent-option:has(.accent-radio:focus-visible) {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .accent-check {
+    stroke: Highlight;
+  }
 }
 
 @media (max-width: 600px) {

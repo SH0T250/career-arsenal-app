@@ -1,9 +1,10 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   ACCENTS,
   DEFAULT_ACCENT,
   DEFAULT_SETTINGS,
-  MAX_SETTINGS_BYTES,
+  MAX_SETTINGS_LENGTH,
   STORAGE_KEY,
   accentIds,
   clearSettings,
@@ -48,6 +49,50 @@ function throwingStorage() {
   };
 }
 
+const BAD_INPUTS: readonly unknown[] = [
+  null,
+  undefined,
+  "",
+  "not json",
+  "[]",
+  "null",
+  "42",
+  '"blue"',
+  "{}",
+  '{"accent":"unknown"}',
+  '{"accent":"Ice"}',
+  '{"accent":123}',
+  '{"__proto__":{"accent":"red"}}',
+  '{"constructor":{"prototype":{"accent":"red"}}}',
+];
+
+function runBootScript(storage: { getItem(key: string): unknown } | "throw-getter"): string | null {
+  const bootSource = readPublic("js/boot.js");
+  let applied: string | null = null;
+  const win: Record<string, unknown> = {};
+  if (storage === "throw-getter") {
+    Object.defineProperty(win, "localStorage", {
+      get() {
+        throw new Error("localStorage access denied");
+      },
+    });
+  } else {
+    win.localStorage = storage;
+  }
+  const sandbox = {
+    window: win,
+    document: {
+      documentElement: {
+        setAttribute(name: string, value: string) {
+          if (name === "data-accent") applied = value;
+        },
+      },
+    },
+  };
+  runInNewContext(bootSource, sandbox, { filename: "boot.js" });
+  return applied;
+}
+
 describe("accent list and validation", () => {
   it("lists all six War Room accents with Mint as default, frozen", () => {
     expect(accentIds()).toEqual(["mint", "ice", "amber", "silver", "red", "blue"]);
@@ -82,34 +127,19 @@ describe("parseSettings and serializeSettings", () => {
     }
   });
 
-  it.each([
-    [null],
-    [undefined],
-    [""],
-    ["not json"],
-    ["[]"],
-    ["null"],
-    ["42"],
-    ['"blue"'],
-    ["{}"],
-    ['{"accent":"unknown"}'],
-    ['{"accent":"Ice"}'],
-    ['{"accent":123}'],
-    ['{"__proto__":{"accent":"red"}}'],
-    ['{"constructor":{"prototype":{"accent":"red"}}}'],
-  ])("falls back to Mint for %j", (raw) => {
+  it.each(BAD_INPUTS.map((raw) => [raw]))("falls back to Mint for %j", (raw) => {
     expect(parseSettings(raw)).toEqual({ accent: "mint" });
   });
 
-  it("enforces the byte length cap at exactly MAX_SETTINGS_BYTES", () => {
-    expect(MAX_SETTINGS_BYTES).toBe(512);
+  it("enforces the character length cap at exactly MAX_SETTINGS_LENGTH", () => {
+    expect(MAX_SETTINGS_LENGTH).toBe(512);
     const prefix = '{"accent":"ice","pad":"';
     const suffix = '"}';
-    const atCap = prefix + "a".repeat(MAX_SETTINGS_BYTES - prefix.length - suffix.length) + suffix;
+    const atCap = prefix + "a".repeat(MAX_SETTINGS_LENGTH - prefix.length - suffix.length) + suffix;
     const overCap =
-      prefix + "a".repeat(MAX_SETTINGS_BYTES - prefix.length - suffix.length + 1) + suffix;
-    expect(atCap.length).toBe(MAX_SETTINGS_BYTES);
-    expect(overCap.length).toBe(MAX_SETTINGS_BYTES + 1);
+      prefix + "a".repeat(MAX_SETTINGS_LENGTH - prefix.length - suffix.length + 1) + suffix;
+    expect(atCap.length).toBe(MAX_SETTINGS_LENGTH);
+    expect(overCap.length).toBe(MAX_SETTINGS_LENGTH + 1);
     expect(parseSettings(atCap)).toEqual({ accent: "ice" });
     expect(parseSettings(overCap)).toEqual({ accent: "mint" });
   });
@@ -149,15 +179,31 @@ describe("storage helpers", () => {
   });
 });
 
-describe("boot.js alignment with settings-model.js", () => {
-  it("uses the same storage key, cap, default and accent list as settings-model.js", () => {
-    const boot = readPublic("js/boot.js");
-    expect(boot).toContain(`STORAGE_KEY = "${STORAGE_KEY}"`);
-    expect(boot).toContain(`MAX_BYTES = ${MAX_SETTINGS_BYTES}`);
-    expect(boot).toContain(`DEFAULT_ACCENT = "${DEFAULT_ACCENT}"`);
-    const listMatch = /VALID_ACCENTS\s*=\s*\[([^\]]+)\]/.exec(boot);
-    expect(listMatch).not.toBeNull();
-    const bootIds = [...(listMatch?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
-    expect(bootIds).toEqual(accentIds());
+describe("boot.js execution parity with settings-model.js", () => {
+  it("applies every valid accent when executed directly in node:vm", () => {
+    for (const id of accentIds()) {
+      const store = fakeStorage({ [STORAGE_KEY]: serializeSettings({ accent: id }) });
+      expect(runBootScript(store), id).toBe(id);
+    }
+  });
+
+  it.each(BAD_INPUTS.map((raw) => [raw]))("falls back to Mint in boot.js for %j", (raw) => {
+    const applied = runBootScript({ getItem: () => raw });
+    expect(applied).toBe("mint");
+  });
+
+  it("enforces the exact MAX_SETTINGS_LENGTH cap in boot.js", () => {
+    const prefix = '{"accent":"red","pad":"';
+    const suffix = '"}';
+    const atCap = prefix + "a".repeat(MAX_SETTINGS_LENGTH - prefix.length - suffix.length) + suffix;
+    const overCap =
+      prefix + "a".repeat(MAX_SETTINGS_LENGTH - prefix.length - suffix.length + 1) + suffix;
+    expect(runBootScript(fakeStorage({ [STORAGE_KEY]: atCap }))).toBe("red");
+    expect(runBootScript(fakeStorage({ [STORAGE_KEY]: overCap }))).toBe("mint");
+  });
+
+  it("falls back to Mint when localStorage throws on getter or getItem", () => {
+    expect(runBootScript("throw-getter")).toBe("mint");
+    expect(runBootScript(throwingStorage())).toBe("mint");
   });
 });

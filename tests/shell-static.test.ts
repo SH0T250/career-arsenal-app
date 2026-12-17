@@ -29,16 +29,21 @@ describe("design shell source", () => {
     expect(html).not.toMatch(/\sstyle\s*=/i);
   });
 
-  it("has no inline script and no inline event handler in the HTML, and loads boot.js pre-paint", () => {
+  it("has no inline script and no inline event handler in the HTML, and loads boot.js in <head> pre-paint", () => {
     const html = readPublic("index.html");
+    const headMatch = /<head>([\s\S]*?)<\/head>/i.exec(html);
+    expect(headMatch).not.toBeNull();
+    const head = headMatch?.[1] ?? "";
     const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
     expect(scripts.length).toBe(2);
     for (const [, attrs, body] of scripts) {
       expect(attrs).toMatch(/\ssrc="\/js\/[a-z-]+\.js"/);
       expect((body ?? "").trim()).toBe("");
     }
-    const bootAttrs = scripts[0]?.[1] ?? "";
-    const appAttrs = scripts[1]?.[1] ?? "";
+    const headScripts = [...head.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    expect(headScripts.length).toBe(2);
+    const bootAttrs = headScripts[0]?.[1] ?? "";
+    const appAttrs = headScripts[1]?.[1] ?? "";
     expect(bootAttrs).toContain('src="/js/boot.js"');
     expect(bootAttrs).not.toMatch(/\b(defer|async|type="module")\b/i);
     expect(appAttrs).toContain('src="/js/app.js"');

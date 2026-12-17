@@ -10,11 +10,12 @@
 import { createIcon } from "./icons.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { renderOverview } from "./pages/overview.js";
-import { renderSettings } from "./pages/settings.js";
+import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, pageFromHash } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
 
 /** @typedef {import("./nav.js").PageId} PageId */
+/** @typedef {import("./settings-model.js").AccentId} AccentId */
 
 /** One renderer per page id. The type makes a missing renderer a typecheck error. */
 /** @type {Readonly<Record<PageId, (doc: Document) => HTMLElement>>} */
@@ -39,15 +40,21 @@ const main = requireElement("main");
 const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
 
-function syncAccentFromStorage() {
-  let storage = null;
+/** @returns {Storage | null} */
+function safeLocalStorage() {
   try {
-    storage = window.localStorage;
+    return window.localStorage;
   } catch {
     // Locked-down browsers throw when reading localStorage; fall back to Mint.
+    return null;
   }
-  const { accent } = loadSettings(storage);
+}
+
+/** @returns {AccentId} */
+function syncAccentFromStorage() {
+  const { accent } = loadSettings(safeLocalStorage());
   document.documentElement.setAttribute("data-accent", accent);
+  return accent;
 }
 
 function buildNav() {
@@ -98,12 +105,11 @@ skipLink.addEventListener("click", (event) => {
 });
 
 window.addEventListener("storage", (event) => {
-  if (event.key === null || event.key === STORAGE_KEY) {
-    syncAccentFromStorage();
-    if (pageFromHash(window.location.hash, pageIds(), DEFAULT_PAGE) === "settings") {
-      route();
-    }
-  }
+  const local = safeLocalStorage();
+  if (!local || event.storageArea !== local) return;
+  if (event.key !== null && event.key !== STORAGE_KEY) return;
+  const accent = syncAccentFromStorage();
+  syncSettingsRadios(view, accent);
 });
 
 syncAccentFromStorage();

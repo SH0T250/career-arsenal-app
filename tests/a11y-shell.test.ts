@@ -118,6 +118,47 @@ describe("design shell accessibility", () => {
     expect(contrastRatio(token(root, "--ink"), "#0a0f11")).toBeGreaterThan(4.5);
   });
 
+  it("keeps text and accents at 4.5:1 or better on blended --accent-soft tints", () => {
+    const blend = (rgba: string, bgHex: string): string => {
+      const m = /^rgb\((\d+)\s+(\d+)\s+(\d+)\s*\/\s*(\d+)%\)$/.exec(rgba);
+      if (!m) throw new Error(`Unexpected rgb/alpha token: ${rgba}`);
+      const alpha = Number(m[4]) / 100;
+      const bg = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(bgHex);
+      if (!bg) throw new Error(`Unexpected hex: ${bgHex}`);
+      const ch = [0, 1, 2].map((i) => {
+        const fgC = Number(m[i + 1]);
+        const bgC = Number.parseInt(bg[i + 1] ?? "0", 16);
+        return Math.round(alpha * fgC + (1 - alpha) * bgC)
+          .toString(16)
+          .padStart(2, "0");
+      });
+      return `#${ch.join("")}`;
+    };
+    const surface = token(root, "--surface");
+    const ink = token(root, "--ink");
+    const muted = token(root, "--muted");
+    for (const [name, selector] of ACCENT_SELECTORS) {
+      const map = customProperties(tokens, selector);
+      const tinted = blend(token(map, "--accent-soft"), surface);
+      expect(
+        contrastRatio(token(map, "--accent"), tinted),
+        `${name} --accent on tinted surface`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(ink, tinted), `${name} --ink on tinted surface`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(
+        contrastRatio(muted, tinted),
+        `${name} --muted on tinted surface`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("includes forced-colors styling and a 44 px minimum touch target for Reset", () => {
+    expect(settingsCss).toContain("@media (forced-colors: active)");
+    expect(settingsCss).toMatch(/\.settings-reset\s*\{[^}]*min-height:\s*44px/);
+  });
+
   it("checks contrast with the WCAG formula", () => {
     expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 5);
     expect(contrastRatio("#777777", "#ffffff")).toBeCloseTo(4.48, 2);

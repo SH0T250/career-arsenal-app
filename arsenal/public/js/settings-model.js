@@ -8,7 +8,8 @@
  */
 
 export const STORAGE_KEY = "career-arsenal.settings";
-export const MAX_SETTINGS_BYTES = 512;
+/** Maximum accepted length of the stored JSON string, in UTF-16 code units. */
+export const MAX_SETTINGS_LENGTH = 512;
 
 /** @typedef {"mint" | "ice" | "amber" | "silver" | "red" | "blue"} AccentId */
 /**
@@ -31,11 +32,11 @@ export const MAX_SETTINGS_BYTES = 512;
 /** @type {readonly Readonly<AccentOption>[]} */
 export const ACCENTS = Object.freeze([
   Object.freeze({ id: "mint", label: "Mint", description: "Default War Room green" }),
-  Object.freeze({ id: "ice", label: "Ice", description: "Cool cyan" }),
+  Object.freeze({ id: "ice", label: "Ice", description: "Crisp glacial cyan" }),
   Object.freeze({ id: "amber", label: "Amber", description: "Warm signal gold" }),
-  Object.freeze({ id: "silver", label: "Silver", description: "Neutral steel" }),
-  Object.freeze({ id: "red", label: "Red", description: "Cool crimson" }),
-  Object.freeze({ id: "blue", label: "Blue", description: "Cool cobalt" }),
+  Object.freeze({ id: "silver", label: "Silver", description: "Neutral brushed steel" }),
+  Object.freeze({ id: "red", label: "Red", description: "Bright crimson coral" }),
+  Object.freeze({ id: "blue", label: "Blue", description: "Electric cobalt blue" }),
 ]);
 
 /** @type {AccentId} */
@@ -73,7 +74,7 @@ export function normalizeAccent(value) {
  * @returns {Settings}
  */
 export function parseSettings(raw) {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SETTINGS_BYTES) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SETTINGS_LENGTH) {
     return { accent: DEFAULT_ACCENT };
   }
   try {

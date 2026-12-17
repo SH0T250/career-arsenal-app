@@ -70,6 +70,17 @@ test("switches through all six accents with no console, page or CSP errors", asy
     );
   }
 
+  // Non-color check indicator stays visible on the selected option after focus moves away.
+  await page.getByTestId("reset-accent").focus();
+  await expect(page.getByTestId("accent-option-mint").locator(".accent-check")).toHaveCSS(
+    "opacity",
+    "1",
+  );
+  await expect(page.getByTestId("accent-option-ice").locator(".accent-check")).toHaveCSS(
+    "opacity",
+    "0",
+  );
+
   expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
   expect(seen.consoleErrors).toEqual([]);
   expect(seen.pageErrors).toEqual([]);
@@ -114,13 +125,13 @@ test("falls back to Mint when localStorage holds invalid or unknown data", async
   }
 });
 
-test("applies the saved accent via boot.js before app.js runs (no flash)", async ({ page }) => {
+test("applies the saved accent via boot.js before app.js runs", async ({ page }) => {
   await page.goto("/");
   await page.evaluate((key) => {
     window.localStorage.setItem(key, JSON.stringify({ accent: "red" }));
   }, STORAGE_KEY);
 
-  // Block app.js so only boot.js can run. If data-accent is already "red", boot.js applied it pre-paint.
+  // Block app.js so only boot.js can run. If data-accent is already "red", boot.js applied it alone.
   await page.route("**/js/app.js", (route) => route.abort());
   await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("data-accent", "red");
@@ -130,10 +141,90 @@ test("applies the saved accent via boot.js before app.js runs (no flash)", async
   expect(token).toBe("#ff6b81");
 });
 
-test("supports keyboard selection and shows a visible focus ring", async ({ page }) => {
+test("keeps a session-only accent across routes when storage writes throw", async ({ page }) => {
   await page.goto("/#settings");
-  const mintRadio = page.locator('input[type="radio"][value="mint"]');
-  await mintRadio.focus();
+  await page.evaluate((key) => {
+    window.localStorage.setItem(key, JSON.stringify({ accent: "blue" }));
+  }, STORAGE_KEY);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "blue");
+
+  // Simulate quota-full or blocked storage writes while reads still return the old value.
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error("QuotaExceededError");
+    };
+    Storage.prototype.removeItem = () => {
+      throw new Error("SecurityError");
+    };
+  });
+
+  await page.getByTestId("accent-option-red").click();
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "red");
+  await expect(page.getByTestId("settings-status")).toContainText("for this session");
+
+  // Navigate to Overview and back to Settings: Red must remain active, not revert to Blue.
+  await page.locator('a[data-page="overview"]').click();
+  await expect(page).toHaveURL(/\/#overview$/);
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "red");
+
+  await page.locator('a[data-page="settings"]').click();
+  await expect(page).toHaveURL(/\/#settings$/);
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "red");
+  await expect(page.locator('input[type="radio"][value="red"]')).toBeChecked();
+
+  // Reset must also stay Mint across routes when removeItem throws.
+  await page.getByTestId("reset-accent").click();
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "mint");
+  await expect(page.getByTestId("settings-status")).toContainText("for this session");
+
+  await page.locator('a[data-page="overview"]').click();
+  await page.locator('a[data-page="settings"]').click();
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "mint");
+  await expect(page.locator('input[type="radio"][value="mint"]')).toBeChecked();
+});
+
+test("syncs accent changes across two tabs without dropping keyboard focus", async ({
+  context,
+}) => {
+  const tab1 = await context.newPage();
+  const tab2 = await context.newPage();
+  await tab1.goto("/#settings");
+  await tab2.goto("/#settings");
+
+  const resetBtn = tab1.getByTestId("reset-accent");
+  await resetBtn.focus();
+  await expect(resetBtn).toBeFocused();
+
+  await tab2.getByTestId("accent-option-amber").click();
+  await expect(tab1.locator("html")).toHaveAttribute("data-accent", "amber");
+  await expect(tab1.locator('input[type="radio"][value="amber"]')).toBeChecked();
+  await expect(resetBtn).toBeFocused();
+
+  await tab2.getByTestId("reset-accent").click();
+  await expect(tab1.locator("html")).toHaveAttribute("data-accent", "mint");
+  await expect(tab1.locator('input[type="radio"][value="mint"]')).toBeChecked();
+  await expect(resetBtn).toBeFocused();
+
+  await tab2.close();
+  await tab1.close();
+});
+
+test("enters the accent radio group via Tab, switches with ArrowRight, and shows a focus ring", async ({
+  page,
+}) => {
+  await page.goto("/#settings");
+  let reachedRadio = false;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press("Tab");
+    reachedRadio = await page.evaluate(
+      () => document.activeElement?.matches('input.accent-radio[name="accent"]') ?? false,
+    );
+    if (reachedRadio) break;
+  }
+  expect(reachedRadio).toBe(true);
+  await expect(page.locator('input[type="radio"][value="mint"]')).toBeFocused();
+
   await page.keyboard.press("ArrowRight");
   await expect(page.locator('input[type="radio"][value="ice"]')).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("data-accent", "ice");
@@ -143,9 +234,10 @@ test("supports keyboard selection and shows a visible focus ring", async ({ page
   await expect(iceOption).toHaveCSS("outline-color", "rgb(102, 217, 247)");
 });
 
-test.describe("Settings layout on desktop and mobile", () => {
+test.describe("Settings layout on desktop", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
   test("desktop 1280x800 shows the left rail and two-column accent grid", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/#settings");
     const rail = await page.locator("nav.rail").boundingBox();
     expect(rail?.width).toBe(84);
@@ -153,15 +245,17 @@ test.describe("Settings layout on desktop and mobile", () => {
     const iceBox = await page.getByTestId("accent-option-ice").boundingBox();
     expect(mintBox).not.toBeNull();
     expect(iceBox).not.toBeNull();
-    // Side by side in the two-column grid.
     expect(Math.abs((mintBox?.y ?? 0) - (iceBox?.y ?? 0))).toBeLessThan(2);
     expect((iceBox?.x ?? 0) > (mintBox?.x ?? 0)).toBe(true);
   });
+});
 
-  test("mobile 390x844 shows the bottom dock and single-column accent grid with no overflow", async ({
+test.describe("Settings layout and touch on mobile", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("mobile 390x844 shows the bottom dock, single-column grid, no overflow, and responds to taps", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#settings");
     const rail = await page.locator("nav.rail").boundingBox();
     expect(rail?.width).toBe(390);
@@ -173,5 +267,10 @@ test.describe("Settings layout on desktop and mobile", () => {
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
     expect(overflow).toBe(false);
+
+    await page.getByTestId("accent-option-silver").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-accent", "silver");
+    await page.getByTestId("reset-accent").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-accent", "mint");
   });
 });
