@@ -1,15 +1,40 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-accent="mint">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Career Arsenal</title>
+    <meta name="color-scheme" content="dark" />
+    <title>Overview | Career Arsenal</title>
+    <link rel="icon" type="image/svg+xml" href="/brand/career-arsenal-mark.svg" />
+    <link rel="stylesheet" href="/css/fonts.css" />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/shell.css" />
+    <script type="module" src="/js/app.js"></script>
   </head>
   <body>
-    <main>
-      <h1>Career Arsenal</h1>
-      <p>The local server is running. The dashboard pages arrive in a later release.</p>
-      <p>Health check: <a href="/api/health">/api/health</a></p>
-    </main>
+    <a class="skip-link" id="skip-link" href="#main">Skip to content</a>
+    <div class="shell">
+      <header class="topbar">
+        <a class="brand" href="#overview" aria-label="Career Arsenal, go to Overview">
+          <img
+            class="brand-mark"
+            src="/brand/career-arsenal-mark.svg"
+            alt=""
+            width="36"
+            height="36"
+          />
+          <span class="brand-name">Career Arsenal</span>
+        </a>
+        <p class="page-title" id="page-title">Overview</p>
+        <p class="status-chip"><span class="status-dot" aria-hidden="true"></span>Local only</p>
+      </header>
+      <nav class="rail" id="rail" aria-label="Main">
+        <ul class="rail-list" id="nav-list"></ul>
+      </nav>
+      <main class="content" id="main" tabindex="-1">
+        <div id="view"></div>
+      </main>
+    </div>
+    <noscript><p class="noscript">Career Arsenal needs JavaScript turned on.</p></noscript>
   </body>
 </html>

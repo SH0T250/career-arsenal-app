@@ -1,0 +1,64 @@
+import { realpath } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolve } from "node:path";
+import { HttpError, sendJson, type Route } from "./app.ts";
+import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
+
+/**
+ * Where the browser asks for the logo. The one copy lives in docs/assets and is
+ * never edited or duplicated, so this route reads it in place.
+ */
+export const BRAND_MARK_PATH = "/brand/career-arsenal-mark.svg";
+
+const BRAND_MARK_FILE = "career-arsenal-mark.svg";
+
+/** The folder that holds the logo, under the repository root. */
+export function brandAssetsDir(repoRoot: string): string {
+  return resolve(repoRoot, "docs", "assets");
+}
+
+/**
+ * The real folder that holds the logo, or null when it is missing (as in a
+ * sparse checkout) or its real location is outside the real repository root. A
+ * link or junction on the way to docs/assets could otherwise move the folder
+ * the file-level check trusts. "Outside" is decided by folder identity, not by
+ * case-folded text, so a case-sensitive Windows folder cannot fool it.
+ * Faults other than "not there", such as a permission error, are thrown, so they
+ * answer 500 and are logged.
+ */
+export async function confinedBrandDir(repoRoot: string): Promise<string | null> {
+  try {
+    const [realRoot, realAssets] = await Promise.all([
+      realpath(repoRoot),
+      realpath(brandAssetsDir(repoRoot)),
+    ]);
+    return (await isInsideByIdentity(realRoot, realAssets)) ? realAssets : null;
+  } catch (error) {
+    if (isMissingError(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Every route the app answers besides static files. serve.ts and the tests use
+ * the same list, so what the tests check is what npm start serves.
+ */
+export function appRoutes(repoRoot: string): Route[] {
+  // One fixed file name, never taken from the request, through the confined-file helper.
+  const serveMark = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const dir = await confinedBrandDir(repoRoot);
+    // strict: only a missing file is a 404. An unreadable one is a fault and answers 500.
+    if (dir === null || !(await streamConfinedFile(res, dir, BRAND_MARK_FILE, { strict: true }))) {
+      throw new HttpError(404, "not_found", "File not found.");
+    }
+  };
+  return [
+    {
+      method: "GET",
+      path: "/api/health",
+      handler: (_req, res) => sendJson(res, 200, { ok: true }),
+    },
+    { method: "GET", path: BRAND_MARK_PATH, handler: serveMark },
+    { method: "HEAD", path: BRAND_MARK_PATH, handler: serveMark },
+  ];
+}

@@ -349,7 +349,7 @@ A client can also send `Expect: 100-continue`, which means "may I send the body?
 
 **Realpath confinement for files.** Checking the path text is not enough. A link inside the folder can point anywhere, and the text `/escape/secret.txt` looks innocent. `realpath` asks the operating system for the true final location after following every link and junction. The server serves the file only if that true location is still inside the true folder. Before that, the path text itself is refused if it contains `..`, encoded forms such as `%2e%2e`, double encoding such as `%252e`, a backslash, a NUL byte (a hidden character that once tricked file APIs into cutting a name short), a colon (Windows drive letters like `C:` and hidden stream names use one), or a full web address. Refused means refused. The server never tries to "fix" a bad path, because a repair step is where tricks slip through. A file outside the folder gets the same `404` as a file that does not exist, so a probe learns nothing.
 
-**CSP and no-store on every response the app writes.** CSP (Content-Security-Policy) is a header that tells the browser what a page may load: here only files from this same server, plus inline styles and `data:` images for the design shell. It also forbids plugins, framing the page inside another site, and sending forms elsewhere. If a bug ever let text from a job posting run as code, the browser would still refuse to load scripts from anywhere else. `Cache-Control: no-store` tells the browser not to keep copies of your job search on disk. `X-Content-Type-Options: nosniff` stops the browser from guessing a file is code. `Referrer-Policy: no-referrer` stops it from telling other sites which page you came from.
+**CSP and no-store on every response the app writes.** CSP (Content-Security-Policy) is a header that tells the browser what a page may load: here only files from this same server, plus inline styles and `data:` images for the design shell. (This describes PR 1. It is historical: PR 3a removed the inline-style allowance, see the PR 3a section below.) It also forbids plugins, framing the page inside another site, and sending forms elsewhere. If a bug ever let text from a job posting run as code, the browser would still refuse to load scripts from anywhere else. `Cache-Control: no-store` tells the browser not to keep copies of your job search on disk. `X-Content-Type-Options: nosniff` stops the browser from guessing a file is code. `Referrer-Policy: no-referrer` stops it from telling other sites which page you came from.
 
 **No secret logging.** A log is the text a program prints while it runs. Logs get copied into bug reports and screenshots. The server prints one line when it starts and two when it stops. When something breaks, it prints a fixed label (the endpoint as written in the code, or `static file`) and a system error code such as `ENOENT` when there is one. Only a code on the platform's own list of system codes is printed, because app code can set a code that merely looks like one. It never prints the path the browser asked for, headers, bodies, error names, error messages, or environment values. The requested path is left out because a path segment can hold private text. Error names and messages are left out because code can set them to anything, the JSON parser quotes the body it failed on, and file errors quote full folder paths. Reading an error can itself fail (a broken error object can throw when asked for its code), so that step is guarded, and the browser still gets `500 internal`. For the same reason, a marker file that cannot be read is ignored instead of crashing with its path, and a startup failure other than "port in use" prints only its code. Tests send a fake secret in a header, a cookie, a body, and a requested path, then check that nothing printed contains it.
 
@@ -553,7 +553,104 @@ Two docs named the owner by first name when recording the decision to make the r
 
 The repository is public, and the docs should describe decisions, not people. This matches the rule that no personal data goes into the repository. The guard already blocks email addresses and home-directory paths. It does not block names: a name list would itself be personal data in a public file, and common first names also appear as ordinary place names in job data.
 
-## PR 3. Design shell and Settings
+## PR 3a. War Room design shell and Playwright
+
+PR 3 was split in two so each half stays small enough to review. This half, 3a, builds the frame of the app and the browser tests. The second half, 3b, adds the Settings page and the accent choices.
+
+### How to try it
+
+```bash
+npm start
+```
+
+Open `http://127.0.0.1:7777`. You land on `#overview`: a dark War Room screen with the logo in the top bar, an icon rail on the left, and an empty Overview card. Make the window 900 CSS pixels wide or narrower and the rail becomes a dock along the bottom. Wider than 900 CSS pixels, it is the rail on the left. Type any other hash, such as `#nothing`, and the app sends you back to `#overview`.
+
+To run the real-browser tests:
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+The first line downloads the Chromium browser. It is needed on a new machine, and again after a Playwright upgrade, because each Playwright version wants its own Chromium build. On a fresh Linux machine, use `npx playwright install --with-deps chromium` instead, which also installs the system libraries Chromium needs. CI does the same.
+
+### The words
+
+**A design shell** is the frame every page sits in: the top bar, the menu, and the content area. Pages added later fill the content area and inherit the look.
+
+**A design token** is one named design value, such as `--ground: #0a0f11` for the background color or `--radius-lg: 14px` for a corner. Every color, corner, space and text size lives in one file, `tokens.css`, so the look can change in one place.
+
+**An accent** is the highlight color. Mint is the default. PR 3b adds Ice, Amber, Silver, Red and Blue.
+
+**A hash route** is the part of an address after `#`, such as `#overview`. The browser never sends it to the server, so the app can switch pages without asking the server for a new page.
+
+**Self-hosted fonts** are font files that ship inside the app instead of loading from a font service on the internet.
+
+**Content Security Policy (CSP)** is a header the server sends with every page. It tells the browser which sources it may load styles, scripts and images from. Ours says: scripts, styles, fonts and connections only from this server, and images from this server or inline `data:` images. There are no inline styles or scripts.
+
+**Inline style or script** is code written directly inside the HTML, such as `style="color: red"`. Attackers who manage to inject text into a page often use exactly that, so blocking it closes a whole family of attacks.
+
+**Playwright** is a tool that drives a real browser from a test. It opens the page, clicks, measures, and checks what a person would see.
+
+**Headless** means the browser runs without a window, which is how CI runs it.
+
+### What was built
+
+1. **The page** (`arsenal/public/index.html`). A skip link, a top bar with the logo, the app name, the page title and a "Local only" chip, the menu, and the main content area. It loads three stylesheets and one script, all from this server.
+2. **Tokens** (`css/tokens.css`). The War Room ground `#0a0f11`, surfaces, text colors, violet `#8b84ff`, gold `#e4b65a`, radii 22, 18, 14, 12, 10, 6 and 999 pixels, spacing, text sizes, and the rail and dock sizes. The Mint accent is its own small block marked `[data-accent="mint"]`. PR 3b adds one block per accent next to it, without changing anything else.
+3. **Layout** (`css/shell.css`). An 84 pixel icon rail on screens wider than 900 CSS pixels, and a 64 pixel bottom dock at 900 CSS pixels or narrower (the 900 pixel width itself gets the dock). The skip link sends keyboard focus to the main area, which shows the accent focus ring when reached by keyboard. Focus rings use the accent color, and motion turns off for people who ask their system for reduced motion.
+4. **Fonts** (`arsenal/public/fonts/`). Outfit for text (weights 100 to 900) and JetBrains Mono for small labels (weights 100 to 800), each one variable font file, with its license text next to it.
+5. **Menu registry and router** (`js/nav.js`, `js/router.js`). One typed list of pages. Today it holds only Overview, because a menu link should never lead to a page that does not exist yet. The router turns the hash into a page id by exact match against that list. Anything else, including an empty hash, goes to Overview.
+6. **The shell script** (`js/app.js`) builds the menu, shows the page, marks the current menu entry for screen readers, and updates the title. It builds every element with the DOM API and `textContent`, never from HTML strings.
+7. **The Overview page** (`js/pages/overview.js`) is an empty state for now. It keeps the "Command center" label above the heading, and the empty card reads "War Room standing by", so both names appear. Live data arrives in a later pull request.
+8. **A logo route** (`arsenal/src/server/routes.ts`). `GET` and `HEAD /brand/career-arsenal-mark.svg` stream the one logo file from `docs/assets/` through the same confined-file helper the static files use (`HEAD` sends the headers and no body). The file name is fixed in code, never taken from the request, so the route cannot be pointed at any other file. Before serving, the route also checks that the real location of `docs/assets/` is inside the real repository folder, so a link on the way there cannot move it elsewhere. That check compares the actual folders (device and file number), not only their spelling, because Windows ignores letter case in names and a case-sensitive Windows folder could hold two folders whose names differ only by case. If the folder or the file is missing, as in a partial checkout, the answer is `404`. Only a missing file or folder counts as missing: a permission error or any other fault answers `500` and is logged as one fixed line. The same identity check now also guards the static file route. I could not create a case-sensitive Windows folder on the build machine, so that exact case is covered by how the check works, not by a test. The logo is never copied or edited.
+9. **A stricter CSP.** PR 1 allowed inline styles on purpose until this shell existed. The shell has none, so `style-src` is now `'self'` only.
+10. **The guard** now skips exactly two files: the shipped fonts `outfit-latin-wght-normal.woff2` and `jetbrains-mono-latin-wght-normal.woff2` under `arsenal/public/fonts/`. Random compressed font bytes can happen to spell a dash, so the guard cannot read them as text. Each file is allowed only if its path is on that list and the SHA-256 digest of its bytes matches the digest pinned in `arsenal/src/guard.ts`. A changed byte, a copy under another name, any other `.woff2` file (even one with a valid font header), and a text file renamed to `.woff2` are all checked like any other file. To update a font, replace the file, compute its digest with `sha256sum`, and change the pinned value in the same pull request. A header check alone was tried first and rejected, because a text file could carry a valid-looking header.
+11. **Line endings** are pinned by a root `.gitattributes` (`* text=auto eol=lf`, fonts marked binary), so a Windows checkout gives the same file text as CI.
+
+### Why each choice beats the alternatives
+
+- **Plain JavaScript checked by TypeScript, no bundler.** The browser scripts are `.js` files with `// @ts-check` and type comments. A second strict TypeScript config, `tsconfig.browser.json`, checks them against the browser's types and without Node's types, so a script that uses something only Node has fails the check. The alternatives were a bundler such as Vite or esbuild, which means a new tool and a build step before every run, or converting TypeScript as files are served, which is still experimental in Node. This way the file you read is the file the browser runs.
+- **Self-hosted fonts.** Loading fonts from a font service tells that service every time the app opens, and the app breaks offline. Both fonts use the SIL Open Font License 1.1, which allows shipping them with software as long as the license travels with them.
+- **Hash routes.** The server stays a simple file server with no page routes to secure, and the browser back button works for free.
+- **Exact-match routing.** The hash comes from the address bar, so it is treated as untrusted input. It is compared against a fixed list and never used as HTML, a file path or a selector.
+- **Only pages that exist in the menu.** No dead links. Each later pull request adds its own entry.
+- **No inline anything, so a strict CSP.** If an attacker ever got text into a page, the browser would still refuse to run or style it.
+
+### How it is tested
+
+`npm run check` stays fast and needs no browser. It runs these new Node tests on Linux, Windows and macOS:
+
+- `server-shell`: a real server on a random port serves the page, every stylesheet, script and font the page links to with the right type and the security headers, and the logo byte for byte from `docs/assets`. Writes and path tricks are refused.
+- `server-security`: the CSP is written out in full and has no `unsafe-` rule.
+- `shell-static`: no inline style, inline script or event handler in the HTML, no HTML strings or style changes in the scripts, every script type-checked, and no address outside this computer.
+- `design-tokens`: every War Room value, the radii, Mint as default, and no hex colors written in `shell.css`, so colors come from `tokens.css`.
+- `a11y-shell`: language, skip link, landmarks, focus ring, reduced motion, no text under 11.5 pixels, the reduced-motion rules, and a contrast of at least 4.5 to 1, computed with the WCAG formula, for every text and accent color on the three solid grounds, and for the accent ink on the accent. The tinted background of the active menu entry is not in that list.
+- `router`: known, empty, unknown, oversized and odd hashes, and exactly one current menu entry.
+- `fonts`: each font has the WOFF2 signature and a sane size (a signature check, not a full parse), its license next to it, and a matching `@font-face`.
+- `guard`: the two shipped fonts match their pinned digests and are skipped. A changed byte, an extra or shortened byte, the same bytes under another name or folder, an unlisted full-size file with a valid header, and a text file renamed to `.woff2` are all still scanned and flagged.
+- `server-brand-route`: the logo route answers `404` for a missing `docs/assets/`, a missing file, and a link that leads outside the repository, and still serves a link that stays inside. On macOS and Linux, a logo, `docs/assets/` or `docs/` that the app is not allowed to read answers `500`, with one fixed line logged and no path in it. The folder-identity helper is tested on every system.
+
+`npm run test:e2e` runs Playwright in headless Chromium. Playwright starts the app with the same script as `npm start`, on `127.0.0.1` and test port 7787 (set `E2E_PORT` to change it; a blank value means the default), and stops it at the end. The tests check that the page lands on `#overview` with the `#0a0f11` ground and Mint accent, the logo loads, both fonts load, every request stays on this computer, there are no console errors, page errors or CSP violations, the rail is 84 pixels wide on a 1280 by 800 screen and a bottom dock on a 390 by 844 phone screen, the switch happens exactly between 900 and 901 pixels, the skip link moves focus to the main area with a visible ring and without changing the address or adding a history entry (the test also proves its own recorders fire, by triggering a blocked inline style and a real hash change), every transition runs at 150 ms normally and all but stops under reduced motion, and the menu holds only Overview while unknown hashes fall back to it.
+
+CI runs both. The `check` job installs Chromium after the Node checks, with its system libraries on Linux, then runs `npm run test:e2e` on all three operating systems. When a browser test fails, the report and screenshots are uploaded for seven days.
+
+### How to explain it in an interview
+
+- "The front end is plain JavaScript with TypeScript checking through JSDoc. No bundler, no build step, and a separate strict config with browser types only."
+- "The shell ships zero inline styles or scripts, so the Content Security Policy allows only same-origin styles and scripts. A Playwright test fails on any CSP violation."
+- "Fonts are self-hosted with their OFL licenses, and a browser test proves the page makes no request off the machine."
+- "Design values live in one tokens file, and a test holds the committed values, including WCAG contrast at 4.5 to 1."
+- "Unit tests run in Node on every operating system. Playwright runs the real app in headless Chromium on the same three systems in CI."
+
+### Decisions the owner should know
+
+- War Room is the only look. The second look from the original plan was dropped.
+- The menu shows only pages that exist. Today that is Overview.
+- `npm run check` does not run the browser tests, so it stays quick and works on a machine without Chromium. Run `npm run test:e2e` for those. CI runs both.
+- The CI workflow file changed in this pull request. Pushing it needs an access key with the Workflows permission.
+
+## PR 3b. Settings and accents
 
 Not started. This section will be written when that pull request is built.
 

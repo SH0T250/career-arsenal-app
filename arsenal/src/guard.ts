@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { z } from "zod";
@@ -183,6 +184,28 @@ export function findingsInText(path: string, text: string, config: GuardConfig):
   return findings;
 }
 
+/**
+ * The two shipped font files that skip the text scan, each pinned to the exact
+ * SHA-256 of its bytes. Font data is compressed binary, and random bytes can
+ * spell the em dash byte pattern, so these files cannot be read as text. Nothing
+ * else is skipped: a changed byte, a copy under another name, or any other
+ * .woff2 file, even one with a valid font header, is scanned like any other file.
+ * To update a font, replace the file, run sha256sum on it, and change its entry here.
+ * Paths use forward slashes.
+ */
+export const SHIPPED_FONT_HASHES: Readonly<Record<string, string>> = Object.freeze({
+  "arsenal/public/fonts/outfit-latin-wght-normal.woff2":
+    "6c18d579fd87c3776be068b762cbc83fde3acb543d49eabd3ade842eb987e887",
+  "arsenal/public/fonts/jetbrains-mono-latin-wght-normal.woff2":
+    "18be452724bfdc236c074ca94a249a7f41a86752c7d04ab258ce9ed5651f6a7e",
+});
+
+/** True only for one of the two listed font paths whose bytes match the pinned digest. */
+export function isShippedFont(path: string, bytes: Buffer): boolean {
+  if (!Object.hasOwn(SHIPPED_FONT_HASHES, path)) return false;
+  return createHash("sha256").update(bytes).digest("hex") === SHIPPED_FONT_HASHES[path];
+}
+
 export function scanRepository(root: string, config: GuardConfig): Finding[] {
   const listed = execFileSync(
     "git",
@@ -205,6 +228,7 @@ export function scanRepository(root: string, config: GuardConfig): Finding[] {
       continue;
     }
     const buf = readFileSync(resolve(root, rel));
+    if (isShippedFont(posix, buf)) continue;
     const text = buf.toString("utf8").replaceAll("\0", "");
     findings.push(...findingsInText(posix, text, config));
   }

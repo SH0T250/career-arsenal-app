@@ -1,10 +1,13 @@
-import { PortInUseError, sendJson, startServer, systemCode } from "../src/server/app.ts";
+import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
 import { loadConfig } from "../src/server/config.ts";
+import { appRoutes } from "../src/server/routes.ts";
 import { repoRootFromImport } from "../src/paths.ts";
+
+const repoRoot = repoRootFromImport(import.meta.url);
 
 let config;
 try {
-  config = loadConfig(process.env, repoRootFromImport(import.meta.url));
+  config = loadConfig(process.env, repoRoot);
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Could not read the settings.");
   process.exit(1);
@@ -13,13 +16,7 @@ try {
 const server = await startServer({
   port: config.port,
   staticDir: config.staticDir,
-  routes: [
-    {
-      method: "GET",
-      path: "/api/health",
-      handler: (_req, res) => sendJson(res, 200, { ok: true }),
-    },
-  ],
+  routes: appRoutes(repoRoot),
 }).catch((error: unknown) => {
   // Our port message is plain words. Any other error prints a system code only, never a path.
   const code = systemCode(error);

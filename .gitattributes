@@ -1,0 +1,5 @@
+# Keep line endings as LF on every operating system, so checks that read
+# files as text give the same result on Windows, macOS and Linux.
+* text=auto eol=lf
+# Fonts are binary. Never convert their bytes.
+*.woff2 binary

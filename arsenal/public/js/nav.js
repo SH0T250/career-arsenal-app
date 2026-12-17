@@ -1,0 +1,33 @@
+// @ts-check
+
+/**
+ * The one list of pages. A page appears in the menu only when its pull
+ * request adds it here, so the menu never shows a link to nothing.
+ * Pure data, no DOM, so Node tests import it directly.
+ */
+
+/** @typedef {import("./icons.js").IconName} IconName */
+/** @typedef {"overview"} PageId */
+/**
+ * @typedef {object} NavItem
+ * @property {PageId} id Also the hash: #overview.
+ * @property {string} label Shown under the icon and in the top bar.
+ * @property {IconName} icon
+ */
+
+/** @type {readonly Readonly<NavItem>[]} */
+export const NAV_ITEMS = Object.freeze([
+  Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
+]);
+
+/**
+ * Where an empty or unknown hash lands. A plain annotation, not a cast, so a
+ * typo here is a type error.
+ * @type {PageId}
+ */
+export const DEFAULT_PAGE = "overview";
+
+/** @returns {PageId[]} */
+export function pageIds() {
+  return NAV_ITEMS.map((item) => item.id);
+}

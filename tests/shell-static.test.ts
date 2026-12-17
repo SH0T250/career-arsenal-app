@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { publicCodeFiles, publicFiles, readPublic } from "./shell-paths.ts";
+
+/** The SVG namespace name the DOM API needs. An identifier, never fetched. */
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+describe("design shell source", () => {
+  it("has the expected HTML, CSS and JS files", () => {
+    expect(publicCodeFiles()).toEqual([
+      "css/fonts.css",
+      "css/shell.css",
+      "css/tokens.css",
+      "index.html",
+      "js/app.js",
+      "js/icons.js",
+      "js/nav.js",
+      "js/pages/overview.js",
+      "js/router.js",
+    ]);
+  });
+
+  it("has no inline style element or style attribute in the HTML", () => {
+    const html = readPublic("index.html");
+    expect(html).not.toMatch(/<style[\s>]/i);
+    expect(html).not.toMatch(/\sstyle\s*=/i);
+  });
+
+  it("has no inline script and no inline event handler in the HTML", () => {
+    const html = readPublic("index.html");
+    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    expect(scripts.length).toBe(1);
+    for (const [, attrs, body] of scripts) {
+      expect(attrs).toMatch(/\ssrc="\/js\/[a-z-]+\.js"/);
+      expect((body ?? "").trim()).toBe("");
+    }
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(html).not.toMatch(/javascript:/i);
+  });
+
+  it("never sets styles or HTML from JavaScript", () => {
+    for (const file of publicCodeFiles().filter((name) => name.endsWith(".js"))) {
+      const js = readPublic(file);
+      expect(js, file).not.toMatch(/\.style\b/);
+      expect(js, file).not.toMatch(/setAttribute\(\s*["']style["']/);
+      expect(js, file).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+      expect(js, file).not.toMatch(/\beval\s*\(|new Function\b/);
+    }
+  });
+
+  it("type-checks every script: each one starts with // @ts-check, with LF or CRLF endings", () => {
+    for (const file of publicCodeFiles().filter((name) => name.endsWith(".js"))) {
+      expect(readPublic(file), file).toMatch(/^\/\/ @ts-check\r?\n/);
+    }
+  });
+
+  it("points at no address outside this computer", () => {
+    for (const file of publicCodeFiles()) {
+      const text = readPublic(file).replaceAll(SVG_NAMESPACE, "");
+      expect(text, file).not.toMatch(/https?:\/\//i);
+      expect(text, file).not.toMatch(/(?:src|href)\s*=\s*["']\/\//i);
+      expect(text, file).not.toMatch(/url\(\s*["']?\/\//i);
+      expect(text, file).not.toMatch(/@import/i);
+    }
+  });
+
+  it("ships only text, fonts and their licenses in the public folder", () => {
+    for (const file of publicFiles()) {
+      expect(file, file).toMatch(/\.(?:html|css|js|woff2|txt)$/);
+    }
+  });
+});

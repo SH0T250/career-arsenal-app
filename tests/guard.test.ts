@@ -1,10 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findingsInText, loadGuardConfig, scanRepository } from "../arsenal/src/guard.ts";
+import {
+  findingsInText,
+  isShippedFont,
+  loadGuardConfig,
+  scanRepository,
+  SHIPPED_FONT_HASHES,
+} from "../arsenal/src/guard.ts";
 import { findRepoRoot } from "../arsenal/src/paths.ts";
 
 const root = findRepoRoot(fileURLToPath(new URL(".", import.meta.url)));
@@ -121,5 +127,85 @@ describe("repository guard", () => {
         (finding) => finding.rule === "brand",
       ),
     ).toBe(true);
+  });
+
+  describe("shipped fonts", () => {
+    const dash = String.fromCharCode(0x2014);
+    const SHIPPED = [
+      "arsenal/public/fonts/outfit-latin-wght-normal.woff2",
+      "arsenal/public/fonts/jetbrains-mono-latin-wght-normal.woff2",
+    ];
+
+    /** A full-size file with a valid WOFF2 header whose payload holds an em dash. */
+    function fakeFont(): Buffer {
+      const bytes = Buffer.alloc(64, 0x41);
+      bytes.write("wOF2", 0, "latin1");
+      bytes.write("OTTO", 4, "latin1");
+      bytes.writeUInt32BE(64, 8);
+      bytes.write(dash, 48, "utf8");
+      return bytes;
+    }
+
+    it("lists exactly the two shipped fonts", () => {
+      expect(Object.keys(SHIPPED_FONT_HASHES).sort()).toEqual([...SHIPPED].sort());
+    });
+
+    it.each(SHIPPED)("skips the real file %s, which matches its pinned digest", (path) => {
+      expect(isShippedFont(path, readFileSync(join(root, path)))).toBe(true);
+    });
+
+    it.each(SHIPPED)("scans %s after any one byte changes", (path) => {
+      const real = readFileSync(join(root, path));
+      for (const index of [0, 4, 11, Math.floor(real.length / 2), real.length - 1]) {
+        const changed = Buffer.from(real);
+        changed[index] = (changed[index] ?? 0) ^ 0xff;
+        expect(isShippedFont(path, changed), `byte ${index}`).toBe(false);
+      }
+      expect(isShippedFont(path, Buffer.concat([real, Buffer.from("x")]))).toBe(false);
+      expect(isShippedFont(path, real.subarray(0, real.length - 1))).toBe(false);
+    });
+
+    it("does not skip real font bytes under another name or folder", () => {
+      const real = readFileSync(join(root, SHIPPED[0] ?? ""));
+      expect(isShippedFont("arsenal/public/fonts/copy.woff2", real)).toBe(false);
+      expect(isShippedFont("elsewhere/outfit-latin-wght-normal.woff2", real)).toBe(false);
+      expect(isShippedFont("arsenal/public/fonts/OUTFIT-LATIN-WGHT-NORMAL.WOFF2", real)).toBe(
+        false,
+      );
+      // Each digest belongs to its own file.
+      expect(isShippedFont(SHIPPED[1] ?? "", real)).toBe(false);
+    });
+
+    it("does not skip names that only look like list entries", () => {
+      const real = readFileSync(join(root, SHIPPED[0] ?? ""));
+      for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty", ""]) {
+        expect(isShippedFont(name, real), name).toBe(false);
+      }
+    });
+
+    it("scans a full-size file with a valid header in the font folder that is not listed", () => {
+      const dir = mkdtempSync(join(tmpdir(), "arsenal-guard-font-"));
+      execFileSync("git", ["init"], { cwd: dir });
+      mkdirSync(join(dir, "arsenal", "public", "fonts"), { recursive: true });
+      const phrase = config.bannedPhrases.find((item) => item.text.includes("score"))?.text ?? "";
+      const unlisted = "arsenal/public/fonts/extra.woff2";
+      const tampered = SHIPPED[0] ?? "";
+      const fakeText = "arsenal/public/fonts/fake.woff2";
+      writeFileSync(join(dir, unlisted), fakeFont());
+      writeFileSync(
+        join(dir, tampered),
+        Buffer.concat([readFileSync(join(root, tampered)), Buffer.from(dash, "utf8")]),
+      );
+      writeFileSync(join(dir, fakeText), `wOF2 ${phrase} ${dash}\n`);
+      writeFileSync(join(dir, SHIPPED[1] ?? ""), readFileSync(join(root, SHIPPED[1] ?? "")));
+      execFileSync("git", ["add", unlisted, tampered, fakeText, SHIPPED[1] ?? ""], { cwd: dir });
+      const findings = scanRepository(dir, config);
+      expect(findings.some((f) => f.path === unlisted && f.rule === "em-dash")).toBe(true);
+      expect(findings.some((f) => f.path === tampered && f.rule === "em-dash")).toBe(true);
+      expect(findings.some((f) => f.path === fakeText && f.rule === "banned-phrase")).toBe(true);
+      expect(findings.some((f) => f.path === fakeText && f.rule === "em-dash")).toBe(true);
+      // The untouched shipped font is skipped.
+      expect(findings.filter((f) => f.path === SHIPPED[1])).toEqual([]);
+    });
   });
 });

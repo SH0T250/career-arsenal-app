@@ -1,0 +1,39 @@
+// @ts-check
+
+/**
+ * Line icons for the rail, drawn in code so they follow the accent color.
+ * SVG_NS is the SVG namespace name the DOM API requires. It is an identifier,
+ * not an address the browser fetches.
+ */
+export const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** @typedef {"overview"} IconName */
+
+/** @type {Readonly<Record<IconName, readonly string[]>>} */
+const ICON_PATHS = Object.freeze({
+  overview: [
+    "M4 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
+    "M13 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
+    "M13 13a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
+    "M4 17a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
+  ],
+});
+
+/**
+ * @param {Document} doc
+ * @param {IconName} name
+ * @returns {SVGSVGElement}
+ */
+export function createIcon(doc, name) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "rail-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  for (const d of ICON_PATHS[name]) {
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}

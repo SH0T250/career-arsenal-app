@@ -1,6 +1,6 @@
-import { open, realpath } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -18,6 +18,18 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".pdf": "application/pdf",
 };
 
+/** The codes that mean "that file or folder is not there". */
+const MISSING_CODES: ReadonlySet<unknown> = new Set(["ENOENT", "ENOTDIR"]);
+
+/** True for an error that only says the file or a folder on the way is missing. Never throws. */
+export function isMissingError(error: unknown): boolean {
+  try {
+    return MISSING_CODES.has(Reflect.get(Object(error), "code"));
+  } catch {
+    return false;
+  }
+}
+
 export function contentTypeFor(path: string): string {
   return CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 }
@@ -29,21 +41,66 @@ export function isInside(parent: string, child: string): boolean {
 }
 
 /**
+ * True when child is parent or below it, by the strings AND by the real folders.
+ * The string check uses path.relative, which ignores case on Windows. That is
+ * wrong in a parent folder switched to case-sensitive mode, where "Public" and
+ * "public" can be two different folders. So after the string check passes, this
+ * walks up from child, and some folder on the way must be the very same folder
+ * as parent: the same device and file number, whatever the spelling. Both paths
+ * must already be real paths. When the file system reports no file numbers (zero),
+ * the string check is all there is.
+ */
+export async function isInsideByIdentity(parent: string, child: string): Promise<boolean> {
+  if (!isInside(parent, child)) return false;
+  const parentStat = await stat(parent, { bigint: true });
+  let current = child;
+  for (;;) {
+    const here = await stat(current, { bigint: true });
+    if (parentStat.ino === 0n || here.ino === 0n) return true;
+    if (here.dev === parentStat.dev && here.ino === parentStat.ino) return true;
+    const above = dirname(current);
+    if (above === current) return false;
+    current = above;
+  }
+}
+
+/**
  * Resolves a relative path under baseDir and follows every link, symlink or
  * junction, to the real file. Returns null unless that real file is still
  * inside the real baseDir.
  */
-export async function confinedRealPath(baseDir: string, relPath: string): Promise<string | null> {
+export async function confinedRealPath(
+  baseDir: string,
+  relPath: string,
+  options: StrictOption = {},
+): Promise<string | null> {
   const realBase = await realpath(baseDir);
   const candidate = resolve(realBase, relPath);
   if (!isInside(realBase, candidate)) return null;
   let real: string;
   try {
     real = await realpath(candidate);
-  } catch {
+  } catch (error) {
+    // Strict: only "not there" means null. A permission error or any other fault is thrown.
+    if (options.strict && !isMissingError(error)) throw error;
     return null;
   }
-  return isInside(realBase, real) ? real : null;
+  try {
+    return (await isInsideByIdentity(realBase, real)) ? real : null;
+  } catch (error) {
+    // The file or a folder vanished between the two checks. Same rule as above.
+    if (options.strict && !isMissingError(error)) throw error;
+    return null;
+  }
+}
+
+/**
+ * strict: answer null only for a missing file or folder. Any other failure, such as
+ * a permission error, is thrown so the caller answers 500 and logs it. The default
+ * (false) turns every failure into "not found", which static files use.
+ */
+export interface StrictOption {
+  strict?: boolean;
 }
 
 /**
@@ -55,8 +112,9 @@ export async function streamConfinedFile(
   res: ServerResponse,
   baseDir: string,
   relPath: string,
+  options: StrictOption = {},
 ): Promise<boolean> {
-  const real = await confinedRealPath(baseDir, relPath);
+  const real = await confinedRealPath(baseDir, relPath, options);
   if (!real) return false;
   // Known limitations, accepted for a single-user app on loopback:
   // 1. The real location is checked, then the file is opened by name. A program that can
@@ -65,11 +123,13 @@ export async function streamConfinedFile(
   //    so this is outside the threat model (a web page in the browser).
   // 2. On Windows, path.relative compares names ignoring case. That is right for default NTFS.
   //    In a parent folder switched to case-sensitive mode, a sibling could have the served
-  //    folder's name in other case ("Public" next to "public"). A link inside the served folder
-  //    to a file in that sibling would look inside. Making that needs write access, the same
-  //    local attacker as in 1.
+  //    folder's name in other case ("Public" next to "public"). confinedRealPath therefore also
+  //    checks, by device and file number, that the real file sits under the real served folder.
   // shortcut: re-verify the opened handle if this helper ever serves folders other users can write.
-  const handle = await open(real, "r").catch(() => null);
+  const handle = await open(real, "r").catch((error: unknown) => {
+    if (options.strict && !isMissingError(error)) throw error;
+    return null;
+  });
   if (!handle) return false;
   try {
     const stats = await handle.stat();

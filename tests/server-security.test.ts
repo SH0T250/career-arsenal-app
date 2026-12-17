@@ -11,7 +11,7 @@ import {
   startServer,
   type RunningServer,
 } from "../arsenal/src/server/app.ts";
-import { safeRelativePath } from "../arsenal/src/server/security.ts";
+import { CONTENT_SECURITY_POLICY, safeRelativePath } from "../arsenal/src/server/security.ts";
 import {
   expectError,
   finalResponse,
@@ -370,9 +370,16 @@ describe("SEC4: body caps count bytes", () => {
 describe("SEC5: security headers on every application response", () => {
   // Written out in full, not read from the code, so an added rule such as a loose script-src fails.
   const EXPECTED_CSP =
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    "default-src 'self'; style-src 'self'; img-src 'self' data:; " +
     "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; " +
     "frame-ancestors 'none'";
+
+  it("allows no inline style or script and no eval in the policy the server really sends", () => {
+    expect(CONTENT_SECURITY_POLICY).toBe(EXPECTED_CSP);
+    expect(CONTENT_SECURITY_POLICY).not.toContain("unsafe-");
+    expect(CONTENT_SECURITY_POLICY).toContain("style-src 'self';");
+    expect(CONTENT_SECURITY_POLICY).not.toContain("script-src");
+  });
 
   it.each<[string, () => Parameters<typeof rawRequest>[1], number]>([
     ["a page", () => ({ path: "/" }), 200],

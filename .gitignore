@@ -55,3 +55,9 @@ arsenal/guard.local.json
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Playwright output, rebuilt on every run.
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/

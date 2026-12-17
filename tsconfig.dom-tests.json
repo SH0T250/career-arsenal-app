@@ -1,0 +1,14 @@
+{
+  // Tests that need DOM types: the Playwright browser tests, and the Node test
+  // that imports the browser router. allowJs lets them read the JSDoc types of
+  // arsenal/public/js. tsconfig.browser.json checks those scripts themselves,
+  // strictly and without Node types.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["e2e/**/*.ts", "playwright.config.ts", "tests/router.test.ts"],
+  "exclude": []
+}
