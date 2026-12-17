@@ -17,5 +17,7 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
-  "include": ["arsenal/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": ["arsenal/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
+  // These import the browser scripts or use DOM types: tsconfig.dom-tests.json checks them.
+  "exclude": ["tests/router.test.ts", "e2e/**", "playwright.config.ts"]
 }

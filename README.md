@@ -46,7 +46,16 @@ Real resumes, trackers, and `.env` files stay out of git. See `.env.example` and
 npm start
 ```
 
-Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. The dashboard pages arrive in later releases. Today it serves a placeholder page and `/api/health`.
+Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. Today it shows the War Room shell with an empty Overview page. The other dashboard pages arrive in later releases.
+
+### Browser tests
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+The first line downloads Chromium once. `npm run test:e2e` starts the app on `127.0.0.1`, runs the real-browser tests in headless Chromium, and stops the app. `npm run check` does not need a browser.
 
 ---
 

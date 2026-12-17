@@ -370,9 +370,15 @@ describe("SEC4: body caps count bytes", () => {
 describe("SEC5: security headers on every application response", () => {
   // Written out in full, not read from the code, so an added rule such as a loose script-src fails.
   const EXPECTED_CSP =
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    "default-src 'self'; style-src 'self'; img-src 'self' data:; " +
     "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; " +
     "frame-ancestors 'none'";
+
+  it("allows no inline style or script and no eval", () => {
+    expect(EXPECTED_CSP).not.toContain("unsafe-");
+    expect(EXPECTED_CSP).toContain("style-src 'self';");
+    expect(EXPECTED_CSP).not.toContain("script-src");
+  });
 
   it.each<[string, () => Parameters<typeof rawRequest>[1], number]>([
     ["a page", () => ({ path: "/" }), 200],

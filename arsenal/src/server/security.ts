@@ -9,8 +9,8 @@ export const DASHBOARD_HEADER = "x-dashboard";
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  // shortcut: inline styles stay allowed for the design shell, remove once it ships without them.
-  "style-src 'self' 'unsafe-inline'",
+  // The shell ships no inline style or script, so neither is allowed.
+  "style-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",

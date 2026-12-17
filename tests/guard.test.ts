@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findingsInText, loadGuardConfig, scanRepository } from "../arsenal/src/guard.ts";
+import {
+  findingsInText,
+  isWoff2Font,
+  loadGuardConfig,
+  scanRepository,
+} from "../arsenal/src/guard.ts";
 import { findRepoRoot } from "../arsenal/src/paths.ts";
 
 const root = findRepoRoot(fileURLToPath(new URL(".", import.meta.url)));
@@ -121,5 +126,25 @@ describe("repository guard", () => {
         (finding) => finding.rule === "brand",
       ),
     ).toBe(true);
+  });
+
+  it("skips only real WOFF2 fonts, so a renamed text file is still scanned", () => {
+    const dash = String.fromCharCode(0x2014);
+    const font = Buffer.concat([Buffer.from("wOF2", "latin1"), Buffer.from(dash, "utf8")]);
+    expect(isWoff2Font("arsenal/public/fonts/a.woff2", font)).toBe(true);
+    expect(isWoff2Font("arsenal/public/fonts/A.WOFF2", font)).toBe(true);
+    expect(isWoff2Font("arsenal/public/fonts/a.woff", font)).toBe(false);
+    expect(isWoff2Font("arsenal/public/fonts/a.woff2", Buffer.from(dash, "utf8"))).toBe(false);
+
+    const dir = mkdtempSync(join(tmpdir(), "arsenal-guard-font-"));
+    execFileSync("git", ["init"], { cwd: dir });
+    const phrase = config.bannedPhrases.find((item) => item.text.includes("score"))?.text ?? "";
+    writeFileSync(join(dir, "real.woff2"), font);
+    writeFileSync(join(dir, "fake.woff2"), `${phrase} ${dash}\n`);
+    execFileSync("git", ["add", "real.woff2", "fake.woff2"], { cwd: dir });
+    const findings = scanRepository(dir, config);
+    expect(findings.filter((finding) => finding.path === "real.woff2")).toEqual([]);
+    expect(findings.some((f) => f.path === "fake.woff2" && f.rule === "banned-phrase")).toBe(true);
+    expect(findings.some((f) => f.path === "fake.woff2" && f.rule === "em-dash")).toBe(true);
   });
 });

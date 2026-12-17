@@ -1,0 +1,21 @@
+/*
+ * Self-hosted fonts. Both files ship in this folder with their SIL Open Font
+ * License 1.1 text, so the app makes no request to any font service.
+ * Each file is a variable font: one file covers every weight from 100 to 900.
+ */
+
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/outfit-latin-wght-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+}

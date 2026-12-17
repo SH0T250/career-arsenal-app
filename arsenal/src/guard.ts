@@ -183,6 +183,22 @@ export function findingsInText(path: string, text: string, config: GuardConfig):
   return findings;
 }
 
+/** The first four bytes of every WOFF2 font file. */
+const WOFF2_SIGNATURE = "wOF2";
+
+/**
+ * True only for a real WOFF2 font: the name ends in .woff2 and the bytes start
+ * with the WOFF2 signature. Font data is compressed binary, and random bytes
+ * can spell the em dash byte pattern. A text file renamed to .woff2 lacks the
+ * signature, so it is still scanned like any other file.
+ */
+export function isWoff2Font(path: string, bytes: Buffer): boolean {
+  return (
+    path.toLowerCase().endsWith(".woff2") &&
+    bytes.subarray(0, 4).toString("latin1") === WOFF2_SIGNATURE
+  );
+}
+
 export function scanRepository(root: string, config: GuardConfig): Finding[] {
   const listed = execFileSync(
     "git",
@@ -205,6 +221,7 @@ export function scanRepository(root: string, config: GuardConfig): Finding[] {
       continue;
     }
     const buf = readFileSync(resolve(root, rel));
+    if (isWoff2Font(posix, buf)) continue;
     const text = buf.toString("utf8").replaceAll("\0", "");
     findings.push(...findingsInText(posix, text, config));
   }

@@ -1,0 +1,178 @@
+import { expect, test, type Page } from "@playwright/test";
+
+declare global {
+  interface Window {
+    __cspViolations?: string[];
+  }
+}
+
+const LOCAL_URL = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//;
+const MINT_RGB = "rgb(46, 229, 157)";
+const GROUND_RGB = "rgb(10, 15, 17)";
+
+interface Watch {
+  requests: string[];
+  consoleErrors: string[];
+  pageErrors: string[];
+}
+
+/** Records every request, console error and uncaught error on the page. */
+function watch(page: Page): Watch {
+  const seen: Watch = { requests: [], consoleErrors: [], pageErrors: [] };
+  page.on("request", (request) => seen.requests.push(request.url()));
+  page.on("console", (message) => {
+    if (message.type() === "error") seen.consoleErrors.push(message.text());
+  });
+  page.on("pageerror", (error) => seen.pageErrors.push(error.message));
+  return seen;
+}
+
+test.beforeEach(async ({ page }) => {
+  // Runs before the page's own scripts and outside its CSP, so it sees every violation.
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      window.__cspViolations?.push(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+});
+
+test("loads at / and lands on #overview with the War Room ground and Mint accent", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/#overview$/);
+  await expect(page).toHaveTitle("Overview | Career Arsenal");
+  const colors = await page.evaluate(() => ({
+    body: getComputedStyle(document.body).backgroundColor,
+    accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+    look: document.documentElement.getAttribute("data-accent"),
+  }));
+  expect(colors).toEqual({ body: GROUND_RGB, accent: "#2ee59d", look: "mint" });
+  const current = page.locator('.rail-link[aria-current="page"]');
+  await expect(current).toHaveCSS("color", MINT_RGB);
+});
+
+test("serves the logo from docs/assets and it renders", async ({ page }) => {
+  const logo = page.waitForResponse((response) =>
+    response.url().endsWith("/brand/career-arsenal-mark.svg"),
+  );
+  await page.goto("/");
+  const response = await logo;
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("image/svg+xml");
+  expect(response.headers()["x-content-type-options"]).toBe("nosniff");
+  const mark = page.locator("img.brand-mark");
+  await expect(mark).toBeVisible();
+  await expect
+    .poll(() => mark.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0)))
+    .toBeGreaterThan(0);
+});
+
+test("loads both self-hosted fonts and makes no request off this computer", async ({ page }) => {
+  const seen = watch(page);
+  const fontResponses: { url: string; status: number; type: string | undefined }[] = [];
+  page.on("response", (response) => {
+    if (response.url().endsWith(".woff2")) {
+      fontResponses.push({
+        url: response.url(),
+        status: response.status(),
+        type: response.headers()["content-type"],
+      });
+    }
+  });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        await document.fonts.ready;
+        return [...document.fonts]
+          .filter((face) => face.status === "loaded")
+          .map((face) => face.family.replaceAll('"', ""))
+          .sort();
+      }),
+    )
+    .toEqual(["JetBrains Mono", "Outfit"]);
+  const bodyFont = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
+  expect(bodyFont.startsWith('"Outfit"') || bodyFont.startsWith("Outfit")).toBe(true);
+  expect(fontResponses).toHaveLength(2);
+  for (const font of fontResponses) {
+    expect(font.status).toBe(200);
+    expect(font.type).toBe("font/woff2");
+  }
+  expect(seen.requests.length).toBeGreaterThan(0);
+  expect(seen.requests.filter((url) => !LOCAL_URL.test(url))).toEqual([]);
+});
+
+test("has no console errors, page errors or CSP violations", async ({ page }) => {
+  const seen = watch(page);
+  const response = await page.goto("/");
+  const csp = response?.headers()["content-security-policy"] ?? "";
+  expect(csp).toContain("style-src 'self'");
+  expect(csp).not.toContain("unsafe-inline");
+  await page.waitForLoadState("networkidle");
+  await page.goto("/#does-not-exist");
+  await expect(page).toHaveURL(/#overview$/);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#main")).toBeFocused();
+  const violations = await page.evaluate(() => window.__cspViolations ?? []);
+  expect(violations).toEqual([]);
+  expect(seen.consoleErrors).toEqual([]);
+  expect(seen.pageErrors).toEqual([]);
+});
+
+test.describe("desktop 1280x800", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("shows the 84 px icon rail on the left", async ({ page }) => {
+    await page.goto("/");
+    const rail = page.locator("nav.rail");
+    await expect(rail).toBeVisible();
+    const box = await rail.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box?.x).toBe(0);
+    expect(box?.y).toBe(0);
+    expect(box?.width).toBe(84);
+    expect(box?.height).toBe(800);
+  });
+});
+
+test.describe("mobile 390x844", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("turns the rail into a bottom dock", async ({ page }) => {
+    await page.goto("/");
+    const rail = page.locator("nav.rail");
+    await expect(rail).toBeVisible();
+    const box = await rail.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box?.x).toBe(0);
+    expect(box?.width).toBe(390);
+    expect(box?.height).toBe(64);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
+    await expect(page.locator(".rail-link")).toBeVisible();
+  });
+});
+
+test("lists only Overview and sends unknown hashes back to it", async ({ page }) => {
+  await page.goto("/");
+  const links = page.locator("nav.rail a");
+  await expect(links).toHaveCount(1);
+  await expect(links).toHaveText("Overview");
+  await expect(links).toHaveAttribute("href", "#overview");
+  await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(page.getByTestId("overview-empty")).toContainText("Nothing here yet");
+
+  await page.goto("/#does-not-exist");
+  await expect(page).toHaveURL(/\/#overview$/);
+  await expect(page.getByTestId("overview-empty")).toBeVisible();
+
+  await page.evaluate(() => {
+    window.location.hash = "#settings";
+  });
+  await expect(page).toHaveURL(/\/#overview$/);
+  await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
+});

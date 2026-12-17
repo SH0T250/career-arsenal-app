@@ -1,0 +1,70 @@
+/*
+ * The War Room design system. Every color, radius, space and type size the
+ * shell uses is a custom property here. tests/design-tokens.test.ts keeps the
+ * committed record of these values.
+ *
+ * Accents: each accent is one [data-accent] block that sets the same three
+ * properties. Mint is the default and also lives on :root, so the page is
+ * correct even before the attribute is read. A later pull request adds more
+ * accent blocks next to this one without touching anything else.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Grounds, darkest first. */
+  --ground: #0a0f11;
+  --surface: #11181b;
+  --surface-raised: #172125;
+  --line: #22303a;
+  --line-strong: #2e404b;
+
+  /* Text. Each passes 4.5:1 on every ground above. */
+  --ink: #e8f0f1;
+  --muted: #a3b3b8;
+  --faint: #80939a;
+
+  /* Signal colors. */
+  --violet: #8b84ff;
+  --gold: #e4b65a;
+
+  /* Radii. */
+  --radius-2xl: 22px;
+  --radius-xl: 18px;
+  --radius-lg: 14px;
+  --radius-md: 12px;
+  --radius-sm: 10px;
+  --radius-xs: 6px;
+  --radius-pill: 999px;
+
+  /* Spacing on a 4 px grid. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* Type. */
+  --font-sans: "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --text-small: 0.75rem;
+  --text-body: 0.9375rem;
+  --text-title: 1.125rem;
+  --text-display: 1.75rem;
+
+  /* Layout. */
+  --rail-width: 84px;
+  --dock-height: 64px;
+  --topbar-height: 64px;
+  --shadow-raised: 0 12px 32px rgb(0 0 0 / 35%);
+}
+
+:root,
+[data-accent="mint"] {
+  --accent: #2ee59d;
+  --accent-ink: #04140d;
+  --accent-soft: rgb(46 229 157 / 14%);
+}
