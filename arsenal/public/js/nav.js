@@ -15,7 +15,7 @@
  * @property {IconName} icon
  */
 
-/** @type {readonly NavItem[]} */
+/** @type {readonly Readonly<NavItem>[]} */
 export const NAV_ITEMS = Object.freeze([
   Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
 ]);

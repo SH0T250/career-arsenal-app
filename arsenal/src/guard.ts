@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { z } from "zod";
@@ -183,29 +184,26 @@ export function findingsInText(path: string, text: string, config: GuardConfig):
   return findings;
 }
 
-/** The only folder whose WOFF2 files skip the text scan. Paths here use forward slashes. */
-export const FONT_DIRECTORY = "arsenal/public/fonts/";
-
-/** The first four bytes of every WOFF2 file, and the two font kinds it can wrap. */
-const WOFF2_SIGNATURE = "wOF2";
-const WOFF2_FLAVORS = new Set(["\u0000\u0001\u0000\u0000", "OTTO"]);
-const WOFF2_HEADER_BYTES = 48;
-
 /**
- * True only for a shipped font: the file sits under arsenal/public/fonts/, its
- * name ends in .woff2, and its bytes carry a real WOFF2 header. The header
- * check needs the signature, a TrueType or OpenType flavor, and a length field
- * (bytes 8 to 11, big-endian) equal to the file size. Font data is compressed
- * binary, and random bytes can spell the em dash byte pattern, so these files
- * cannot be read as text. Anything else named .woff2, such as a text file with a
- * borrowed signature or a font outside that folder, is scanned like any other file.
+ * The two shipped font files that skip the text scan, each pinned to the exact
+ * SHA-256 of its bytes. Font data is compressed binary, and random bytes can
+ * spell the em dash byte pattern, so these files cannot be read as text. Nothing
+ * else is skipped: a changed byte, a copy under another name, or any other
+ * .woff2 file, even one with a valid font header, is scanned like any other file.
+ * To update a font, replace the file, run sha256sum on it, and change its entry here.
+ * Paths use forward slashes.
  */
-export function isWoff2Font(path: string, bytes: Buffer): boolean {
-  if (!path.startsWith(FONT_DIRECTORY) || !path.toLowerCase().endsWith(".woff2")) return false;
-  if (bytes.length < WOFF2_HEADER_BYTES) return false;
-  if (bytes.subarray(0, 4).toString("latin1") !== WOFF2_SIGNATURE) return false;
-  if (!WOFF2_FLAVORS.has(bytes.subarray(4, 8).toString("latin1"))) return false;
-  return bytes.readUInt32BE(8) === bytes.length;
+export const SHIPPED_FONT_HASHES: Readonly<Record<string, string>> = Object.freeze({
+  "arsenal/public/fonts/outfit-latin-wght-normal.woff2":
+    "6c18d579fd87c3776be068b762cbc83fde3acb543d49eabd3ade842eb987e887",
+  "arsenal/public/fonts/jetbrains-mono-latin-wght-normal.woff2":
+    "18be452724bfdc236c074ca94a249a7f41a86752c7d04ab258ce9ed5651f6a7e",
+});
+
+/** True only for one of the two listed font paths whose bytes match the pinned digest. */
+export function isShippedFont(path: string, bytes: Buffer): boolean {
+  if (!Object.hasOwn(SHIPPED_FONT_HASHES, path)) return false;
+  return createHash("sha256").update(bytes).digest("hex") === SHIPPED_FONT_HASHES[path];
 }
 
 export function scanRepository(root: string, config: GuardConfig): Finding[] {
@@ -230,7 +228,7 @@ export function scanRepository(root: string, config: GuardConfig): Finding[] {
       continue;
     }
     const buf = readFileSync(resolve(root, rel));
-    if (isWoff2Font(posix, buf)) continue;
+    if (isShippedFont(posix, buf)) continue;
     const text = buf.toString("utf8").replaceAll("\0", "");
     findings.push(...findingsInText(posix, text, config));
   }

@@ -122,6 +122,7 @@ test("has no console errors, page errors or CSP violations", async ({ page }) =>
   await page.evaluate(() => {
     window.__hashChanges = 0;
   });
+  const historyBefore = await page.evaluate(() => window.history.length);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
@@ -132,11 +133,45 @@ test("has no console errors, page errors or CSP violations", async ({ page }) =>
   // The skip link moves focus only. It must not change the address or add a history entry.
   await expect(page).toHaveURL(/#overview$/);
   expect(await page.evaluate(() => window.__hashChanges)).toBe(0);
+  expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
   // The recorder must exist: an undefined value fails this, so a missing recorder cannot pass.
   const violations = await page.evaluate(() => window.__cspViolations);
   expect(violations).toEqual([]);
   expect(seen.consoleErrors).toEqual([]);
   expect(seen.pageErrors).toEqual([]);
+});
+
+// Positive controls. The clean-run test above expects zero violations and zero hash changes. These
+// prove the recorders and the history reading are alive, so a dead listener cannot fake a pass.
+test.describe("the recorders in this suite really record", () => {
+  test("the CSP recorder sees an inline style that the policy blocks", async ({ page }) => {
+    await page.goto("/");
+    expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
+    await page.evaluate(() => {
+      document.body.setAttribute("style", "color: red");
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.__cspViolations?.join("|") ?? ""))
+      .toContain("style-src-attr");
+  });
+
+  test("the hashchange recorder and the history reading see a real hash change", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const before = await page.evaluate(() => ({
+      changes: window.__hashChanges,
+      length: window.history.length,
+    }));
+    expect(before.changes).toBe(0);
+    await page.evaluate(() => {
+      window.location.hash = "#settings";
+    });
+    await expect.poll(() => page.evaluate(() => window.__hashChanges)).toBe(1);
+    // Setting a new hash adds one history entry. The router then fixes the address in place.
+    expect(await page.evaluate(() => window.history.length)).toBe(before.length + 1);
+    await expect(page).toHaveURL(/#overview$/);
+  });
 });
 
 test.describe("desktop 1280x800", () => {
@@ -195,21 +230,36 @@ test.describe("the 900 px breakpoint", () => {
 });
 
 test.describe("motion", () => {
-  const firstSeconds = (page: Page): Promise<number> =>
-    page
-      .locator(".rail-link")
-      .evaluate((link) => Number.parseFloat(getComputedStyle(link).transitionDuration));
+  /** Every computed transition duration on the rail link, in seconds. One per property. */
+  const durations = (page: Page): Promise<number[]> =>
+    page.locator(".rail-link").evaluate((link) =>
+      getComputedStyle(link)
+        .transitionDuration.split(",")
+        .map((part) => Number.parseFloat(part)),
+    );
 
-  test("transitions run at 150 ms by default", async ({ page }) => {
+  test("every transition runs at 150 ms by default", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("/");
-    expect(await firstSeconds(page)).toBeCloseTo(0.15, 5);
+    const all = await durations(page);
+    // The link transitions its background color and its text color.
+    expect(all).toHaveLength(2);
+    for (const seconds of all) expect(seconds).toBeCloseTo(0.15, 5);
   });
 
-  test("transitions all but stop when the system asks for reduced motion", async ({ page }) => {
+  test("every transition all but stops when the system asks for reduced motion", async ({
+    page,
+  }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
-    expect(await firstSeconds(page)).toBeLessThan(0.001);
+    const all = await durations(page);
+    // The override is one value that applies to every listed property, so the list may be shorter.
+    expect(all.length).toBeGreaterThanOrEqual(1);
+    for (const seconds of all) expect(seconds).toBeLessThan(0.001);
+    const properties = await page
+      .locator(".rail-link")
+      .evaluate((link) => getComputedStyle(link).transitionProperty.split(",").length);
+    expect(properties).toBe(2);
   });
 });
 

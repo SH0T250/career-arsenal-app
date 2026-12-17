@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   findingsInText,
-  isWoff2Font,
+  isShippedFont,
   loadGuardConfig,
   scanRepository,
+  SHIPPED_FONT_HASHES,
 } from "../arsenal/src/guard.ts";
 import { findRepoRoot } from "../arsenal/src/paths.ts";
 
@@ -128,72 +129,83 @@ describe("repository guard", () => {
     ).toBe(true);
   });
 
-  describe("WOFF2 fonts", () => {
+  describe("shipped fonts", () => {
     const dash = String.fromCharCode(0x2014);
     const SHIPPED = [
       "arsenal/public/fonts/outfit-latin-wght-normal.woff2",
       "arsenal/public/fonts/jetbrains-mono-latin-wght-normal.woff2",
     ];
 
-    /** A buffer with a valid WOFF2 header whose payload holds an em dash. */
-    function fakeFont(overrides: { flavor?: string; length?: number; size?: number } = {}): Buffer {
-      const size = overrides.size ?? 64;
-      const bytes = Buffer.alloc(size, 0x41);
+    /** A full-size file with a valid WOFF2 header whose payload holds an em dash. */
+    function fakeFont(): Buffer {
+      const bytes = Buffer.alloc(64, 0x41);
       bytes.write("wOF2", 0, "latin1");
-      bytes.write(overrides.flavor ?? "OTTO", 4, "latin1");
-      bytes.writeUInt32BE(overrides.length ?? size, 8);
-      if (size >= 51) bytes.write(dash, 48, "utf8");
+      bytes.write("OTTO", 4, "latin1");
+      bytes.writeUInt32BE(64, 8);
+      bytes.write(dash, 48, "utf8");
       return bytes;
     }
 
-    it.each(SHIPPED)("skips the shipped font %s", (path) => {
-      expect(isWoff2Font(path, readFileSync(join(root, path)))).toBe(true);
+    it("lists exactly the two shipped fonts", () => {
+      expect(Object.keys(SHIPPED_FONT_HASHES).sort()).toEqual([...SHIPPED].sort());
     });
 
-    it("skips a valid header under the font folder, with either flavor and any case", () => {
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", fakeFont())).toBe(true);
-      expect(isWoff2Font("arsenal/public/fonts/a.WOFF2", fakeFont())).toBe(true);
-      const trueType = fakeFont({ flavor: "\u0000\u0001\u0000\u0000" });
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", trueType)).toBe(true);
+    it.each(SHIPPED)("skips the real file %s, which matches its pinned digest", (path) => {
+      expect(isShippedFont(path, readFileSync(join(root, path)))).toBe(true);
     });
 
-    it("rejects a font outside the font folder, whatever its bytes", () => {
-      expect(isWoff2Font("elsewhere/a.woff2", fakeFont())).toBe(false);
-      expect(isWoff2Font("arsenal/public/other/a.woff2", fakeFont())).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts-extra/a.woff2", fakeFont())).toBe(false);
-      expect(isWoff2Font("a.woff2", fakeFont())).toBe(false);
+    it.each(SHIPPED)("scans %s after any one byte changes", (path) => {
+      const real = readFileSync(join(root, path));
+      for (const index of [0, 4, 11, Math.floor(real.length / 2), real.length - 1]) {
+        const changed = Buffer.from(real);
+        changed[index] = (changed[index] ?? 0) ^ 0xff;
+        expect(isShippedFont(path, changed), `byte ${index}`).toBe(false);
+      }
+      expect(isShippedFont(path, Buffer.concat([real, Buffer.from("x")]))).toBe(false);
+      expect(isShippedFont(path, real.subarray(0, real.length - 1))).toBe(false);
     });
 
-    it("rejects the wrong extension, a missing or wrong signature, and a bad header", () => {
-      expect(isWoff2Font("arsenal/public/fonts/a.woff", fakeFont())).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.txt", fakeFont())).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", Buffer.from(dash, "utf8"))).toBe(false);
-      const borrowed = Buffer.concat([Buffer.from("wOF2", "latin1"), Buffer.from(dash, "utf8")]);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", borrowed)).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", fakeFont({ flavor: "text" }))).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", fakeFont({ length: 65 }))).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", fakeFont({ length: 63 }))).toBe(false);
-      expect(isWoff2Font("arsenal/public/fonts/a.woff2", fakeFont({ size: 47 }))).toBe(false);
+    it("does not skip real font bytes under another name or folder", () => {
+      const real = readFileSync(join(root, SHIPPED[0] ?? ""));
+      expect(isShippedFont("arsenal/public/fonts/copy.woff2", real)).toBe(false);
+      expect(isShippedFont("elsewhere/outfit-latin-wght-normal.woff2", real)).toBe(false);
+      expect(isShippedFont("arsenal/public/fonts/OUTFIT-LATIN-WGHT-NORMAL.WOFF2", real)).toBe(
+        false,
+      );
+      // Each digest belongs to its own file.
+      expect(isShippedFont(SHIPPED[1] ?? "", real)).toBe(false);
     });
 
-    it("scans every font-like file that does not qualify", () => {
+    it("does not skip names that only look like list entries", () => {
+      const real = readFileSync(join(root, SHIPPED[0] ?? ""));
+      for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty", ""]) {
+        expect(isShippedFont(name, real), name).toBe(false);
+      }
+    });
+
+    it("scans a full-size file with a valid header in the font folder that is not listed", () => {
       const dir = mkdtempSync(join(tmpdir(), "arsenal-guard-font-"));
       execFileSync("git", ["init"], { cwd: dir });
       mkdirSync(join(dir, "arsenal", "public", "fonts"), { recursive: true });
-      mkdirSync(join(dir, "elsewhere"), { recursive: true });
       const phrase = config.bannedPhrases.find((item) => item.text.includes("score"))?.text ?? "";
-      const listed = "arsenal/public/fonts/real.woff2";
-      const outside = "elsewhere/real.woff2";
+      const unlisted = "arsenal/public/fonts/extra.woff2";
+      const tampered = SHIPPED[0] ?? "";
       const fakeText = "arsenal/public/fonts/fake.woff2";
-      writeFileSync(join(dir, listed), fakeFont());
-      writeFileSync(join(dir, outside), fakeFont());
+      writeFileSync(join(dir, unlisted), fakeFont());
+      writeFileSync(
+        join(dir, tampered),
+        Buffer.concat([readFileSync(join(root, tampered)), Buffer.from(dash, "utf8")]),
+      );
       writeFileSync(join(dir, fakeText), `wOF2 ${phrase} ${dash}\n`);
-      execFileSync("git", ["add", listed, outside, fakeText], { cwd: dir });
+      writeFileSync(join(dir, SHIPPED[1] ?? ""), readFileSync(join(root, SHIPPED[1] ?? "")));
+      execFileSync("git", ["add", unlisted, tampered, fakeText, SHIPPED[1] ?? ""], { cwd: dir });
       const findings = scanRepository(dir, config);
-      expect(findings.filter((finding) => finding.path === listed)).toEqual([]);
-      expect(findings.some((f) => f.path === outside && f.rule === "em-dash")).toBe(true);
+      expect(findings.some((f) => f.path === unlisted && f.rule === "em-dash")).toBe(true);
+      expect(findings.some((f) => f.path === tampered && f.rule === "em-dash")).toBe(true);
       expect(findings.some((f) => f.path === fakeText && f.rule === "banned-phrase")).toBe(true);
       expect(findings.some((f) => f.path === fakeText && f.rule === "em-dash")).toBe(true);
+      // The untouched shipped font is skipped.
+      expect(findings.filter((f) => f.path === SHIPPED[1])).toEqual([]);
     });
   });
 });
