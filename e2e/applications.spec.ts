@@ -1051,8 +1051,13 @@ test("a multi-page refresh that drifts on every attempt keeps the previous list"
       if (drift && url.searchParams.has("offset")) {
         laterPages += 1;
         const real = await route.fetch();
-        const body = (await real.json()) as { syncedAt: string | null };
+        const body = (await real.json()) as {
+          syncedAt: string | null;
+          items: { company: string }[];
+        };
         body.syncedAt = `drift-${laterPages}`;
+        // Distinct rows per drifted page, so a committed mixed snapshot is visible.
+        for (const item of body.items) item.company = `Drifted ${item.company}`;
         await route.fulfill({ response: real, json: body });
         return;
       }
@@ -1069,6 +1074,143 @@ test("a multi-page refresh that drifts on every attempt keeps the previous list"
     await page.waitForLoadState("networkidle");
     expect(refreshDone).toBeGreaterThan(0);
     await expect(page.locator("tr.apps-row")).toHaveCount(230);
+    await expect(page.locator("tr.apps-row").filter({ hasText: "Drifted" })).toHaveCount(0);
+  } finally {
+    await env.close();
+  }
+});
+
+test("Show more reloads cleanly when matched changes but syncedAt does not", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(60) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let shift = false;
+    let rebuilds = 0;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (shift && url.searchParams.get("offset") === "50") {
+        // Simulate the Last 7 days cutoff moving: the page starts one row later
+        // and matched drops by one, while syncedAt stays the same.
+        const real = await route.fetch();
+        const body = (await real.json()) as { matched: number; items: unknown[] };
+        body.items = body.items.slice(1);
+        body.matched = body.matched - 1;
+        await route.fulfill({ response: real, json: body });
+        return;
+      }
+      if (shift && !url.searchParams.has("offset")) rebuilds += 1;
+      await route.continue();
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const idsBefore = await page
+      .locator("tr.apps-row")
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute("data-app-id")));
+    shift = true;
+    await page.getByTestId("apps-show-more").click();
+    await expect.poll(() => rebuilds).toBeGreaterThan(0);
+    await expect(page.locator("tr.apps-row")).toHaveCount(60);
+    const ids = await page
+      .locator("tr.apps-row")
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute("data-app-id")));
+    expect(new Set(ids).size).toBe(60);
+    const missing = idsBefore.length;
+    expect(missing).toBe(50);
+  } finally {
+    await env.close();
+  }
+});
+
+test("clearing a failed search recovers, even with a held background refresh", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    let failSearch = false;
+    const gate = deferred();
+    let holdRefresh = false;
+    let refreshHeld = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (holdRefresh && url.searchParams.get("q") === "Role 7") {
+        holdRefresh = false;
+        refreshHeld = true;
+        await gate.promise;
+      }
+      if (failSearch && url.searchParams.get("q") === "Role 7") {
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const search = page.getByTestId("apps-search");
+
+    failSearch = true;
+    await search.fill("Role 7");
+    await page.clock.runFor(250);
+    await expect(page.getByTestId("apps-error")).toBeVisible();
+
+    holdRefresh = true;
+    await page.clock.resume();
+    await page.clock.resume();
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect.poll(() => refreshHeld).toBe(true);
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+
+    failSearch = false;
+    await search.fill("");
+    await page.clock.runFor(250);
+    gate.resolve();
+    await expect(page.getByTestId("apps-error")).toBeHidden();
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    expect(await page.locator("tr.apps-row").count()).toBe(50);
+  } finally {
+    await env.close();
+  }
+});
+
+test("a trailing space while the same search is loading keeps paged rows", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const gate = deferred();
+    let holdSearch = false;
+    let held = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (
+        holdSearch &&
+        url.searchParams.get("q") === "Company" &&
+        !url.searchParams.has("offset")
+      ) {
+        holdSearch = false;
+        held = true;
+        await gate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const search = page.getByTestId("apps-search");
+
+    holdSearch = true;
+    await search.fill("Company");
+    await page.clock.runFor(250);
+    await expect.poll(() => held).toBe(true);
+    await search.fill("Company ");
+    gate.resolve();
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    await page.clock.resume();
+    await page.getByTestId("apps-show-more").click();
+    await page.clock.pauseAt(new Date(Date.now() + 120_000));
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await page.clock.runFor(400);
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
   } finally {
     await env.close();
   }

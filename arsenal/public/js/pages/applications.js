@@ -228,6 +228,9 @@ export function mountApplications(doc, options = {}) {
 
   let foregroundListInFlight = false;
   let backgroundListInFlight = false;
+  /** Query key of the background list refresh currently in flight, if any. */
+  /** @type {string | null} */
+  let backgroundRequestKey = null;
   /** Query key of the foreground list request currently in flight, if any. */
   /** @type {string | null} */
   let foregroundRequestKey = null;
@@ -358,6 +361,13 @@ export function mountApplications(doc, options = {}) {
   countText.setAttribute("aria-live", "polite");
   countText.setAttribute("data-testid", "apps-count");
   countBar.append(countText);
+  // Persistent polite live region so Show more errors are announced once.
+  const moreErrorStatus = el(doc, "p", "apps-more-error");
+  moreErrorStatus.setAttribute("role", "status");
+  moreErrorStatus.setAttribute("aria-live", "polite");
+  moreErrorStatus.setAttribute("data-testid", "apps-show-more-error");
+  moreErrorStatus.hidden = true;
+  countBar.append(moreErrorStatus);
 
   // --- Split workspace: list + detail panel ---
   const workspace = el(doc, "div", "apps-workspace");
@@ -590,7 +600,14 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  function syncMoreError() {
+    const text = moreError ?? "";
+    if (moreErrorStatus.textContent !== text) moreErrorStatus.textContent = text;
+    moreErrorStatus.hidden = moreError === null;
+  }
+
   function renderCount() {
+    syncMoreError();
     let nextText;
     if (listLoading && items.length === 0) {
       nextText = "Loading applications...";
@@ -907,12 +924,6 @@ export function mountApplications(doc, options = {}) {
         void loadMore();
       });
       moreWrap.append(moreBtn);
-      if (moreError !== null) {
-        const err = el(doc, "p", "apps-more-error", moreError);
-        err.setAttribute("role", "status");
-        err.setAttribute("data-testid", "apps-show-more-error");
-        moreWrap.append(err);
-      }
       nodes.push(moreWrap);
     }
 
@@ -1306,6 +1317,7 @@ export function mountApplications(doc, options = {}) {
       opts.background && searchTimer !== null ? { ...appliedFilters } : { ...filters };
     const requestQueryKey = buildApplicationsQueryString(requestFilters, 0, DEFAULT_LIMIT);
     if (!opts.background) foregroundRequestKey = requestQueryKey;
+    else backgroundRequestKey = requestQueryKey;
     const targetCount = opts.background ? Math.max(DEFAULT_LIMIT, items.length) : DEFAULT_LIMIT;
 
     if (!opts.background) {
@@ -1324,6 +1336,20 @@ export function mountApplications(doc, options = {}) {
     try {
       const payload = await fetchListRange(requestFilters, targetCount, signal);
       if (destroyed || !listGuard.isCurrent(seq)) return;
+      if (
+        opts.background &&
+        requestQueryKey !==
+          buildApplicationsQueryString(
+            searchTimer !== null && listError === null ? appliedFilters : filters,
+            0,
+            DEFAULT_LIMIT,
+          )
+      ) {
+        // The search changed while this refresh was in flight. Do not commit
+        // results for a query the user has already left.
+        syncBusyState();
+        return;
+      }
       if (payload === null) {
         if (!opts.background) {
           listLoading = false;
@@ -1369,6 +1395,7 @@ export function mountApplications(doc, options = {}) {
 
       if (opts.background && nextSnapshot === lastListSnapshot) {
         syncBusyState();
+        syncMoreError();
         return;
       }
       lastListSnapshot = nextSnapshot;
@@ -1385,7 +1412,10 @@ export function mountApplications(doc, options = {}) {
         syncBusyState();
       }
     } finally {
-      if (listGuard.isCurrent(seq)) backgroundListInFlight = false;
+      if (listGuard.isCurrent(seq)) {
+        backgroundListInFlight = false;
+        backgroundRequestKey = null;
+      }
       if (!opts.background && listGuard.isCurrent(seq)) {
         foregroundListInFlight = false;
         foregroundRequestKey = null;
@@ -1458,7 +1488,12 @@ export function mountApplications(doc, options = {}) {
       const seen = new Set(items.map((item) => item.id));
       const added = payload.items.filter((next) => !seen.has(next.id)).length;
       const overlap = added < payload.items.length;
-      const drifted = payload.syncedAt !== loadedSyncedAt;
+      // matched/total can shift without a new syncedAt, for example when the
+      // Last 7 days cutoff crosses midnight UTC.
+      const drifted =
+        payload.syncedAt !== loadedSyncedAt ||
+        payload.matched !== matched ||
+        payload.total !== total;
       const stalled = added === 0 && items.length < payload.matched;
       if (drifted || stalled || (overlap && items.length + added < payload.matched)) {
         // The tracker changed between pages, so offsets no longer line up.
@@ -1705,13 +1740,19 @@ export function mountApplications(doc, options = {}) {
     cancelSearchTimer();
     // The trimmed text matches what is shown. Skip reloading only if no
     // different foreground request is in flight that could still commit.
-    if (nextQ === appliedFilters.q.trim()) {
-      const desiredKey = buildApplicationsQueryString(filters, 0, DEFAULT_LIMIT);
-      const conflicting =
+    const desiredKey = buildApplicationsQueryString(filters, 0, DEFAULT_LIMIT);
+    // The same query is already loading in the foreground; let it finish.
+    if (foregroundListInFlight && foregroundRequestKey === desiredKey) return;
+    if (nextQ === appliedFilters.q.trim() && listError === null) {
+      const foregroundDiffers =
         foregroundListInFlight &&
         foregroundRequestKey !== null &&
         foregroundRequestKey !== desiredKey;
-      if (!conflicting) return;
+      const backgroundDiffers =
+        backgroundListInFlight &&
+        backgroundRequestKey !== null &&
+        backgroundRequestKey !== desiredKey;
+      if (!foregroundDiffers && !backgroundDiffers) return;
     }
     searchTimer = setTimeout(() => {
       searchTimer = null;
