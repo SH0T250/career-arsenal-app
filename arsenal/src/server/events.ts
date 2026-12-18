@@ -8,9 +8,13 @@ export const MAX_SSE_CLIENTS = 16;
 /** Periodic SSE comment keep-alive interval. */
 export const DEFAULT_KEEPALIVE_MS = 25_000;
 
+/** Max buffered bytes per SSE client before a stalled socket is dropped. */
+export const MAX_CLIENT_BUFFER_BYTES = 16 * 1024;
+
+/** Server-emitted SSE refresh payload (browser manual refreshes are client-local). */
 export const refreshEventSchema = z.object({
   at: z.string().datetime(),
-  reason: z.enum(["change", "manual"]),
+  reason: z.literal("change"),
 });
 
 export type RefreshEvent = z.infer<typeof refreshEventSchema>;
@@ -28,24 +32,28 @@ export type StatusResponse = z.infer<typeof statusResponseSchema>;
 export interface LiveHubOptions {
   maxClients?: number;
   keepAliveMs?: number;
+  maxClientBufferBytes?: number;
 }
 
 export interface LiveHub {
+  readonly closed: boolean;
   readonly clientCount: number;
   readonly lastChangeAt: string | null;
   handleEvents: (req: IncomingMessage, res: ServerResponse) => void;
-  broadcastRefresh: (reason?: RefreshEvent["reason"]) => void;
+  broadcastRefresh: () => void;
   close: () => void;
 }
 
 /**
  * Local-only Server-Sent Events hub for GET /api/events.
- * Enforces a connection cap, sends unref'd keep-alive pings, removes closed
- * clients immediately, and drains every open stream cleanly on shutdown.
+ * Enforces a connection cap, bounds per-client write buffers, sends unref'd
+ * keep-alive pings, removes closed clients immediately, and drains every open
+ * stream cleanly on shutdown.
  */
 export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
   const maxClients = Math.max(1, options.maxClients ?? MAX_SSE_CLIENTS);
   const keepAliveMs = Math.max(100, options.keepAliveMs ?? DEFAULT_KEEPALIVE_MS);
+  const maxBufferBytes = Math.max(256, options.maxClientBufferBytes ?? MAX_CLIENT_BUFFER_BYTES);
   const clients = new Set<ServerResponse>();
   let closed = false;
   let lastChangeAt: string | null = null;
@@ -54,16 +62,27 @@ export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
     clients.delete(res);
   };
 
+  const dropStalled = (res: ServerResponse): void => {
+    removeClient(res);
+    res.destroy();
+  };
+
   const writeChunk = (res: ServerResponse, chunk: string): void => {
     if (res.destroyed || res.writableEnded) {
       removeClient(res);
       return;
     }
+    if (res.writableLength + Buffer.byteLength(chunk) > maxBufferBytes) {
+      dropStalled(res);
+      return;
+    }
     try {
       res.write(chunk);
+      if (res.writableLength > maxBufferBytes) {
+        dropStalled(res);
+      }
     } catch {
-      removeClient(res);
-      res.destroy();
+      dropStalled(res);
     }
   };
 
@@ -75,6 +94,9 @@ export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
   keepAlive.unref();
 
   return {
+    get closed(): boolean {
+      return closed;
+    },
     get clientCount(): number {
       return clients.size;
     },
@@ -105,11 +127,11 @@ export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
       res.once("error", cleanup);
       writeChunk(res, 'event: ready\ndata: {"ok":true}\n\n');
     },
-    broadcastRefresh(reason: RefreshEvent["reason"] = "change"): void {
+    broadcastRefresh(): void {
       if (closed) return;
       const payload = refreshEventSchema.parse({
         at: new Date().toISOString(),
-        reason,
+        reason: "change",
       });
       lastChangeAt = payload.at;
       const frame = `event: refresh\ndata: ${JSON.stringify(payload)}\n\n`;

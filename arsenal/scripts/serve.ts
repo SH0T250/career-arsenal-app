@@ -1,3 +1,4 @@
+import { MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
@@ -23,22 +24,20 @@ try {
     engineDir: config.engineDir,
   });
 } catch (error) {
-  const code = systemCode(error);
-  console.error(`Could not open the local database${code ? ` (${code})` : ""}.`);
+  if (error instanceof MissingFts5Error) {
+    console.error(error.message);
+  } else {
+    const code = systemCode(error);
+    console.error(`Could not open the local database${code ? ` (${code})` : ""}.`);
+  }
   process.exit(1);
 }
 
 const liveHub = createLiveHub();
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
-  onChange: () => liveHub.broadcastRefresh("change"),
+  onChange: () => liveHub.broadcastRefresh(),
 });
-
-const cleanupResources = (): void => {
-  watcher.close();
-  liveHub.close();
-  workspaceDb.close();
-};
 
 const server = await startServer({
   port: config.port,
@@ -47,15 +46,23 @@ const server = await startServer({
     liveHub,
     getStatus: () => ({
       ok: true,
-      live: true,
-      dbReady: true,
+      live: !liveHub.closed,
+      dbReady: workspaceDb.db.isOpen,
       watchedCount: watcher.watchedCount,
       lastChangeAt: liveHub.lastChangeAt,
     }),
   }),
-  onClose: cleanupResources,
+  onBeforeClose: () => {
+    watcher.close();
+    liveHub.close();
+  },
+  onAfterClose: () => {
+    workspaceDb.close();
+  },
 }).catch((error: unknown) => {
-  cleanupResources();
+  watcher.close();
+  liveHub.close();
+  workspaceDb.close();
   // Our port message is plain words. Any other error prints a system code only, never a path.
   const code = systemCode(error);
   console.error(

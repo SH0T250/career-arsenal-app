@@ -73,7 +73,7 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
             ? options.getStatus()
             : {
                 ok: true,
-                live: options.liveHub !== undefined,
+                live: options.liveHub !== undefined && !options.liveHub.closed,
                 dbReady: false,
                 watchedCount: 0,
                 lastChangeAt: options.liveHub?.lastChangeAt ?? null,

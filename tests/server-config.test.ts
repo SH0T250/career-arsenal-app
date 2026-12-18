@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -136,5 +136,20 @@ describe("plugin install copy refusal", () => {
     expect(() =>
       loadConfig({ CLAUDE_CODE_PLUGIN_CACHE_DIR: customCache, CAREER_OPS_ROOT: inside }, repo),
     ).toThrow(expect.objectContaining({ message: expect.not.stringContaining("secret-dir-name") }));
+  });
+
+  it("refuses a symlink pointing inside a Claude Code plugin copy via native realpath", () => {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-plugin-link-"));
+    made.push(base);
+    const claudeDir = join(base, "claude-config");
+    const target = join(claudeDir, "plugins", "cache", "demo-plugin");
+    const alias = join(base, "friendly-alias");
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, alias, "junction");
+
+    const { repo } = fakeRepo();
+    expect(() =>
+      loadConfig({ CLAUDE_CONFIG_DIR: claudeDir, CAREER_OPS_ROOT: join(alias, "nested") }, repo),
+    ).toThrow(/CAREER_OPS_ROOT points inside a Claude Code plugin install/);
   });
 });

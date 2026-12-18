@@ -1,3 +1,6 @@
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import { z } from "zod";
 
@@ -15,8 +18,13 @@ const port = z
 const baseURL = `http://127.0.0.1:${port}`;
 const inCi = process.env.CI === "true";
 
+// Isolate the e2e server from any developer workspace or checkout marker.
+export const E2E_DATA_ROOT = join(tmpdir(), "career-arsenal-playwright-data");
+mkdirSync(join(E2E_DATA_ROOT, "data"), { recursive: true });
+
 export default defineConfig({
   testDir: "e2e",
+  globalTeardown: "./e2e/global-teardown.ts",
   fullyParallel: true,
   forbidOnly: inCi,
   retries: 0,
@@ -31,7 +39,7 @@ export default defineConfig({
   webServer: {
     command: "node arsenal/scripts/serve.ts",
     url: `${baseURL}/api/health`,
-    env: { PORT: String(port) },
+    env: { PORT: String(port), CAREER_OPS_ROOT: E2E_DATA_ROOT },
     reuseExistingServer: false,
     timeout: 30_000,
     stdout: "ignore",

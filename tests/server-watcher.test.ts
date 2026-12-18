@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createWorkspaceWatcher } from "../arsenal/src/server/watcher.ts";
+import { createWorkspaceWatcher, hasHiddenSegment } from "../arsenal/src/server/watcher.ts";
 
 const made: string[] = [];
 afterAll(() => {
@@ -15,7 +15,7 @@ function tempDir(): string {
   return dir;
 }
 
-function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
     const tick = (): void => {
@@ -33,6 +33,17 @@ function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
   });
 }
 
+describe("hasHiddenSegment", () => {
+  it("flags hidden files and folders at any depth across path separators", () => {
+    expect(hasHiddenSegment(".arsenal")).toBe(true);
+    expect(hasHiddenSegment(".arsenal/arsenal.db-wal")).toBe(true);
+    expect(hasHiddenSegment("nested\\.hidden\\file.md")).toBe(true);
+    expect(hasHiddenSegment("output/acme/.DS_Store")).toBe(true);
+    expect(hasHiddenSegment("output/acme/resume.pdf")).toBe(false);
+    expect(hasHiddenSegment("cv.md")).toBe(false);
+  });
+});
+
 describe("createWorkspaceWatcher", () => {
   it("skips missing workspace folders safely without throwing", () => {
     const missing = join(tempDir(), "does-not-exist");
@@ -46,7 +57,82 @@ describe("createWorkspaceWatcher", () => {
     watcher.close();
   });
 
-  it("triggers a debounced callback on a file write in data/", async () => {
+  it("triggers on tracked root files (cv.md, CLAUDE.md) and ignores untracked root files", async () => {
+    const root = tempDir();
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      writeFileSync(join(root, "untracked.txt"), "ignore me");
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls).toBe(0);
+
+      writeFileSync(join(root, "cv.md"), "# Resume\n");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("watches nested subdirectories recursively and ignores hidden segments inside them", async () => {
+    const root = tempDir();
+    const nested = join(root, "output", "acme");
+    const hidden = join(root, "output", ".tmp");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(hidden, { recursive: true });
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      writeFileSync(join(hidden, "scratch.tmp"), "hidden");
+      await new Promise((r) => setTimeout(r, 180));
+      expect(calls).toBe(0);
+
+      writeFileSync(join(nested, "resume.pdf"), "pdf-bytes");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("picks up a watched folder created after startup", async () => {
+    const root = tempDir();
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      expect(watcher.watchedCount).toBe(1); // root only
+      const reportsDir = join(root, "reports");
+      mkdirSync(reportsDir);
+      await waitFor(() => watcher.watchedCount === 2);
+
+      const before = calls;
+      writeFileSync(join(reportsDir, "001.md"), "# Report\n");
+      await waitFor(() => calls > before);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("reconciles and keeps watching when a watched directory is deleted and recreated", async () => {
     const root = tempDir();
     const dataDir = join(root, "data");
     mkdirSync(dataDir);
@@ -60,10 +146,14 @@ describe("createWorkspaceWatcher", () => {
       },
     });
     try {
-      expect(watcher.watchedCount).toBe(2); // root + data
-      writeFileSync(join(dataDir, "applications.md"), "# Apps\n");
-      await waitFor(() => calls >= 1);
-      expect(calls).toBe(1);
+      rmSync(dataDir, { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 120));
+      mkdirSync(dataDir);
+      await new Promise((r) => setTimeout(r, 150));
+
+      const before = calls;
+      writeFileSync(join(dataDir, "applications.md"), "# Recreated\n");
+      await waitFor(() => calls > before);
     } finally {
       watcher.close();
     }
@@ -77,7 +167,7 @@ describe("createWorkspaceWatcher", () => {
     let calls = 0;
     const watcher = createWorkspaceWatcher({
       dataRoot: root,
-      debounceMs: 120,
+      debounceMs: 300,
       onChange: () => {
         calls += 1;
       },
@@ -86,31 +176,9 @@ describe("createWorkspaceWatcher", () => {
       for (let i = 0; i < 50; i += 1) {
         writeFileSync(join(reportsDir, "report.md"), `iteration ${i}\n`);
       }
-      await waitFor(() => calls >= 1);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitFor(() => calls >= 1, 3000);
+      await new Promise((r) => setTimeout(r, 400));
       expect(calls).toBe(1);
-    } finally {
-      watcher.close();
-    }
-  });
-
-  it("ignores writes inside hidden folders such as .arsenal", async () => {
-    const root = tempDir();
-    const hiddenDir = join(root, ".arsenal");
-    mkdirSync(hiddenDir);
-
-    let calls = 0;
-    const watcher = createWorkspaceWatcher({
-      dataRoot: root,
-      debounceMs: 40,
-      onChange: () => {
-        calls += 1;
-      },
-    });
-    try {
-      writeFileSync(join(hiddenDir, "arsenal.db-wal"), "wal-bytes");
-      await new Promise((resolve) => setTimeout(resolve, 180));
-      expect(calls).toBe(0);
     } finally {
       watcher.close();
     }

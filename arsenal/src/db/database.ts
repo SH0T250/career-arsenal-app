@@ -140,12 +140,20 @@ export function databasePath(paths: { dataRoot: string; engineDir: string }): st
  * search. Node 22.13 and 23.11.1 are builds without it; 22.18 and later 22.x
  * and Node 24 have it.
  */
+export class MissingFts5Error extends Error {
+  readonly code = "ARSENAL_NO_FTS5";
+  constructor() {
+    super(
+      "This Node.js build has no FTS5 full-text search in its built-in SQLite. Use Node 22.18 or a later 22.x release, or Node 24.",
+    );
+    this.name = "MissingFts5Error";
+  }
+}
+
 export function assertFts5(db: Pick<DatabaseSync, "prepare">): void {
   const row = db.prepare("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS used").get();
   if (z.object({ used: z.number() }).parse(row).used !== 1) {
-    throw new Error(
-      "This Node.js build has no FTS5 full-text search in its built-in SQLite. Use Node 22.18 or a later 22.x release, or Node 24.",
-    );
+    throw new MissingFts5Error();
   }
 }
 

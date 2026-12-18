@@ -1,18 +1,21 @@
 // @ts-check
 
 /**
- * Browser client for GET /api/events. Keeps the top-bar status chip accurate,
- * reconnects with capped backoff if the local server restarts, and dispatches
- * a window event whenever workspace files change or the user clicks Refresh.
+ * Browser client for GET /api/events. Coordinates one shared EventSource across
+ * same-origin tabs via BroadcastChannel + navigator.locks (avoiding HTTP/1.1
+ * per-origin connection saturation), handles bfcache pause/resume, triggers a
+ * catch-up refresh after disconnects, and avoids redundant live-region writes.
  */
 
 export const LIVE_EVENTS_URL = "/api/events";
 export const LIVE_REFRESH_EVENT = "career-arsenal:refresh";
+const LIVE_CHANNEL_NAME = "career-arsenal-live";
+const LIVE_LOCK_NAME = "career-arsenal-live-leader";
 
 const INITIAL_RETRY_MS = 1000;
 const MAX_RETRY_MS = 8000;
 
-/** @typedef {"connecting" | "live" | "reconnecting"} LiveState */
+/** @typedef {"connecting" | "live" | "reconnecting" | "offline"} LiveState */
 
 /**
  * @typedef {object} LiveRefreshDetail
@@ -51,40 +54,81 @@ function parseTimestamp(raw) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {value is LiveState}
+ */
+function isLiveState(value) {
+  return (
+    value === "connecting" || value === "live" || value === "reconnecting" || value === "offline"
+  );
+}
+
+/**
  * @param {LiveUpdatesOptions} options
  * @returns {{ close: () => void }}
  */
 export function startLiveUpdates(options) {
   const win = options.targetWindow ?? window;
   const SourceCtor = options.EventSourceCtor ?? globalThis.EventSource;
+  const canShareTabs =
+    options.EventSourceCtor === undefined &&
+    typeof globalThis.BroadcastChannel === "function" &&
+    typeof win.navigator?.locks?.request === "function";
 
   /** @type {EventSource | null} */
   let source = null;
+  /** @type {BroadcastChannel | null} */
+  let channel = null;
+  /** @type {AbortController | null} */
+  let lockAbort = null;
+  /** @type {(() => void) | null} */
+  let releaseLeader = null;
   /** @type {number | null} */
   let retryTimer = null;
   let retryDelayMs = INITIAL_RETRY_MS;
+  let isLeader = false;
+  let hadDisconnect = false;
+  let paused = false;
   let closed = false;
+  /** @type {LiveState | null} */
+  let currentState = null;
+  /** @type {string | null} */
+  let currentText = null;
 
   /**
    * @param {LiveState} state
    * @param {string} text
+   * @param {boolean} [broadcast]
    */
-  const setStatus = (state, text) => {
-    options.statusEl.setAttribute("data-state", state);
-    options.labelEl.textContent = text;
+  const setStatus = (state, text, broadcast = false) => {
+    if (state !== currentState) {
+      currentState = state;
+      options.statusEl.setAttribute("data-state", state);
+    }
+    if (text !== currentText) {
+      currentText = text;
+      options.labelEl.textContent = text;
+    }
+    if (broadcast && isLeader && channel !== null) {
+      channel.postMessage({ type: "status", state, text });
+    }
   };
 
   /**
    * @param {"change" | "manual"} reason
    * @param {string} at
+   * @param {boolean} [broadcast]
    */
-  const emitRefresh = (reason, at) => {
+  const emitRefresh = (reason, at, broadcast = false) => {
     options.statusEl.setAttribute("data-last-refresh", at);
     win.dispatchEvent(
       new CustomEvent(LIVE_REFRESH_EVENT, {
         detail: /** @type {LiveRefreshDetail} */ ({ reason, at }),
       }),
     );
+    if (broadcast && isLeader && channel !== null) {
+      channel.postMessage({ type: "refresh", at });
+    }
   };
 
   const clearRetry = () => {
@@ -102,42 +146,155 @@ export function startLiveUpdates(options) {
   };
 
   const scheduleReconnect = () => {
-    if (closed || retryTimer !== null) return;
+    if (closed || paused || retryTimer !== null) return;
+    if (canShareTabs && !isLeader) return;
     const delay = retryDelayMs;
     retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_MS);
     retryTimer = win.setTimeout(() => {
       retryTimer = null;
-      connect();
+      connectSource();
     }, delay);
   };
 
-  const connect = () => {
-    if (closed || typeof SourceCtor !== "function") return;
+  const connectSource = () => {
+    if (closed || paused) return;
+    if (typeof SourceCtor !== "function") {
+      setStatus("offline", "Offline", true);
+      return;
+    }
     closeSource();
     const next = new SourceCtor(LIVE_EVENTS_URL);
     source = next;
 
     const markLive = () => {
-      if (closed || source !== next) return;
+      if (closed || paused || source !== next) return;
       retryDelayMs = INITIAL_RETRY_MS;
-      setStatus("live", "Live (local)");
+      setStatus("live", "Live (local)", true);
+      if (hadDisconnect) {
+        hadDisconnect = false;
+        emitRefresh("change", new Date().toISOString(), true);
+      }
     };
 
     next.addEventListener("open", markLive);
     next.addEventListener("ready", markLive);
     next.addEventListener("refresh", (/** @type {Event} */ event) => {
-      if (closed || source !== next) return;
-      markLive();
+      if (closed || paused || source !== next) return;
+      retryDelayMs = INITIAL_RETRY_MS;
+      setStatus("live", "Live (local)", true);
       const data =
         event instanceof MessageEvent && typeof event.data === "string" ? event.data : "";
-      emitRefresh("change", parseTimestamp(data));
+      emitRefresh("change", parseTimestamp(data), true);
     });
     next.addEventListener("error", () => {
-      if (closed || source !== next) return;
-      setStatus("reconnecting", "Reconnecting");
+      if (closed || paused || source !== next) return;
+      hadDisconnect = true;
+      setStatus("reconnecting", "Reconnecting", true);
       closeSource();
       scheduleReconnect();
     });
+  };
+
+  const releaseLeadership = () => {
+    if (lockAbort !== null) {
+      lockAbort.abort();
+      lockAbort = null;
+    }
+    isLeader = false;
+    if (releaseLeader !== null) {
+      const done = releaseLeader;
+      releaseLeader = null;
+      done();
+    }
+  };
+
+  const startSession = () => {
+    if (closed) return;
+    paused = false;
+    if (typeof SourceCtor !== "function") {
+      setStatus("offline", "Offline");
+      return;
+    }
+    setStatus("connecting", "Connecting");
+
+    if (!canShareTabs) {
+      isLeader = true;
+      connectSource();
+      return;
+    }
+
+    const ch = new globalThis.BroadcastChannel(LIVE_CHANNEL_NAME);
+    channel = ch;
+    ch.addEventListener("message", (/** @type {MessageEvent<unknown>} */ event) => {
+      if (closed || paused || channel !== ch) return;
+      const msg = event.data;
+      if (msg === null || typeof msg !== "object") return;
+      const type = "type" in msg ? msg.type : null;
+      if (type === "hello") {
+        if (isLeader && currentState !== null && currentText !== null) {
+          ch.postMessage({ type: "status", state: currentState, text: currentText });
+        }
+        return;
+      }
+      if (isLeader) return;
+      if (
+        type === "status" &&
+        "state" in msg &&
+        isLiveState(msg.state) &&
+        "text" in msg &&
+        typeof msg.text === "string"
+      ) {
+        setStatus(msg.state, msg.text);
+        if (msg.state === "live" && hadDisconnect) {
+          hadDisconnect = false;
+          emitRefresh("change", new Date().toISOString());
+        } else if (msg.state === "reconnecting") {
+          hadDisconnect = true;
+        }
+        return;
+      }
+      if (type === "refresh" && "at" in msg && typeof msg.at === "string") {
+        setStatus("live", "Live (local)");
+        emitRefresh("change", msg.at);
+      }
+    });
+
+    // Ask any current leader for its status immediately.
+    ch.postMessage({ type: "hello" });
+
+    const abort = new AbortController();
+    lockAbort = abort;
+    win.navigator.locks
+      .request(
+        LIVE_LOCK_NAME,
+        { signal: abort.signal },
+        () =>
+          new Promise((resolve) => {
+            if (closed || paused || abort.signal.aborted) {
+              resolve(undefined);
+              return;
+            }
+            isLeader = true;
+            releaseLeader = () => resolve(undefined);
+            connectSource();
+          }),
+      )
+      .catch(() => {
+        // Lock request aborted during pause/close.
+      });
+  };
+
+  const pauseSession = () => {
+    if (paused) return;
+    paused = true;
+    clearRetry();
+    closeSource();
+    releaseLeadership();
+    if (channel !== null) {
+      channel.close();
+      channel = null;
+    }
+    setStatus("connecting", "Connecting");
   };
 
   const onRefreshClick = () => {
@@ -145,22 +302,30 @@ export function startLiveUpdates(options) {
   };
 
   const onPageHide = () => {
-    close();
+    if (closed) return;
+    pauseSession();
+  };
+
+  /** @param {PageTransitionEvent} event */
+  const onPageShow = (event) => {
+    if (closed || !event.persisted) return;
+    hadDisconnect = true;
+    startSession();
   };
 
   const close = () => {
     if (closed) return;
     closed = true;
-    clearRetry();
-    closeSource();
+    pauseSession();
     options.refreshButton.removeEventListener("click", onRefreshClick);
     win.removeEventListener("pagehide", onPageHide);
+    win.removeEventListener("pageshow", onPageShow);
   };
 
-  setStatus("connecting", "Connecting");
   options.refreshButton.addEventListener("click", onRefreshClick);
   win.addEventListener("pagehide", onPageHide);
-  connect();
+  win.addEventListener("pageshow", onPageShow);
+  startSession();
 
   return { close };
 }

@@ -1,11 +1,16 @@
-import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
+import {
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
-import { startServer } from "../arsenal/src/server/app.ts";
+import { sendJson, startServer } from "../arsenal/src/server/app.ts";
 import { createLiveHub, statusResponseSchema } from "../arsenal/src/server/events.ts";
 import { appRoutes } from "../arsenal/src/server/routes.ts";
 import { SECURITY_HEADERS } from "../arsenal/src/server/security.ts";
@@ -94,25 +99,23 @@ describe("live SSE hub and /api/status", () => {
         liveHub,
         getStatus: () => ({
           ok: true,
-          live: true,
+          live: !liveHub.closed,
           dbReady: true,
           watchedCount: 3,
           lastChangeAt: liveHub.lastChangeAt,
         }),
       }),
-      onClose: () => liveHub.close(),
+      onBeforeClose: () => liveHub.close(),
     });
 
     const openClients: SseClient[] = [];
     try {
-      // Disallowed Host is blocked before SSE starts.
       const badHost = await rawRequest(server.port, {
         path: "/api/events",
         headers: { Host: "evil.example:7777" },
       });
       expect(badHost.status).toBe(403);
 
-      // Writes to /api/events are rejected.
       const postBare = await rawRequest(server.port, { method: "POST", path: "/api/events" });
       expect(postBare.status).toBe(403);
       const postSame = await rawRequest(server.port, {
@@ -137,7 +140,6 @@ describe("live SSE hub and /api/status", () => {
       await c2.waitForText("event: ready");
       expect(liveHub.clientCount).toBe(2);
 
-      // 3rd client hits the cap (maxClients = 2).
       const capped = await rawRequest(server.port, { path: "/api/events" });
       expect(capped.status).toBe(503);
       expect(JSON.parse(capped.body)).toEqual({
@@ -145,12 +147,10 @@ describe("live SSE hub and /api/status", () => {
         error: { code: "too_many_clients", message: "Too many live connections open." },
       });
 
-      // Broadcast refresh reaches connected clients.
-      liveHub.broadcastRefresh("change");
+      liveHub.broadcastRefresh();
       const text = await c1.waitForText("event: refresh");
       expect(text).toContain('"reason":"change"');
 
-      // /api/status matches schema and leaks no paths.
       const statusRes = await rawRequest(server.port, { path: "/api/status" });
       expect(statusRes.status).toBe(200);
       expect(statusRes.headers["cache-control"]).toBe("no-store");
@@ -161,7 +161,6 @@ describe("live SSE hub and /api/status", () => {
       expect(parsed.lastChangeAt).not.toBeNull();
       expect(statusRes.body).not.toContain(repoRoot);
 
-      // Closing a client frees its slot.
       c2.close();
       await new Promise((r) => setTimeout(r, 80));
       expect(liveHub.clientCount).toBe(1);
@@ -171,7 +170,42 @@ describe("live SSE hub and /api/status", () => {
     }
   });
 
-  it("drains open SSE streams, watchers, and SQLite quickly on server.close()", async () => {
+  it("drops a stalled SSE client whose buffered writes exceed maxClientBufferBytes", () => {
+    const liveHub = createLiveHub({ maxClientBufferBytes: 256, keepAliveMs: 60_000 });
+    let destroyed = false;
+    let buffered = 0;
+    const fakeReq = {
+      socket: { setTimeout: () => undefined },
+      once: () => undefined,
+    } as unknown as IncomingMessage;
+    const fakeRes = {
+      destroyed: false,
+      writableEnded: false,
+      get writableLength() {
+        return buffered;
+      },
+      setTimeout: () => undefined,
+      writeHead: () => undefined,
+      flushHeaders: () => undefined,
+      once: () => undefined,
+      write: (chunk: string) => {
+        buffered += Buffer.byteLength(chunk);
+        return false;
+      },
+      destroy: () => {
+        destroyed = true;
+      },
+    } as unknown as ServerResponse;
+
+    liveHub.handleEvents(fakeReq, fakeRes);
+    expect(liveHub.clientCount).toBe(1);
+    for (let i = 0; i < 10; i += 1) liveHub.broadcastRefresh();
+    expect(destroyed).toBe(true);
+    expect(liveHub.clientCount).toBe(0);
+    liveHub.close();
+  });
+
+  it("closes SSE streams before draining and closes SQLite only after in-flight requests finish", async () => {
     const base = mkdtempSync(join(tmpdir(), "arsenal-shutdown-"));
     made.push(base);
     const engineDir = join(base, "engine");
@@ -183,17 +217,40 @@ describe("live SSE hub and /api/status", () => {
     const liveHub = createLiveHub();
     const watcher = createWorkspaceWatcher({
       dataRoot,
-      onChange: () => liveHub.broadcastRefresh("change"),
+      onChange: () => liveHub.broadcastRefresh(),
     });
+
+    let releaseSlow!: () => void;
+    let slowStarted!: () => void;
+    const slowReady = new Promise<void>((r) => {
+      slowStarted = r;
+    });
+    let dbOpenDuringSlow = false;
 
     const server = await startServer({
       port: 0,
       graceMs: 5000,
       staticDir,
-      routes: appRoutes(repoRoot, { liveHub }),
-      onClose: () => {
+      routes: [
+        ...appRoutes(repoRoot, { liveHub }),
+        {
+          method: "GET",
+          path: "/api/slow",
+          handler: async (_req, res) => {
+            slowStarted();
+            await new Promise<void>((r) => {
+              releaseSlow = r;
+            });
+            dbOpenDuringSlow = wsDb.db.isOpen;
+            sendJson(res, 200, { ok: true, dbOpen: dbOpenDuringSlow });
+          },
+        },
+      ],
+      onBeforeClose: () => {
         watcher.close();
         liveHub.close();
+      },
+      onAfterClose: () => {
         wsDb.close();
       },
     });
@@ -201,14 +258,22 @@ describe("live SSE hub and /api/status", () => {
     const client = await connectSse(server.port);
     await client.waitForText("event: ready");
 
-    const started = Date.now();
-    await server.close();
-    const elapsed = Date.now() - started;
-    client.close();
+    const slowReq = rawRequest(server.port, { path: "/api/slow" });
+    await slowReady;
 
-    // Must not hang waiting for the 5000 ms grace timer.
-    expect(elapsed).toBeLessThan(1500);
-    expect(liveHub.clientCount).toBe(0);
+    const closing = server.close();
+    // Watcher and liveHub closed immediately, while DB stays open for the in-flight request.
+    expect(liveHub.closed).toBe(true);
     expect(watcher.watchedCount).toBe(0);
+    expect(wsDb.db.isOpen).toBe(true);
+
+    releaseSlow();
+    const slowRes = await slowReq;
+    expect(slowRes.status).toBe(200);
+    expect(dbOpenDuringSlow).toBe(true);
+
+    await closing;
+    client.close();
+    expect(wsDb.db.isOpen).toBe(false);
   });
 });

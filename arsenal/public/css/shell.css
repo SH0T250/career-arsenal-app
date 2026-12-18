@@ -142,7 +142,8 @@ img {
   background: var(--accent);
 }
 
-.status-chip[data-state="connecting"] .status-dot {
+.status-chip[data-state="connecting"] .status-dot,
+.status-chip[data-state="offline"] .status-dot {
   background: var(--faint);
 }
 

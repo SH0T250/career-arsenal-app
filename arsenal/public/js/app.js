@@ -120,10 +120,24 @@ window.addEventListener("storage", (event) => {
   syncSettingsRadios(view, accent, previous !== accent);
 });
 
+let pendingRefresh = false;
+
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
-  // Re-render the active view unless the user is interacting inside #view.
+  // Defer re-rendering while keyboard focus is inside #view, then replay on focusout.
   const active = document.activeElement;
-  if (active instanceof Node && view.contains(active)) return;
+  if (active instanceof Node && view.contains(active)) {
+    pendingRefresh = true;
+    return;
+  }
+  pendingRefresh = false;
+  route();
+});
+
+view.addEventListener("focusout", (event) => {
+  if (!pendingRefresh) return;
+  const next = event.relatedTarget;
+  if (next instanceof Node && view.contains(next)) return;
+  pendingRefresh = false;
   route();
 });
 

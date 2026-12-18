@@ -257,7 +257,10 @@ export function startServer(
   options: ServerOptions & {
     port: number;
     graceMs?: number;
-    onClose?: () => Promise<void> | void;
+    /** Synchronous pre-drain hook (e.g. close SSE streams and watchers so HTTP drain starts immediately). */
+    onBeforeClose?: () => void;
+    /** Post-drain hook (e.g. close SQLite only after all in-flight HTTP requests finish). */
+    onAfterClose?: () => Promise<void> | void;
   },
 ): Promise<RunningServer> {
   const server = createAppServer(options);
@@ -265,23 +268,33 @@ export function startServer(
   const close = (): Promise<void> =>
     (closed ??= (async () => {
       let hookError: unknown;
-      if (options.onClose) {
+      if (options.onBeforeClose) {
         try {
-          await options.onClose();
+          options.onBeforeClose();
         } catch (error) {
           hookError = error;
         }
       }
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
-        timer.unref();
-        server.close((error) => {
-          clearTimeout(timer);
-          if (error) reject(error);
-          else resolve();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
+          timer.unref();
+          server.close((error) => {
+            clearTimeout(timer);
+            if (error) reject(error);
+            else resolve();
+          });
+          server.closeIdleConnections();
         });
-        server.closeIdleConnections();
-      });
+      } finally {
+        if (options.onAfterClose) {
+          try {
+            await options.onAfterClose();
+          } catch (error) {
+            hookError ??= error;
+          }
+        }
+      }
       if (hookError !== undefined) throw hookError;
     })());
   return new Promise((resolve, reject) => {

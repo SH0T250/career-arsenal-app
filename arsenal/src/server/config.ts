@@ -69,7 +69,7 @@ function claudePluginsRoots(env: NodeJS.ProcessEnv): string[] {
 
 function realSpelling(path: string): string | null {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     // Path does not exist yet: resolve its nearest existing ancestor.
   }
@@ -81,7 +81,7 @@ function realSpelling(path: string): string | null {
     missing.unshift(basename(current));
     current = parent;
     try {
-      return join(realpathSync(current), ...missing);
+      return join(realpathSync.native(current), ...missing);
     } catch {
       // Keep walking up.
     }

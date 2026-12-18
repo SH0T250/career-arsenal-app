@@ -275,7 +275,7 @@ All of it lives in `arsenal/src/server/`, plus a start script and one placeholde
 
    A relative path is resolved from `engine/`, the same as the engine does. These variable names are the engine's own names, explained in Section 0.
 
-   This is a supported subset of the engine's rule, not a full copy. The engine has two more rules. First, it refuses an explicit data root (from either variable or the marker) that points inside a Claude Code plugin install, wherever the engine itself runs from. Second, when the engine runs from a plugin install and nothing names a root, it falls back to a folder in your home directory. This app always runs from a git checkout, so the second rule cannot apply. The first rule is left out for now because PR 1 only works out `dataRoot`: the shipped server never passes it on or reads anything under it. The pull request that first reads or writes there adds the refusal. The tests cover the four steps above and the unreadable marker.
+   This is a supported subset of the engine's rule, not a full copy. The engine has two more rules. First, it refuses an explicit data root (from either variable or the marker) that points inside a Claude Code plugin install, wherever the engine itself runs from. Second, when the engine runs from a plugin install and nothing names a root, it falls back to a folder in your home directory. This app always runs from a git checkout, so the second rule cannot apply. In PR 1, that first rule was deferred because the server did not use `dataRoot` yet; PR 4 added the refusal when the server began opening SQLite and watching `dataRoot`. The tests cover the four steps above, the unreadable marker, and the plugin-install refusal.
 
 2. **Small check functions** (`security.ts`). Each one answers one yes or no question, such as "is this Host one of ours?". They take plain values and return plain values, so a test can call them without a server.
 
@@ -483,7 +483,7 @@ All of it lives in `arsenal/src/db/`.
    - `search` returns the best matches first, each with a short snippet taken from whichever of title or body matches best, and a score. A match in the title counts five times as much as one in the body. Results can be filtered by type and are capped at 100.
    - `toFtsQuery` makes typed text safe. FTS5 has its own query language where quotes, `AND`, `OR`, `NOT`, `NEAR`, `*`, `^` and `column:` all mean something. Typed text never reaches it raw: each word is wrapped in quotes, with any quote inside doubled, so every character is plain text. Every word must appear. A NUL character (an invisible "end of text" byte) makes FTS5 fail, so it is treated as a space.
 
-Nothing is wired into the server yet. The server does not open the database at startup, and there are no new endpoints or screens. The first pull request that needs stored data will open it and run the migrations at startup.
+In PR 2, nothing was wired into the server yet. PR 4 later wired `openWorkspaceDatabase` into server startup and clean post-drain shutdown.
 
 ### Why each choice beats the alternatives
 
@@ -537,7 +537,7 @@ Two independent reviews of the first version of this pull request found one bloc
 
 ### Decisions the owner should know
 
-- The database is not opened by the server yet. Wiring it in waits for the first pull request that reads data, which will also add the engine's plugin-install refusal for the data root, as PR 1 promised.
+- Done in PR 4: the server now opens and migrates the database at startup via `openWorkspaceDatabase` and enforces the engine's plugin-install refusal for explicit data roots.
 - When no data root is named, the database goes in `.arsenal/` at the repository root, not inside `engine/`.
 - Done in the cleanup PR: the CI step that runs on the oldest Node now runs both the server and database tests.
 - The roadmap headings below moved down by one number to make room for this pull request.
