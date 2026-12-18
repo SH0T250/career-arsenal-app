@@ -64,11 +64,7 @@ async function startTestApp(options: { seedDemo?: boolean; watch?: boolean } = {
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
-      applications: {
-        db: wsDb.db,
-        dataRoot,
-        engineDir,
-      },
+      applications: { db: wsDb.db },
     }),
     onBeforeClose: () => {
       watcher?.close();

@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   queryApplicationDetail,
@@ -91,15 +91,15 @@ function sync(db: Database, dir: string) {
   return syncApplications(db, { dataRoot: dir, engineDir, env: {} });
 }
 
-function detail(db: Database, dir: string, id: string) {
-  return queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id } });
+function detail(db: Database, _dir: string, id: string) {
+  return queryApplicationDetail(db, { rawQuery: { id } });
 }
 
-async function serve(dir: string, db: Database): Promise<RunningServer> {
+async function serve(_dir: string, db: Database): Promise<RunningServer> {
   const server = await startServer({
     port: 0,
     staticDir,
-    routes: appRoutes(repoRoot, { applications: { db, dataRoot: dir, engineDir } }),
+    routes: appRoutes(repoRoot, { applications: { db } }),
   });
   servers.push(server);
   return server;
@@ -182,7 +182,11 @@ describe("tracker and ledger confinement", () => {
     const snap = readApplicationsWorkspace({
       dataRoot: dir,
       engineDir,
-      env: { CAREER_OPS_TRACKER: "../data/link/applications.md" } as NodeJS.ProcessEnv,
+      env: {
+        // Relative to the engine folder, so the written path lands inside the data root
+        // and only the real-path check can refuse it.
+        CAREER_OPS_TRACKER: relative(engineDir, join(dir, "data", "link", "applications.md")),
+      } as NodeJS.ProcessEnv,
     });
     expect(snap.rows).toEqual([]);
   });

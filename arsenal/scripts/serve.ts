@@ -8,7 +8,8 @@ import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
-import { dirname } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -63,21 +64,41 @@ const liveHub = createLiveHub();
 // Watch first, then build the index, so a change made during startup is not missed.
 // Also watch the folder that holds the tracker (and its sibling ledger), which
 // can be outside data/ when CAREER_OPS_TRACKER points elsewhere in the data root.
-function trackerWatchDirs(dataRoot: string, engineDir: string): string[] {
+function trackerWatchTargets(
+  dataRoot: string,
+  engineDir: string,
+): { dirs: string[]; rootFiles: string[] } {
   try {
-    const resolved = resolveConfinedTrackerPath({
-      dataRoot,
-      engineDir,
-    });
-    return resolved.kind === "ok" ? [dirname(resolved.path)] : [];
+    const resolved = resolveConfinedTrackerPath({ dataRoot, engineDir });
+    if (resolved.kind !== "ok") return { dirs: [], rootFiles: [] };
+    // Watch both the folder the tracker path names and the real folder it
+    // points to, because the ledger is read from the real folder.
+    const written = dirname(resolved.path);
+    let real = written;
+    try {
+      real = resolved.exists ? dirname(realpathSync.native(resolved.path)) : written;
+    } catch {
+      real = written;
+    }
+    const root = resolve(dataRoot);
+    const dirs = [written, real];
+    const rootFiles: string[] = [];
+    for (const dir of dirs) {
+      if (dir === root) {
+        rootFiles.push(basename(resolved.path), "status-log.tsv");
+      }
+    }
+    return { dirs, rootFiles };
   } catch {
-    return [];
+    return { dirs: [], rootFiles: [] };
   }
 }
 
+const trackerWatch = trackerWatchTargets(config.dataRoot, config.engineDir);
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
-  extraDirs: trackerWatchDirs(config.dataRoot, config.engineDir),
+  extraDirs: trackerWatch.dirs,
+  extraRootFiles: trackerWatch.rootFiles,
   onChange: () => {
     syncWorkspace();
     liveHub.broadcastRefresh();
@@ -94,8 +115,6 @@ const server = await startServer({
     liveHub,
     applications: {
       db: workspaceDb.db,
-      dataRoot: config.dataRoot,
-      engineDir: config.engineDir,
     },
     getStatus: () => ({
       ok: true,

@@ -104,8 +104,7 @@ describe("stable application ids", () => {
     const dir = demoCopy();
     const db = memoryDb();
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    const list = () =>
-      queryApplicationsList(db, { engineDir, rawQuery: {}, now: () => new Date() });
+    const list = () => queryApplicationsList(db, { rawQuery: {}, now: () => new Date() });
     const before = list();
     const northwind = before.items.find((i) => i.company === "Northwind Labs")!;
     const harbor = before.items.find((i) => i.company === "Harborlight Mutual")!;
@@ -122,8 +121,7 @@ describe("stable application ids", () => {
         row("1", "Northwind Labs"),
     );
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    const detail = (id: string) =>
-      queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id } });
+    const detail = (id: string) => queryApplicationDetail(db, { rawQuery: { id } });
     expect(detail(northwind.id)?.item.company).toBe("Northwind Labs");
     expect(detail(harbor.id)?.item.company).toBe("Harborlight Mutual");
     expect(detail("9")?.item.company).toBe("Inserted First");
@@ -146,11 +144,7 @@ describe("stable application ids", () => {
     expect(snap.rows.map((r) => r.duplicateNum)).toEqual([true, true, false]);
     const db = memoryDb();
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    const d = queryApplicationDetail(db, {
-      dataRoot: dir,
-      engineDir,
-      rawQuery: { id: snap.rows[1]!.key },
-    });
+    const d = queryApplicationDetail(db, { rawQuery: { id: snap.rows[1]!.key } });
     expect(d?.item.company).toBe("Second Dup");
     expect(d?.item.historyAmbiguous).toBe(true);
     expect(d?.item.history).toEqual([]);
@@ -186,7 +180,7 @@ describe("row parsing edge cases", () => {
     expect(snap.issueCount).toBe(2);
     const db = memoryDb();
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    const res = queryApplicationsList(db, { engineDir, rawQuery: {} });
+    const res = queryApplicationsList(db, { rawQuery: {} });
     expect(res.total).toBe(1);
   });
 });
@@ -202,7 +196,7 @@ describe("read errors keep the last good index", () => {
     chmodSync(join(dir, "data"), 0o755);
     expect(result.error).toBe("read_failed");
     expect(result.errorCode).toBe("EACCES");
-    expect(queryApplicationsList(db, { engineDir, rawQuery: {} }).total).toBe(5);
+    expect(queryApplicationsList(db, { rawQuery: {} }).total).toBe(5);
   });
 });
 
@@ -281,7 +275,7 @@ describe("query validation happens before any work and rejects reserved keys", (
     const server = await startServer({
       port: 0,
       staticDir,
-      routes: appRoutes(repoRoot, { applications: { db: ws.db, dataRoot: dir, engineDir } }),
+      routes: appRoutes(repoRoot, { applications: { db: ws.db } }),
       onAfterClose: () => ws.close(),
     });
     servers.push(server);
@@ -314,7 +308,7 @@ describe("query validation happens before any work and rejects reserved keys", (
     const server = await startServer({
       port: 0,
       staticDir,
-      routes: appRoutes(repoRoot, { applications: { db: ws.db, dataRoot: dir, engineDir } }),
+      routes: appRoutes(repoRoot, { applications: { db: ws.db } }),
       onAfterClose: () => ws.close(),
     });
     servers.push(server);

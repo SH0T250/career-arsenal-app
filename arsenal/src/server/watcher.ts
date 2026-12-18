@@ -39,6 +39,8 @@ export interface WorkspaceWatcherOptions {
    * CAREER_OPS_TRACKER. Only folders whose real location is inside dataRoot are watched.
    */
   extraDirs?: readonly string[];
+  /** Extra file names directly inside dataRoot to watch, such as a custom tracker. */
+  extraRootFiles?: readonly string[];
 }
 
 export interface WorkspaceWatcher {

@@ -160,6 +160,62 @@ const appRowSchema = z.object({
   duplicate_num: z.number(),
 });
 
+const listRowSchema = z.object({
+  id: z.string(),
+  num: z.number(),
+  date: z.string(),
+  company: z.string(),
+  via: z.string(),
+  role: z.string(),
+  location: z.string(),
+  score_text: z.string(),
+  score: z.number().nullable(),
+  status_raw: z.string(),
+  status_id: z.string().nullable(),
+  pdf_ready: z.number(),
+  report_file: z.string().nullable(),
+  applied_date: z.string().nullable(),
+  applied_date_approx: z.number(),
+  duplicate_num: z.number(),
+});
+
+/** Runs fn inside one read transaction, so a response never mixes two syncs. */
+export function withReadSnapshot<T>(db: Database, fn: () => T): T {
+  if (db.isTransaction) return fn();
+  db.exec("BEGIN;");
+  try {
+    const result = fn();
+    db.exec("COMMIT;");
+    return result;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // Keep the original error.
+    }
+    throw error;
+  }
+}
+
+const LIST_COLUMNS = [
+  "a.id",
+  "a.num",
+  "a.date",
+  "a.company",
+  "a.via",
+  "a.role",
+  "a.location",
+  "a.score_text",
+  "a.score",
+  "a.status_raw",
+  "a.status_id",
+  "a.pdf_ready",
+  "a.report_file",
+  "a.applied_date",
+  "a.applied_date_approx",
+  "a.duplicate_num",
+].join(", ");
+
 const eventRowSchema = z.object({
   date: z.string(),
   from_state: z.string().nullable(),
@@ -222,7 +278,7 @@ export class InvalidQueryError extends Error {
 }
 
 function mapListItem(
-  row: z.infer<typeof appRowSchema>,
+  row: z.infer<typeof listRowSchema>,
   labelById: ReadonlyMap<string, string>,
 ): z.infer<typeof applicationListItemSchema> {
   const statusLabel =
@@ -266,10 +322,15 @@ function buildOrderBy(
     case "num":
       return `a.num ${dirSql}, a.id ASC`;
     case "status": {
+      // Unknown statuses ("other") always sort last, in either direction.
+      if (states.length === 0) {
+        // Before the first successful sync there is no state list, and a CASE
+        // with no WHEN is a SQL error. Sort known statuses by name instead.
+        return `a.status_id IS NULL ASC, a.status_id ${dirSql}, a.id ASC`;
+      }
       const cases = states
         .map((state, index) => `WHEN '${state.id.replaceAll("'", "''")}' THEN ${index}`)
         .join(" ");
-      // Unknown statuses ("other") always sort last, in either direction.
       return `a.status_id IS NULL ASC, CASE a.status_id ${cases} ELSE 999 END ${dirSql}, a.id ASC`;
     }
   }
@@ -277,10 +338,12 @@ function buildOrderBy(
 
 /** The state list saved with the last successful sync, never read from disk. */
 export function queryApplicationsStates(db: Database): ApplicationsStatesResponse {
-  const states = loadStoredStates(db) ?? [];
-  return applicationsStatesResponseSchema.parse({
-    ok: true,
-    states: states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal })),
+  return withReadSnapshot(db, () => {
+    const states = loadStoredStates(db) ?? [];
+    return applicationsStatesResponseSchema.parse({
+      ok: true,
+      states: states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal })),
+    });
   });
 }
 
@@ -302,193 +365,203 @@ export function isValidStatusQuery(db: Database, rawStatus: string | undefined):
 export function queryApplicationsList(
   db: Database,
   options: {
-    engineDir: string;
     rawQuery: Record<string, string>;
     now?: () => Date;
   },
 ): ApplicationsListResponse {
-  const parsed = applicationsListQuerySchema.safeParse(options.rawQuery);
-  if (!parsed.success) {
-    throw new InvalidQueryError("Invalid query parameters.");
-  }
-  const query = parsed.data;
-  // Use the state list saved with the index, so a broken states.yml on disk
-  // cannot turn a preserved index into a 500.
-  const states = loadStoredStates(db) ?? [];
-  const labelById = new Map(states.map((s) => [s.id, s.label]));
-  const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
-  const statusFilter = parseStatusFilter(query.status, states);
+  return withReadSnapshot(db, () => {
+    const parsed = applicationsListQuerySchema.safeParse(options.rawQuery);
+    if (!parsed.success) {
+      throw new InvalidQueryError("Invalid query parameters.");
+    }
+    const query = parsed.data;
+    // Use the state list saved with the index, so a broken states.yml on disk
+    // cannot turn a preserved index into a 500.
+    const states = loadStoredStates(db) ?? [];
+    const labelById = new Map(states.map((s) => [s.id, s.label]));
+    const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
+    const statusFilter = parseStatusFilter(query.status, states);
 
-  // Portfolio-wide summary counts (unfiltered).
-  const statusRows = z
-    .array(statusCountRowSchema)
-    .parse(
+    // Portfolio-wide summary counts (unfiltered).
+    const statusRows = z
+      .array(statusCountRowSchema)
+      .parse(
+        db
+          .prepare("SELECT status_id, COUNT(*) AS count FROM main.applications GROUP BY status_id")
+          .all(),
+      );
+    const byStatus: Record<string, number> = {};
+    let total = 0;
+    let active = 0;
+    let interviewing = 0;
+    let offers = 0;
+    for (const row of statusRows) {
+      const key = row.status_id ?? "other";
+      byStatus[key] = row.count;
+      total += row.count;
+      if (row.status_id !== null && !terminalIds.has(row.status_id)) {
+        active += row.count;
+      }
+      if (row.status_id === "interview") interviewing += row.count;
+      if (row.status_id === "offer") offers += row.count;
+    }
+
+    const syncedAt = getMeta(db, META_SYNCED_AT);
+    const issues = Number.parseInt(getMeta(db, META_ISSUE_COUNT) ?? "0", 10) || 0;
+    const trackerFound = getMeta(db, META_TRACKER_FOUND) === "1";
+
+    const stateList = states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal }));
+
+    // Build WHERE clause.
+    const joins: string[] = [];
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+
+    const trimmedQ = query.q?.trim() ?? "";
+    if (trimmedQ.length > 0) {
+      const fts = toFtsQuery(trimmedQ);
+      if (fts === null) {
+        return applicationsListResponseSchema.parse({
+          ok: true,
+          trackerFound,
+          syncedAt,
+          issues,
+          total,
+          matched: 0,
+          summary: { total, byStatus, active, interviewing, offers },
+          states: stateList,
+          items: [],
+        });
+      }
+      joins.push(
+        "JOIN main.search_docs AS sd ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id",
+        "JOIN main.search_index AS si ON si.rowid = sd.id",
+      );
+      params.push(APPLICATION_DOC_TYPE);
+      conditions.push("si.search_index MATCH ?");
+      params.push(fts);
+    }
+
+    if (statusFilter !== null) {
+      const statusParts: string[] = [];
+      if (statusFilter.ids.length > 0) {
+        const placeholders = statusFilter.ids.map(() => "?").join(", ");
+        statusParts.push(`a.status_id IN (${placeholders})`);
+        params.push(...statusFilter.ids);
+      }
+      if (statusFilter.includeOther) {
+        statusParts.push("a.status_id IS NULL");
+      }
+      conditions.push(`(${statusParts.join(" OR ")})`);
+    }
+
+    if (query.age !== "all") {
+      const days = query.age === "7d" ? 7 : 30;
+      const cutoff = cutoffIsoDate(options.now ? options.now() : new Date(), days);
+      conditions.push("a.applied_date IS NOT NULL AND a.applied_date >= ?");
+      params.push(cutoff);
+    }
+
+    const fromSql = `FROM main.applications AS a ${joins.join(" ")}`;
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const matched = countRowSchema.parse(
+      db.prepare(`SELECT COUNT(*) AS count ${fromSql} ${whereSql}`).get(...params),
+    ).count;
+
+    const orderBy = buildOrderBy(query.sort, query.dir, states);
+    const rows = z.array(listRowSchema).parse(
       db
-        .prepare("SELECT status_id, COUNT(*) AS count FROM main.applications GROUP BY status_id")
-        .all(),
-    );
-  const byStatus: Record<string, number> = {};
-  let total = 0;
-  let active = 0;
-  let interviewing = 0;
-  let offers = 0;
-  for (const row of statusRows) {
-    const key = row.status_id ?? "other";
-    byStatus[key] = row.count;
-    total += row.count;
-    if (row.status_id !== null && !terminalIds.has(row.status_id)) {
-      active += row.count;
-    }
-    if (row.status_id === "interview") interviewing += row.count;
-    if (row.status_id === "offer") offers += row.count;
-  }
-
-  const syncedAt = getMeta(db, META_SYNCED_AT);
-  const issues = Number.parseInt(getMeta(db, META_ISSUE_COUNT) ?? "0", 10) || 0;
-  const trackerFound = getMeta(db, META_TRACKER_FOUND) === "1";
-
-  const stateList = states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal }));
-
-  // Build WHERE clause.
-  const joins: string[] = [];
-  const conditions: string[] = [];
-  const params: Array<string | number> = [];
-
-  const trimmedQ = query.q?.trim() ?? "";
-  if (trimmedQ.length > 0) {
-    const fts = toFtsQuery(trimmedQ);
-    if (fts === null) {
-      return applicationsListResponseSchema.parse({
-        ok: true,
-        trackerFound,
-        syncedAt,
-        issues,
-        total,
-        matched: 0,
-        summary: { total, byStatus, active, interviewing, offers },
-        states: stateList,
-        items: [],
-      });
-    }
-    joins.push(
-      "JOIN main.search_docs AS sd ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id",
-      "JOIN main.search_index AS si ON si.rowid = sd.id",
-    );
-    params.push(APPLICATION_DOC_TYPE);
-    conditions.push("si.search_index MATCH ?");
-    params.push(fts);
-  }
-
-  if (statusFilter !== null) {
-    const statusParts: string[] = [];
-    if (statusFilter.ids.length > 0) {
-      const placeholders = statusFilter.ids.map(() => "?").join(", ");
-      statusParts.push(`a.status_id IN (${placeholders})`);
-      params.push(...statusFilter.ids);
-    }
-    if (statusFilter.includeOther) {
-      statusParts.push("a.status_id IS NULL");
-    }
-    conditions.push(`(${statusParts.join(" OR ")})`);
-  }
-
-  if (query.age !== "all") {
-    const days = query.age === "7d" ? 7 : 30;
-    const cutoff = cutoffIsoDate(options.now ? options.now() : new Date(), days);
-    conditions.push("a.applied_date IS NOT NULL AND a.applied_date >= ?");
-    params.push(cutoff);
-  }
-
-  const fromSql = `FROM main.applications AS a ${joins.join(" ")}`;
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-
-  const matched = countRowSchema.parse(
-    db.prepare(`SELECT COUNT(*) AS count ${fromSql} ${whereSql}`).get(...params),
-  ).count;
-
-  const orderBy = buildOrderBy(query.sort, query.dir, states);
-  const rows = z
-    .array(appRowSchema)
-    .parse(
-      db
-        .prepare(`SELECT a.* ${fromSql} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+        // Only the columns the list returns; report bodies are not loaded.
+        .prepare(
+          `SELECT ${LIST_COLUMNS} ${fromSql} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+        )
         .all(...params, query.limit, query.offset),
     );
 
-  return applicationsListResponseSchema.parse({
-    ok: true,
-    trackerFound,
-    syncedAt,
-    issues,
-    total,
-    matched,
-    summary: { total, byStatus, active, interviewing, offers },
-    states: stateList,
-    items: rows.map((row) => mapListItem(row, labelById)),
+    return applicationsListResponseSchema.parse({
+      ok: true,
+      trackerFound,
+      syncedAt,
+      issues,
+      total,
+      matched,
+      summary: { total, byStatus, active, interviewing, offers },
+      states: stateList,
+      items: rows.map((row) => mapListItem(row, labelById)),
+    });
   });
 }
 
 export function queryApplicationDetail(
   db: Database,
   options: {
-    dataRoot: string;
-    engineDir: string;
     rawQuery: Record<string, string>;
   },
 ): ApplicationDetailResponse | null {
-  const parsed = applicationDetailQuerySchema.safeParse(options.rawQuery);
-  if (!parsed.success) {
-    throw new InvalidQueryError("Invalid application id.");
-  }
-  const { id } = parsed.data;
-  const rawRow = db.prepare("SELECT * FROM main.applications WHERE id = ?").get(id);
-  if (rawRow === undefined) return null;
-  const row = appRowSchema.parse(rawRow);
-  const states = loadStoredStates(db) ?? [];
-  const labelById = new Map(states.map((s) => [s.id, s.label]));
+  return withReadSnapshot(db, () => {
+    const parsed = applicationDetailQuerySchema.safeParse(options.rawQuery);
+    if (!parsed.success) {
+      throw new InvalidQueryError("Invalid application id.");
+    }
+    const { id } = parsed.data;
+    let rawRow = db.prepare("SELECT * FROM main.applications WHERE id = ?").get(id);
+    if (rawRow === undefined && id.includes("~")) {
+      // An old duplicate link "num~hash" still finds its row after that row
+      // became the only one with its number and went back to the plain id.
+      const byAlias = db.prepare("SELECT * FROM main.applications WHERE alias = ?").all(id);
+      if (byAlias.length === 1) rawRow = byAlias[0];
+    }
+    if (rawRow === undefined) return null;
+    const row = appRowSchema.parse(rawRow);
+    const states = loadStoredStates(db) ?? [];
+    const labelById = new Map(states.map((s) => [s.id, s.label]));
 
-  const base = mapListItem(row, labelById);
-  const reportNumbers = z.array(z.number().int().positive()).parse(JSON.parse(row.report_numbers));
+    const base = mapListItem(row, labelById);
+    const reportNumbers = z
+      .array(z.number().int().positive())
+      .parse(JSON.parse(row.report_numbers));
 
-  let report: z.infer<typeof applicationReportSchema> | null = null;
-  if (reportNumbers.length > 0 || row.report_file !== null) {
-    // Report text comes from the synced snapshot, never from disk.
-    const text = row.report_file !== null ? row.report_text : null;
-    report = {
-      numbers: reportNumbers,
-      available: text !== null,
-      text,
-    };
-  }
+    let report: z.infer<typeof applicationReportSchema> | null = null;
+    if (reportNumbers.length > 0 || row.report_file !== null) {
+      // Report text comes from the synced snapshot, never from disk.
+      const text = row.report_file !== null ? row.report_text : null;
+      report = {
+        numbers: reportNumbers,
+        available: text !== null,
+        text,
+      };
+    }
 
-  const duplicate = row.duplicate_num === 1;
-  const eventRows = duplicate
-    ? []
-    : z
-        .array(eventRowSchema)
-        .parse(
-          db
-            .prepare(
-              "SELECT date, from_state, to_state, source, note FROM main.status_events WHERE num = ? ORDER BY line_no ASC",
-            )
-            .all(row.num),
-        );
+    const duplicate = row.duplicate_num === 1;
+    const eventRows = duplicate
+      ? []
+      : z
+          .array(eventRowSchema)
+          .parse(
+            db
+              .prepare(
+                "SELECT date, from_state, to_state, source, note FROM main.status_events WHERE num = ? ORDER BY line_no ASC",
+              )
+              .all(row.num),
+          );
 
-  return applicationDetailResponseSchema.parse({
-    ok: true,
-    item: {
-      ...base,
-      notes: row.notes,
-      url: safeHttpUrl(row.url),
-      report,
-      historyAmbiguous: duplicate,
-      history: eventRows.map((event) => ({
-        date: event.date,
-        from: event.from_state,
-        to: event.to_state,
-        source: event.source,
-        note: event.note,
-      })),
-    },
+    return applicationDetailResponseSchema.parse({
+      ok: true,
+      item: {
+        ...base,
+        notes: row.notes,
+        url: safeHttpUrl(row.url),
+        report,
+        historyAmbiguous: duplicate,
+        history: eventRows.map((event) => ({
+          date: event.date,
+          from: event.from_state,
+          to: event.to_state,
+          source: event.source,
+          note: event.note,
+        })),
+      },
+    });
   });
 }

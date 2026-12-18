@@ -8,7 +8,7 @@ import {
   MAX_STATES_BYTES,
   openForRead,
   parseCanonicalStates,
-  readBoundedFromFd,
+  readPrefixFromFd,
   parseNumericScore,
   readRegularFile,
   resolveCanonicalState,
@@ -22,11 +22,13 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v3";
+export const SYNC_LOGIC_VERSION = "v4";
 
 export interface ParsedApplicationRow {
   /** Stable public id: the tracker number, or "num~hash" for a row sharing its number. */
   key: string;
+  /** Content alias "num~hash", stable when a duplicate becomes unique. */
+  alias: string;
   num: number;
   lineNo: number;
   date: string;
@@ -45,6 +47,8 @@ export interface ParsedApplicationRow {
   reportFile: string | null;
   /** The report link as written in the tracker, used to match a stored copy. */
   reportLink: string | null;
+  /** Link target of the report cell (without the label), for matching a stored copy. */
+  reportTarget: string | null;
   reportText: string | null;
   /** True when the linked report exists but could not be read this time (keep the stored copy). */
   reportReadFailed: boolean;
@@ -276,10 +280,21 @@ function readReportSegments(
   } catch (error) {
     // No reports folder yet means no report is available.
     if (isMissing(error) || isDanglingOrUnsafeLink(error)) return null;
-    throw error;
+    // The folder exists but cannot be checked now (for example no permission).
+    return { unreadable: true };
   }
-  if (!statSync(realReports).isDirectory()) return null;
-  if (!isRealPathInside(realRoot, realReports)) return null;
+  try {
+    if (!statSync(realReports).isDirectory()) return null;
+  } catch (error) {
+    if (isMissing(error)) return null;
+    return { unreadable: true };
+  }
+  try {
+    if (!isRealPathInside(realRoot, realReports)) return null;
+  } catch (error) {
+    if (isMissing(error)) return null;
+    return { unreadable: true };
+  }
 
   const candidate = resolve(reportsDir, ...segments);
   let realFile: string;
@@ -287,7 +302,8 @@ function readReportSegments(
     realFile = canonical(candidate);
   } catch (error) {
     if (isMissing(error) || isDanglingOrUnsafeLink(error)) return null;
-    throw error;
+    // A report subfolder that cannot be read now keeps its stored copy.
+    return { unreadable: true };
   }
   if (!isRealPathInside(realReports, realFile)) return null;
 
@@ -327,18 +343,20 @@ function readReportSegments(
       // Identity cannot be proven on this filesystem.
       return null;
     }
-    let buf: Buffer;
+    let prefix: { buf: Buffer; truncated: boolean };
     try {
-      buf = readBoundedFromFd(fd, MAX_TRACKER_BYTES);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EFBIG") return { skipped: true };
-      throw error;
+      // Reads at most maxBytes + 1 bytes, so a large or growing report never
+      // pulls more than the stored report budget into memory.
+      prefix = readPrefixFromFd(fd, maxBytes);
+    } catch {
+      return { unreadable: true };
     }
-    const truncated = buf.length > maxBytes;
+    const { truncated } = prefix;
+    const buf = prefix.buf;
     const relFromReports = relative(openedReports, openedReal).split(sep).join("/");
     return {
       relativePath: "reports/" + relFromReports,
-      text: decodeCapped(truncated ? buf.subarray(0, maxBytes) : buf, truncated),
+      text: decodeCapped(buf, truncated),
     };
   } finally {
     closeSync(fd);
@@ -440,16 +458,64 @@ function pdfIsReady(cell: string): boolean {
 }
 
 /**
- * Builds stable keys. A row whose tracker number is unique uses that number as
- * text. A row that shares its number gets "num~" plus a 12 hex character hash
- * of its own content (company, role, date, url, location, via), so deleting or
- * reordering other rows never changes it. Rows that share both the number and
- * that content get "~2", "~3" in file order; they are otherwise identical.
+ * Content fingerprint of a row: every stored field except its position in the
+ * file and its report text. Used to tell rows that share a tracker number apart.
+ */
+export function rowContentDigest(row: {
+  num: number;
+  date: string;
+  company: string;
+  via: string;
+  role: string;
+  location: string;
+  url: string;
+  scoreText: string;
+  statusRaw: string;
+  pdfReady: boolean;
+  reportLink: string | null;
+  notes: string;
+}): string {
+  const norm = (part: string): string => part.trim().replace(/\s+/g, " ");
+  const content = [
+    row.date,
+    row.company,
+    row.via,
+    row.role,
+    row.location,
+    row.url,
+    row.scoreText,
+    row.statusRaw,
+    row.pdfReady ? "1" : "0",
+    row.reportLink ?? "",
+    row.notes,
+  ]
+    .map(norm)
+    .join("\u0000");
+  return createHash("sha256")
+    .update(String(row.num) + "\u0000" + content)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/**
+ * Builds stable keys and aliases.
+ *
+ * - A row whose tracker number is unique uses that number as text, so the
+ *   normal link `#applications/3` keeps working.
+ * - A row that shares its number gets "num~" plus its content fingerprint, so
+ *   deleting or reordering other rows never changes it. Rows with identical
+ *   content get "~2", "~3" in file order; they are indistinguishable.
+ * - Every row also gets alias = "num~" plus its fingerprint (with the same
+ *   tie-breaker). When a duplicate later becomes the only row with its number,
+ *   its id goes back to the plain number, but its old "num~hash" link still
+ *   finds it through the alias. A plain number that is now shared is ambiguous
+ *   and is not resolved.
  */
 export function assignStableKeys(
   rows: Array<{
     num: number;
     key: string;
+    alias: string;
     duplicateNum: boolean;
     date: string;
     company: string;
@@ -457,6 +523,11 @@ export function assignStableKeys(
     role: string;
     location: string;
     url: string;
+    scoreText: string;
+    statusRaw: string;
+    pdfReady: boolean;
+    reportLink: string | null;
+    notes: string;
   }>,
 ): void {
   const counts = new Map<number, number>();
@@ -465,21 +536,11 @@ export function assignStableKeys(
   for (const row of rows) {
     const dup = (counts.get(row.num) ?? 0) > 1;
     row.duplicateNum = dup;
-    if (!dup) {
-      row.key = String(row.num);
-      continue;
-    }
-    const content = [row.company, row.role, row.date, row.url, row.location, row.via]
-      .map((part) => part.trim().replace(/\s+/g, " ").toLowerCase())
-      .join("\u0000");
-    const digest = createHash("sha256")
-      .update(String(row.num) + "\u0000" + content)
-      .digest("hex")
-      .slice(0, 12);
-    const base = row.num + "~" + digest;
+    const base = row.num + "~" + rowContentDigest(row);
     const occurrence = (seen.get(base) ?? 0) + 1;
     seen.set(base, occurrence);
-    row.key = occurrence === 1 ? base : base + "~" + occurrence;
+    row.alias = occurrence === 1 ? base : base + "~" + occurrence;
+    row.key = dup ? row.alias : String(row.num);
   }
 }
 
@@ -537,7 +598,9 @@ export function readApplicationsWorkspace(options: {
       // A cell that starts with a digit, minus, or plus but is not a plain
       // whole number ("-1", "1.5", "3a") is a malformed number and an issue.
       if (!NUMBERED_CELL_RE.test(numCell)) {
-        if (/^[-+]?\d/.test(numCell)) issueCount += 1;
+        // Any other table row with a blank, letter, negative, or malformed #
+        // cell is a data row with a bad number, and is counted as an issue.
+        issueCount += 1;
         continue;
       }
       const parsed = engineTracker.parseTrackerRow(line, colmap);
@@ -556,6 +619,10 @@ export function readApplicationsWorkspace(options: {
         parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
           ? parsed.report.trim()
           : null;
+      const reportTarget =
+        reportLink === null
+          ? null
+          : (engineTracker.firstLinkTarget(reportLink) ?? reportLink).trim();
       if (parsed.report && parsed.report !== "-" && parsed.report !== "\u2014") {
         const cacheKey = parsed.report.trim();
         let report = reportCache.get(cacheKey);
@@ -576,6 +643,7 @@ export function readApplicationsWorkspace(options: {
       }
       rows.push({
         key: "",
+        alias: "",
         num: parsed.num,
         lineNo: i + 1,
         date: parsed.date,
@@ -593,6 +661,7 @@ export function readApplicationsWorkspace(options: {
         reportNumbers,
         reportFile,
         reportLink,
+        reportTarget,
         reportText,
         reportReadFailed,
         notes: parsed.notes,

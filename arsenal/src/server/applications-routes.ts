@@ -13,8 +13,6 @@ import { HttpError, sendJson, type Route } from "./app.ts";
 
 export interface ApplicationsRoutesOptions {
   db: Database;
-  dataRoot: string;
-  engineDir: string;
   now?: () => Date;
 }
 
@@ -68,7 +66,6 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     let payload;
     try {
       payload = queryApplicationsList(options.db, {
-        engineDir: options.engineDir,
         rawQuery,
         ...(options.now ? { now: options.now } : {}),
       });
@@ -87,11 +84,7 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     ensureOpen(options.db);
     let payload;
     try {
-      payload = queryApplicationDetail(options.db, {
-        dataRoot: options.dataRoot,
-        engineDir: options.engineDir,
-        rawQuery,
-      });
+      payload = queryApplicationDetail(options.db, { rawQuery });
     } catch (error) {
       rethrowQuery(error);
     }

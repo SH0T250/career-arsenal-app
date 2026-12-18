@@ -4,6 +4,8 @@
 CREATE TABLE main.applications (
   -- Stable public id: the tracker number as text, or "num~hash" for duplicates.
   id TEXT PRIMARY KEY NOT NULL,
+  -- Content alias "num~hash", so an old duplicate link still finds a row that became unique.
+  alias TEXT NOT NULL,
   num INTEGER NOT NULL,
   line_no INTEGER NOT NULL,
   date TEXT NOT NULL,
@@ -21,6 +23,8 @@ CREATE TABLE main.applications (
   report_file TEXT,
   -- Report link as written in the tracker, used to keep a stored copy on a read error.
   report_link TEXT,
+  -- Link target of the report cell, used to match a stored copy on a read error.
+  report_target TEXT,
   -- Report text as read at sync time, so detail never reads the disk.
   report_text TEXT,
   notes TEXT NOT NULL,
@@ -31,6 +35,7 @@ CREATE TABLE main.applications (
 ) STRICT;
 
 CREATE INDEX main.idx_applications_num ON applications (num);
+CREATE INDEX main.idx_applications_alias ON applications (alias);
 CREATE INDEX main.idx_applications_status_id ON applications (status_id);
 CREATE INDEX main.idx_applications_applied_date ON applications (applied_date);
 CREATE INDEX main.idx_applications_score ON applications (score);

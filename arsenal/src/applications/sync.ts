@@ -29,8 +29,8 @@ const metaRowSchema = z.object({ value: z.string() });
 const docIdRowSchema = z.object({ doc_id: z.string() });
 const countRowSchema = z.object({ count: z.number() });
 const previousReportSchema = z.object({
-  id: z.string(),
-  report_link: z.string().nullable(),
+  num: z.number(),
+  report_target: z.string().nullable(),
   report_file: z.string().nullable(),
   report_text: z.string().nullable(),
 });
@@ -169,6 +169,24 @@ export function syncApplications(
   // publish snapshots out of order: a later reader always reads after an
   // earlier publisher committed, and sees the newer files.
   db.exec("BEGIN IMMEDIATE;");
+  try {
+    return syncLocked(db, options);
+  } catch (error) {
+    rollback(db);
+    throw error;
+  }
+}
+
+/** Runs while the write lock is held. The caller rolls back on any error. */
+function syncLocked(
+  db: Database,
+  options: {
+    dataRoot: string;
+    engineDir: string;
+    env?: NodeJS.ProcessEnv;
+    now?: () => Date;
+  },
+): SyncApplicationsResult {
   let snapshot;
   try {
     snapshot = readApplicationsWorkspace({
@@ -216,16 +234,16 @@ export function syncApplications(
 
   try {
     // Keep the stored report copy for a row whose report could not be read now.
-    const previous = new Map<
-      string,
-      { link: string | null; file: string | null; text: string | null }
-    >();
+    // Keyed by tracker number plus the report link target, so a changed link
+    // label or an id change (duplicate becoming unique) still finds the copy.
+    const previous = new Map<string, { file: string | null; text: string | null }>();
     for (const raw of db
-      .prepare("SELECT id, report_link, report_file, report_text FROM main.applications")
+      .prepare(
+        "SELECT num, report_target, report_file, report_text FROM main.applications WHERE report_file IS NOT NULL",
+      )
       .all()) {
       const prev = previousReportSchema.parse(raw);
-      previous.set(prev.id, {
-        link: prev.report_link,
+      previous.set(prev.num + "\u0000" + (prev.report_target ?? ""), {
         file: prev.report_file,
         text: prev.report_text,
       });
@@ -245,11 +263,11 @@ export function syncApplications(
 
     const insertApp = db.prepare(`
       INSERT INTO main.applications (
-        id, num, line_no, date, company, via, role, location, url,
+        id, alias, num, line_no, date, company, via, role, location, url,
         score_text, score, status_raw, status_id, pdf_ready, report_numbers,
-        report_file, report_link, report_text, notes, applied_date, applied_date_approx,
+        report_file, report_link, report_target, report_text, notes, applied_date, applied_date_approx,
         duplicate_num, search_doc_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertEvent = db.prepare(`
@@ -267,8 +285,11 @@ export function syncApplications(
       let reportFile = row.reportFile;
       let reportText = row.reportText;
       if (row.reportReadFailed) {
-        const prev = previous.get(row.key);
-        if (prev && prev.link !== null && prev.link === row.reportLink) {
+        const prev =
+          row.reportTarget === null
+            ? undefined
+            : previous.get(row.num + "\u0000" + row.reportTarget);
+        if (prev) {
           reportFile = prev.file;
           reportText = prev.text;
         }
@@ -283,6 +304,7 @@ export function syncApplications(
 
       insertApp.run(
         row.key,
+        row.alias,
         row.num,
         row.lineNo,
         row.date,
@@ -299,6 +321,7 @@ export function syncApplications(
         JSON.stringify(row.reportNumbers),
         reportFile,
         row.reportLink,
+        row.reportTarget,
         reportText,
         row.notes,
         appliedDate,

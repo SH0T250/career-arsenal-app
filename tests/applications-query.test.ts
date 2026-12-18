@@ -58,7 +58,7 @@ describe("safeHttpUrl", () => {
 describe("applications query layer", () => {
   it("returns full summary, states, and sorted demo rows by default", () => {
     const { db } = setupFromDemo();
-    const res = queryApplicationsList(db, { engineDir, rawQuery: {} });
+    const res = queryApplicationsList(db, { rawQuery: {} });
     expect(res.ok).toBe(true);
     expect(res.trackerFound).toBe(true);
     expect(res.total).toBe(5);
@@ -76,40 +76,32 @@ describe("applications query layer", () => {
 
   it("supports FTS search, treats FTS operators as plain text, and returns 0 for punctuation-only queries", () => {
     const { db } = setupFromDemo();
-    const byCompany = queryApplicationsList(db, { engineDir, rawQuery: { q: "Northwind" } });
+    const byCompany = queryApplicationsList(db, { rawQuery: { q: "Northwind" } });
     expect(byCompany.matched).toBe(1);
     expect(byCompany.items[0]?.company).toBe("Northwind Labs");
     expect(byCompany.summary.total).toBe(5);
 
-    const byReport = queryApplicationsList(db, {
-      engineDir,
-      rawQuery: { q: "fictional evaluation" },
-    });
+    const byReport = queryApplicationsList(db, { rawQuery: { q: "fictional evaluation" } });
     expect(byReport.matched).toBe(1);
     expect(byReport.items[0]?.num).toBe(1);
 
     const injection = queryApplicationsList(db, {
-      engineDir,
       rawQuery: { q: '"Northwind" OR 1=1 NOT rejected ***' },
     });
     expect(injection.matched).toBe(0);
 
-    const punct = queryApplicationsList(db, { engineDir, rawQuery: { q: "!!! --- ???" } });
+    const punct = queryApplicationsList(db, { rawQuery: { q: "!!! --- ???" } });
     expect(punct.matched).toBe(0);
     expect(punct.items).toEqual([]);
   });
 
   it("filters by single status, multiple statuses, other, and age windows", () => {
     const { dir, db } = setupFromDemo();
-    const two = queryApplicationsList(db, {
-      engineDir,
-      rawQuery: { status: "applied,interview" },
-    });
+    const two = queryApplicationsList(db, { rawQuery: { status: "applied,interview" } });
     expect(two.matched).toBe(2);
     expect(two.items.map((i) => i.statusId).sort()).toEqual(["applied", "interview"]);
 
     const last7 = queryApplicationsList(db, {
-      engineDir,
       rawQuery: { age: "7d" },
       now: () => new Date("2026-12-03T12:00:00.000Z"),
     });
@@ -117,7 +109,6 @@ describe("applications query layer", () => {
     expect(last7.items[0]?.num).toBe(5);
 
     const last30 = queryApplicationsList(db, {
-      engineDir,
       rawQuery: { age: "30d" },
       now: () => new Date("2026-12-03T12:00:00.000Z"),
     });
@@ -133,36 +124,24 @@ describe("applications query layer", () => {
     );
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
 
-    const other = queryApplicationsList(db, { engineDir, rawQuery: { status: "other" } });
+    const other = queryApplicationsList(db, { rawQuery: { status: "other" } });
     expect(other.matched).toBe(1);
     expect(other.items[0]?.statusId).toBeNull();
     expect(other.items[0]?.statusLabel).toBe("Mystery");
 
-    const byScoreAsc = queryApplicationsList(db, {
-      engineDir,
-      rawQuery: { sort: "score", dir: "asc" },
-    });
+    const byScoreAsc = queryApplicationsList(db, { rawQuery: { sort: "score", dir: "asc" } });
     expect(byScoreAsc.items.map((i) => i.company)).toEqual(["Beta", "Alpha"]);
 
-    const detailBadUrl = queryApplicationDetail(db, {
-      dataRoot: dir,
-      engineDir,
-      rawQuery: { id: "1" },
-    });
+    const detailBadUrl = queryApplicationDetail(db, { rawQuery: { id: "1" } });
     expect(detailBadUrl?.item.url).toBeNull();
 
-    const detailGoodUrl = queryApplicationDetail(db, {
-      dataRoot: dir,
-      engineDir,
-      rawQuery: { id: "2" },
-    });
+    const detailGoodUrl = queryApplicationDetail(db, { rawQuery: { id: "2" } });
     expect(detailGoodUrl?.item.url).toBe("https://jobs.example.com/2");
   });
 
   it("supports all sort fields and pagination", () => {
     const { db } = setupFromDemo();
     const byCompany = queryApplicationsList(db, {
-      engineDir,
       rawQuery: { sort: "company", dir: "asc", limit: "2", offset: "1" },
     });
     expect(byCompany.matched).toBe(5);
@@ -172,10 +151,7 @@ describe("applications query layer", () => {
       "Kindling Robotics",
     ]);
 
-    const byStatus = queryApplicationsList(db, {
-      engineDir,
-      rawQuery: { sort: "status", dir: "asc" },
-    });
+    const byStatus = queryApplicationsList(db, { rawQuery: { sort: "status", dir: "asc" } });
     expect(byStatus.items.map((i) => i.statusId)).toEqual([
       "evaluated",
       "applied",
@@ -184,39 +160,34 @@ describe("applications query layer", () => {
       "skip",
     ]);
 
-    const byNum = queryApplicationsList(db, {
-      engineDir,
-      rawQuery: { sort: "num", dir: "asc" },
-    });
+    const byNum = queryApplicationsList(db, { rawQuery: { sort: "num", dir: "asc" } });
     expect(byNum.items.map((i) => i.num)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("rejects unknown params and unknown status values", () => {
     const { db } = setupFromDemo();
-    expect(() => queryApplicationsList(db, { engineDir, rawQuery: { bogus: "1" } })).toThrow(
+    expect(() => queryApplicationsList(db, { rawQuery: { bogus: "1" } })).toThrow(
       InvalidQueryError,
     );
-    expect(() =>
-      queryApplicationsList(db, { engineDir, rawQuery: { status: "nonexistent" } }),
-    ).toThrow(InvalidQueryError);
+    expect(() => queryApplicationsList(db, { rawQuery: { status: "nonexistent" } })).toThrow(
+      InvalidQueryError,
+    );
   });
 
   it("returns detail with report text and ledger history, or null for unknown id", () => {
-    const { dir, db } = setupFromDemo();
-    const detail1 = queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id: "1" } });
+    const { db } = setupFromDemo();
+    const detail1 = queryApplicationDetail(db, { rawQuery: { id: "1" } });
     expect(detail1).not.toBeNull();
     expect(detail1?.item.company).toBe("Northwind Labs");
     expect(detail1?.item.report?.available).toBe(true);
     expect(detail1?.item.report?.text).toContain("Northwind Labs");
     expect(detail1?.item.history).toHaveLength(1);
 
-    const detail2 = queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id: "2" } });
+    const detail2 = queryApplicationDetail(db, { rawQuery: { id: "2" } });
     expect(detail2?.item.history).toHaveLength(2);
     expect(detail2?.item.history[1]?.to).toBe("Interview");
 
-    expect(
-      queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id: "999" } }),
-    ).toBeNull();
+    expect(queryApplicationDetail(db, { rawQuery: { id: "999" } })).toBeNull();
     expect(queryApplicationsStates(db).states.length).toBeGreaterThanOrEqual(11);
   });
 });
