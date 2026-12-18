@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "../arsenal/public/js/nav.js";
-import { hashFor, MAX_HASH_LENGTH, navState, pageFromHash } from "../arsenal/public/js/router.js";
+import {
+  hashFor,
+  hashForApplication,
+  isValidApplicationId,
+  MAX_HASH_LENGTH,
+  navState,
+  pageFromHash,
+  parseRoute,
+} from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: Overview and Settings", () => {
+  it("lists only the pages that exist: Overview, Applications, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "Overview"],
+      ["applications", "Applications"],
       ["settings", "Settings"],
     ]);
-    expect(pageIds()).toEqual(["overview", "settings"]);
+    expect(pageIds()).toEqual(["overview", "applications", "settings"]);
   });
 
   it("has unique ids, a default that is listed, and frozen entries", () => {
@@ -28,12 +37,15 @@ describe("hash router", () => {
   it.each([
     ["#overview", "overview"],
     ["overview", "overview"],
+    ["#applications", "applications"],
+    ["applications", "applications"],
     ["#settings", "settings"],
     ["settings", "settings"],
     ["", "overview"],
     ["#", "overview"],
     ["#does-not-exist", "overview"],
     ["#Overview", "overview"],
+    ["#Applications", "overview"],
     ["#Settings", "overview"],
     ["#overview/extra", "overview"],
     ["#settings/extra", "overview"],
@@ -70,14 +82,89 @@ describe("hash router", () => {
     expect(pageFromHash("#c", ["a", "b"], "a")).toBe("a");
   });
 
-  it("builds the hash for a page", () => {
+  it("builds hashes for pages and applications", () => {
     expect(hashFor("overview")).toBe("#overview");
+    expect(hashFor("applications")).toBe("#applications");
     expect(hashFor("settings")).toBe("#settings");
+    expect(hashForApplication("3")).toBe("#applications/3");
+  });
+
+  it("validates application ids matching the API contract", () => {
+    expect(isValidApplicationId("1")).toBe(true);
+    expect(isValidApplicationId("9999999999999999")).toBe(true);
+    expect(isValidApplicationId("3~abcdef012345")).toBe(true);
+    expect(isValidApplicationId("3~abcdef012345~2")).toBe(true);
+    expect(isValidApplicationId("0")).toBe(false);
+    expect(isValidApplicationId("-1")).toBe(false);
+    expect(isValidApplicationId("abc")).toBe(false);
+    expect(isValidApplicationId("3/extra")).toBe(false);
+    expect(isValidApplicationId("")).toBe(false);
+  });
+
+  it("parses #applications and #applications/<id> routes cleanly", () => {
+    expect(parseRoute("#applications", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: null,
+      invalidDetail: false,
+      hash: "#applications",
+    });
+    expect(parseRoute("#applications/", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: null,
+      invalidDetail: false,
+      hash: "#applications",
+    });
+    expect(parseRoute("#applications/3", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: "3",
+      invalidDetail: false,
+      hash: "#applications/3",
+    });
+    expect(parseRoute("#applications/3~abcdef012345", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: "3~abcdef012345",
+      invalidDetail: false,
+      hash: "#applications/3~abcdef012345",
+    });
+    expect(parseRoute("#applications/not-a-number", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: "not-a-number",
+      invalidDetail: true,
+      hash: "#applications/not-a-number",
+    });
+    expect(parseRoute("#applications/0", known, DEFAULT_PAGE)).toEqual({
+      page: "applications",
+      detailId: "0",
+      invalidDetail: true,
+      hash: "#applications/0",
+    });
+    expect(parseRoute("#applications/1/nested", known, DEFAULT_PAGE)).toEqual({
+      page: "overview",
+      detailId: null,
+      invalidDetail: false,
+      hash: "#overview",
+    });
+    expect(parseRoute("#overview/3", known, DEFAULT_PAGE)).toEqual({
+      page: "overview",
+      detailId: null,
+      invalidDetail: false,
+      hash: "#overview",
+    });
+    expect(parseRoute(`#applications/${"1".repeat(MAX_HASH_LENGTH)}`, known, DEFAULT_PAGE)).toEqual(
+      {
+        page: "overview",
+        detailId: null,
+        invalidDetail: false,
+        hash: "#overview",
+      },
+    );
   });
 
   it("marks exactly one menu entry as current", () => {
     const overview = navState(NAV_ITEMS, "overview");
     expect(overview.filter((entry) => entry.current)).toEqual([{ id: "overview", current: true }]);
+    const apps = navState(NAV_ITEMS, "applications");
+    expect(apps.filter((entry) => entry.current)).toEqual([{ id: "applications", current: true }]);
     const settings = navState(NAV_ITEMS, "settings");
     expect(settings.filter((entry) => entry.current)).toEqual([{ id: "settings", current: true }]);
     const longer = navState([{ id: "a" }, { id: "b" }, { id: "c" }], "b");

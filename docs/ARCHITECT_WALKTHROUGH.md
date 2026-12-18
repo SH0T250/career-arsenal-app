@@ -741,7 +741,21 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 
 ### PR 5b. Applications page and selected role panel
 
-Not started. This section will be written when PR 5b is built.
+#### What this adds
+
+1. **Navigation and hash routing (`arsenal/public/js/nav.js`, `icons.js`, `router.js`):** Adds **Applications** to the War Room left rail between Overview and Settings. Extends the hash router with `parseRoute` to support `#applications` and `#applications/<id>` (including duplicate-number ids like `3~hash`), keeping the 64-character length cap and exact matching for other pages. An invalid segment under `#applications/<segment>` stays on the Applications page and renders a clean not-found state inside the detail panel instead of breaking the view.
+2. **Pure data model and request guards (`arsenal/public/js/applications-model.js`):** Keeps query serialization, score tier mapping, status tones, safe `http:`/`https:` URL checking, safe markdown block parsing, report truncation detection (at the 200 KB cap), and sequence + `AbortController` request guards in a DOM-free module so Node unit tests verify every rule directly.
+3. **Applications page and responsive detail panel (`arsenal/public/js/pages/applications.js`, `arsenal/public/css/applications.css`):**
+   - **List view:** Powered by `GET /api/applications` and `GET /api/applications/states`. Includes status filter chips with live counts plus an **All** chip, debounced full-text search, applied-date window filter (All time, Last 7 days, Last 30 days), sort field and direction controls, sortable table headers with `aria-sort`, score badges, report markers, pagination (**Show more**), and clean loading, empty, no-tracker, no-matches, and error states. Under 720 px, the table stacks into cards with zero sideways scroll.
+   - **Selected role panel:** Opens beside the list on desktop (>= 960 px) and full width on mobile (< 960 px), backed by `GET /api/applications/detail?id=`. Displays role metadata, notes, a safe external job link (`target="_blank" rel="noopener noreferrer"`, `http:` or `https:` only), status history timeline (with a clear notice when duplicate numbers make ledger history ambiguous), and the evaluation report rendered strictly as safe DOM nodes (`h3`, `h4`, `p`, `ul`, `pre > code`) via `textContent`, plus a truncation banner when capped at 200 KB.
+   - **Strict CSP:** Zero inline scripts, zero inline styles, zero `element.style.*` writes, and zero `innerHTML`.
+4. **In-place live updates (`arsenal/public/js/app.js`):** Upgrades the shell router to keep mounted page controllers alive across sub-route changes (`#applications` <-> `#applications/<id>`) and routes `career-arsenal:refresh` events (from SSE file changes or the top-bar Refresh button) to `onRefresh()`. Background refreshes update the list and open detail panel in place without clearing the search input, dropping keyboard focus, or flashing a loading state.
+
+#### How to explain it in an interview
+
+- "We separated the pure state, URL validation, markdown block parser, and `AbortController` request guards into a DOM-free module so business logic is fast to unit test in Node while Playwright tests verify real browser navigation, responsive layouts, and live SSE refreshes."
+- "Instead of using `innerHTML` or pulling in a heavy sanitizer library, the report viewer parses headings, paragraphs, lists, and code fences into plain data blocks and builds DOM nodes with `textContent`, which guarantees XSS safety under a strict `default-src 'self'` and `style-src 'self'` CSP."
+- "When a file changes on disk, the SSE event refreshes the Applications list and open detail panel in place while keeping the user's search query, active filters, and keyboard focus untouched."
 
 ## PR 6. Overview
 

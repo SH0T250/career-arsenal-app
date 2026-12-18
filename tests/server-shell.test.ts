@@ -68,6 +68,7 @@ describe("design shell over HTTP", () => {
   it("finds every stylesheet, script, font and the logo the shell links to", () => {
     expect(linkedUrls()).toEqual([
       "/brand/career-arsenal-mark.svg",
+      "/css/applications.css",
       "/css/fonts.css",
       "/css/settings.css",
       "/css/shell.css",
@@ -75,10 +76,12 @@ describe("design shell over HTTP", () => {
       "/fonts/jetbrains-mono-latin-wght-normal.woff2",
       "/fonts/outfit-latin-wght-normal.woff2",
       "/js/app.js",
+      "/js/applications-model.js",
       "/js/boot.js",
       "/js/icons.js",
       "/js/live.js",
       "/js/nav.js",
+      "/js/pages/applications.js",
       "/js/pages/overview.js",
       "/js/pages/settings.js",
       "/js/router.js",

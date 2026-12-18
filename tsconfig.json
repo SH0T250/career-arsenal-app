@@ -21,6 +21,7 @@
   // These import the browser scripts or use DOM types: tsconfig.dom-tests.json checks them.
   "exclude": [
     "tests/design-tokens.test.ts",
+    "tests/applications-ui.test.ts",
     "tests/router.test.ts",
     "tests/settings-model.test.ts",
     "e2e/**",
