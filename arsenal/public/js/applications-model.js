@@ -206,7 +206,34 @@ export function isValidListResponse(data) {
   if (typeof s.total !== "number" || typeof s.byStatus !== "object" || s.byStatus === null) {
     return false;
   }
-  return true;
+  return d.items.every((item) => isValidListItem(item));
+}
+
+/**
+ * Checks the list item fields the page renders, so a malformed row cannot
+ * throw inside score or status rendering.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidListItem(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const it = /** @type {Record<string, unknown>} */ (value);
+  return (
+    typeof it.id === "string" &&
+    typeof it.num === "number" &&
+    typeof it.date === "string" &&
+    (it.appliedDate === null || typeof it.appliedDate === "string") &&
+    typeof it.appliedDateApprox === "boolean" &&
+    typeof it.company === "string" &&
+    typeof it.role === "string" &&
+    typeof it.location === "string" &&
+    (it.score === null || typeof it.score === "number") &&
+    typeof it.scoreText === "string" &&
+    (it.statusId === null || typeof it.statusId === "string") &&
+    typeof it.statusLabel === "string" &&
+    typeof it.hasReport === "boolean"
+  );
 }
 
 /**
@@ -220,14 +247,26 @@ export function isValidDetailResponse(data) {
   const d = /** @type {Record<string, unknown>} */ (data);
   if (d.ok !== true || typeof d.item !== "object" || d.item === null) return false;
   const item = /** @type {Record<string, unknown>} */ (d.item);
-  return (
-    typeof item.id === "string" &&
-    typeof item.num === "number" &&
-    typeof item.company === "string" &&
-    typeof item.role === "string" &&
-    typeof item.notes === "string" &&
-    Array.isArray(item.history)
-  );
+  if (!isValidListItem(item) || typeof item.notes !== "string") return false;
+  if (!(item.url === null || typeof item.url === "string")) return false;
+  if (typeof item.historyAmbiguous !== "boolean") return false;
+  if (!Array.isArray(item.history)) return false;
+  const historyOk = item.history.every((entry) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const e = /** @type {Record<string, unknown>} */ (entry);
+    return (
+      typeof e.date === "string" &&
+      (e.from === null || typeof e.from === "string") &&
+      typeof e.to === "string" &&
+      typeof e.source === "string" &&
+      typeof e.note === "string"
+    );
+  });
+  if (!historyOk) return false;
+  if (item.report === null) return true;
+  if (typeof item.report !== "object" || item.report === undefined) return false;
+  const rep = /** @type {Record<string, unknown>} */ (item.report);
+  return typeof rep.available === "boolean" && (rep.text === null || typeof rep.text === "string");
 }
 
 /**

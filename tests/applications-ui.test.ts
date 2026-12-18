@@ -78,15 +78,59 @@ describe("response shape validators and safeDisplaySegment", () => {
         item: {
           id: "1",
           num: 1,
+          date: "2026-11-03",
+          appliedDate: "2026-11-03",
+          appliedDateApprox: false,
           company: "Northwind",
           role: "Engineer",
+          location: "",
+          score: 4.4,
+          scoreText: "4.4/5",
+          statusId: "applied",
+          statusLabel: "Applied",
+          hasReport: false,
           notes: "",
+          url: null,
+          report: null,
           history: [],
+          historyAmbiguous: false,
         },
       }),
     ).toBe(true);
     expect(isValidDetailResponse(null)).toBe(false);
     expect(isValidDetailResponse({ ok: true, item: { id: "1" } })).toBe(false);
+  });
+
+  it("rejects rows missing fields the renderer reads, such as scoreText", () => {
+    const row = {
+      id: "1",
+      num: 1,
+      date: "2026-11-03",
+      appliedDate: null,
+      appliedDateApprox: false,
+      company: "Northwind",
+      role: "Engineer",
+      location: "",
+      score: null,
+      scoreText: "",
+      statusId: null,
+      statusLabel: "Other",
+      hasReport: false,
+    };
+    const list = (items: unknown[]) => ({
+      ok: true,
+      trackerFound: true,
+      issues: 0,
+      total: 1,
+      matched: 1,
+      summary: { total: 1, byStatus: {} },
+      states: [],
+      items,
+    });
+    expect(isValidListResponse(list([row]))).toBe(true);
+    const withoutScoreText: Record<string, unknown> = { ...row };
+    delete withoutScoreText.scoreText;
+    expect(isValidListResponse(list([withoutScoreText]))).toBe(false);
   });
 
   it("decodes percent-encoded segments safely without throwing on malformed input", () => {

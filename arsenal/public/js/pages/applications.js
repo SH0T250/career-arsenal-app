@@ -210,8 +210,14 @@ export function mountApplications(doc, options = {}) {
   let loadedQueryKey = buildApplicationsQueryString(filters, 0, DEFAULT_LIMIT);
   /** @type {string | null} */
   let lastListSnapshot = null;
+  /** Filters that produced the rows currently shown. Show more pages with these. */
+  let appliedFilters = { ...filters };
+  /** @type {string | null} */
+  let moreError = null;
+  let savedTableScrollLeft = 0;
 
   let foregroundListInFlight = false;
+  let backgroundListInFlight = false;
   let pendingBackgroundListRefresh = false;
 
   /** @type {string | null} */
@@ -391,10 +397,46 @@ export function mountApplications(doc, options = {}) {
     listPane.setAttribute("aria-busy", busy ? "true" : "false");
     const moreBtn = listPane.querySelector('[data-testid="apps-show-more"]');
     if (moreBtn instanceof HTMLButtonElement) {
-      moreBtn.disabled = loadingMore || listReloading || listLoading;
+      setShowMoreState(moreBtn);
       moreBtn.textContent = loadingMore
         ? "Loading more..."
         : `Show more (${items.length} of ${matched})`;
+    }
+  }
+
+  /** @param {HTMLButtonElement} moreBtn */
+  function setShowMoreState(moreBtn) {
+    // aria-disabled keeps the button focusable while a page is loading.
+    const busy = loadingMore || listReloading || listLoading;
+    moreBtn.setAttribute("aria-disabled", busy ? "true" : "false");
+    moreBtn.textContent = loadingMore
+      ? "Loading more..."
+      : `Show more (${items.length} of ${matched})`;
+  }
+
+  function rememberTableScroll() {
+    const wrap = listPane.querySelector(".apps-table-wrap");
+    // A hidden wrapper (list pane hidden behind the detail panel under 960 px) reports 0.
+    if (wrap instanceof HTMLElement && wrap.clientWidth > 0) {
+      savedTableScrollLeft = wrap.scrollLeft;
+    }
+  }
+
+  function restoreTableScroll() {
+    const wrap = listPane.querySelector(".apps-table-wrap");
+    // Assigning scrollLeft while the wrapper is hidden is ignored, so restore
+    // only once it is visible. Closing the detail panel restores it again.
+    if (wrap instanceof HTMLElement && wrap.clientWidth > 0 && savedTableScrollLeft > 0) {
+      wrap.scrollLeft = savedTableScrollLeft;
+    }
+  }
+
+  /** Keeps keyboard focus from dropping to <body> after a re-render removed the focused control. */
+  function keepListFocus(/** @type {FocusKey | null} */ focusKey) {
+    if (focusKey === null) return;
+    const active = doc.activeElement;
+    if (active === null || active === doc.body || active === doc.documentElement) {
+      heading.focus({ preventScroll: true });
     }
   }
 
@@ -406,8 +448,8 @@ export function mountApplications(doc, options = {}) {
     dirButton.setAttribute(
       "aria-label",
       isDesc
-        ? "Sort direction descending, switch to ascending"
-        : "Sort direction ascending, switch to descending",
+        ? "Desc, sort direction descending, switch to ascending"
+        : "Asc, sort direction ascending, switch to descending",
     );
     clearButton.disabled = !hasActiveFilters(filters);
   }
@@ -538,8 +580,7 @@ export function mountApplications(doc, options = {}) {
 
   function renderList() {
     const focusKey = captureFocusKey(doc, listPane);
-    const prevWrap = listPane.querySelector(".apps-table-wrap");
-    const prevScrollLeft = prevWrap instanceof HTMLElement ? prevWrap.scrollLeft : 0;
+    rememberTableScroll();
 
     renderHeaderMeta();
     renderCount();
@@ -569,11 +610,14 @@ export function mountApplications(doc, options = {}) {
       retry.type = "button";
       retry.className = "apps-action-button";
       retry.textContent = "Retry";
+      retry.setAttribute("data-testid", "apps-retry");
       retry.addEventListener("click", () => {
         void loadList({ background: false });
       });
       errorCard.append(retry);
       listPane.replaceChildren(errorCard);
+      restoreFocusKey(listPane, focusKey);
+      keepListFocus(focusKey);
       return;
     }
 
@@ -625,9 +669,12 @@ export function mountApplications(doc, options = {}) {
       clear.type = "button";
       clear.className = "apps-action-button";
       clear.textContent = "Clear filters";
+      clear.setAttribute("data-testid", "apps-no-matches-clear");
       clear.addEventListener("click", resetFilters);
       empty.append(clear);
       listPane.replaceChildren(empty);
+      restoreFocusKey(listPane, focusKey);
+      keepListFocus(focusKey);
       return;
     }
 
@@ -759,25 +806,38 @@ export function mountApplications(doc, options = {}) {
       const moreBtn = doc.createElement("button");
       moreBtn.type = "button";
       moreBtn.className = "apps-action-button";
-      moreBtn.disabled = loadingMore || listReloading || listLoading;
-      moreBtn.textContent = loadingMore
-        ? "Loading more..."
-        : `Show more (${items.length} of ${matched})`;
+      setShowMoreState(moreBtn);
       moreBtn.setAttribute("data-testid", "apps-show-more");
       moreBtn.addEventListener("click", () => {
         void loadMore();
       });
       moreWrap.append(moreBtn);
+      if (moreError !== null) {
+        const err = el(doc, "p", "apps-more-error", moreError);
+        err.setAttribute("role", "status");
+        err.setAttribute("data-testid", "apps-show-more-error");
+        moreWrap.append(err);
+      }
       nodes.push(moreWrap);
     }
 
     listPane.replaceChildren(...nodes);
-    if (prevScrollLeft > 0) tableWrap.scrollLeft = prevScrollLeft;
+    restoreTableScroll();
     restoreFocusKey(listPane, focusKey);
+    keepListFocus(focusKey);
   }
 
   function focusDetailPanelEntry() {
     if (!pendingDetailFocus) return;
+    if (!detailPane.isConnected) {
+      // Initial deep links render before the page is attached. Focusing a
+      // detached node does nothing, so wait until it is in the document.
+      queueMicrotask(() => {
+        if (!destroyed && detailPane.isConnected) focusDetailPanelEntry();
+      });
+      return;
+    }
+    pendingDetailFocus = false;
     pendingDetailFocus = false;
     const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
     if (titleEl instanceof HTMLElement) {
@@ -792,11 +852,16 @@ export function mountApplications(doc, options = {}) {
 
   function renderDetail() {
     const isOpen = selectedId !== null;
+    // Capture the table's horizontal scroll before the list pane can be hidden.
+    rememberTableScroll();
     section.setAttribute("data-detail-open", isOpen ? "true" : "false");
     workspace.setAttribute("data-detail-open", isOpen ? "true" : "false");
     detailPane.hidden = !isOpen;
     if (!isOpen) {
       detailPane.replaceChildren();
+      // The list pane is visible again; reapply the saved horizontal scroll
+      // in case a refresh rebuilt the table while the pane was hidden.
+      restoreTableScroll();
       return;
     }
 
@@ -851,6 +916,9 @@ export function mountApplications(doc, options = {}) {
       state.append(title, el(doc, "p", "apps-state-text", "Fetching role details..."));
       panel.append(state);
       detailPane.replaceChildren(panel);
+      // On narrow screens the focused row is hidden while loading, so move focus
+      // into the panel now instead of leaving it on a hidden link.
+      if (pendingDetailFocus) focusDetailPanelEntry();
       return;
     }
 
@@ -865,6 +933,7 @@ export function mountApplications(doc, options = {}) {
       retry.type = "button";
       retry.className = "apps-action-button";
       retry.textContent = "Retry";
+      retry.setAttribute("data-testid", "apps-detail-retry");
       retry.addEventListener("click", () => {
         if (selectedId !== null) void loadDetail(selectedId, { background: false });
       });
@@ -1021,8 +1090,21 @@ export function mountApplications(doc, options = {}) {
       if (node instanceof HTMLElement && left > 0) node.scrollLeft = left;
     }
 
-    if (pendingDetailFocus) focusDetailPanelEntry();
-    else restoreFocusKey(detailPane, focusKey);
+    if (pendingDetailFocus) {
+      focusDetailPanelEntry();
+    } else {
+      restoreFocusKey(detailPane, focusKey);
+      // If a refresh removed the focused control (for example the job link),
+      // keep keyboard focus inside the panel instead of dropping it to <body>.
+      const active = doc.activeElement;
+      if (
+        focusKey !== null &&
+        (active === null || active === doc.body || active === doc.documentElement)
+      ) {
+        const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
+        if (titleEl instanceof HTMLElement) titleEl.focus({ preventScroll: true });
+      }
+    }
   }
 
   // --- Data fetching ---
@@ -1096,12 +1178,24 @@ export function mountApplications(doc, options = {}) {
       return;
     }
 
-    // Any replacement list load supersedes any in-flight Show more pagination.
-    moreGuard.cancel();
-    loadingMore = false;
+    if (opts.background && loadingMore) {
+      // Let Show more finish first; it replays this refresh afterwards.
+      pendingBackgroundListRefresh = true;
+      return;
+    }
+
+    if (!opts.background) {
+      // A foreground replacement supersedes any in-flight Show more pagination.
+      moreGuard.cancel();
+      loadingMore = false;
+    }
 
     const { seq, signal } = listGuard.next();
-    const requestFilters = { ...filters };
+    backgroundListInFlight = opts.background;
+    // While a typed search is still waiting on its debounce, refresh the query
+    // that produced the visible rows, not the not-yet-applied text.
+    const requestFilters =
+      opts.background && searchTimer !== null ? { ...appliedFilters } : { ...filters };
     const requestQueryKey = buildApplicationsQueryString(requestFilters, 0, DEFAULT_LIMIT);
     const targetCount = opts.background ? Math.max(DEFAULT_LIMIT, items.length) : DEFAULT_LIMIT;
 
@@ -1128,6 +1222,8 @@ export function mountApplications(doc, options = {}) {
           listError = "The local server could not return your applications.";
           lastListSnapshot = null;
           renderList();
+        } else {
+          syncBusyState();
         }
         return;
       }
@@ -1155,6 +1251,8 @@ export function mountApplications(doc, options = {}) {
       }
       items = payload.items;
       loadedQueryKey = requestQueryKey;
+      appliedFilters = { ...requestFilters };
+      moreError = null;
       listLoading = false;
       listReloading = false;
       listError = null;
@@ -1173,8 +1271,11 @@ export function mountApplications(doc, options = {}) {
         listError = "Could not reach the local War Room server.";
         lastListSnapshot = null;
         renderList();
+      } else {
+        syncBusyState();
       }
     } finally {
+      if (listGuard.isCurrent(seq)) backgroundListInFlight = false;
       if (!opts.background && listGuard.isCurrent(seq)) {
         foregroundListInFlight = false;
         listLoading = false;
@@ -1188,12 +1289,37 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  function replayPendingBackgroundRefresh() {
+    if (pendingBackgroundListRefresh && !destroyed && !foregroundListInFlight) {
+      pendingBackgroundListRefresh = false;
+      void loadList({ background: true });
+    }
+  }
+
   async function loadMore() {
+    const moreBtnBefore = listPane.querySelector('[data-testid="apps-show-more"]');
+    if (
+      moreBtnBefore instanceof HTMLButtonElement &&
+      moreBtnBefore.getAttribute("aria-disabled") === "true"
+    ) {
+      return;
+    }
     if (loadingMore || listLoading || listReloading || items.length >= matched) return;
+    if (backgroundListInFlight) {
+      // An older background refresh must never land after this page and shrink the list.
+      listGuard.cancel();
+      backgroundListInFlight = false;
+      pendingBackgroundListRefresh = true;
+    }
+    const hadFocus = moreBtnBefore !== null && doc.activeElement === moreBtnBefore;
+    const previousCount = items.length;
+    // Page with the filters that produced the visible rows, never a newer
+    // search that is still waiting on its debounce.
+    const requestFilters = { ...appliedFilters };
     const expectedQueryKey = loadedQueryKey;
-    const requestFilters = { ...filters };
     const { seq, signal } = moreGuard.next();
     loadingMore = true;
+    moreError = null;
     syncBusyState();
     const moreBtn = listPane.querySelector('[data-testid="apps-show-more"]');
     if (moreBtn instanceof HTMLButtonElement) {
@@ -1201,20 +1327,21 @@ export function mountApplications(doc, options = {}) {
     }
 
     const qs = buildApplicationsQueryString(requestFilters, items.length, DEFAULT_LIMIT);
+    let failed = false;
     try {
       const response = await fetchFn(`/api/applications?${qs}`, {
         signal,
         headers: { Accept: "application/json" },
       });
       if (destroyed || !moreGuard.isCurrent(seq) || loadedQueryKey !== expectedQueryKey) return;
-      if (!response.ok) return;
+      if (!response.ok) {
+        failed = true;
+        return;
+      }
       const payload = await response.json();
-      if (
-        destroyed ||
-        !moreGuard.isCurrent(seq) ||
-        loadedQueryKey !== expectedQueryKey ||
-        !isValidListResponse(payload)
-      ) {
+      if (destroyed || !moreGuard.isCurrent(seq) || loadedQueryKey !== expectedQueryKey) return;
+      if (!isValidListResponse(payload)) {
+        failed = true;
         return;
       }
       const seen = new Set(items.map((item) => item.id));
@@ -1227,12 +1354,33 @@ export function mountApplications(doc, options = {}) {
       lastListSnapshot = null;
     } catch (error) {
       if (isAbortError(error)) return;
+      if (!moreGuard.isCurrent(seq)) return;
+      failed = true;
     } finally {
       if (moreGuard.isCurrent(seq)) {
         loadingMore = false;
+        if (failed) moreError = "Could not load more applications. Try again.";
         if (!destroyed && loadedQueryKey === expectedQueryKey) {
           renderList();
+          if (hadFocus) {
+            const btn = listPane.querySelector('[data-testid="apps-show-more"]');
+            if (btn instanceof HTMLElement) {
+              btn.focus({ preventScroll: true });
+            } else if (!failed) {
+              // Last page removes the button, so move focus to the first newly added row.
+              const firstNew = items[previousCount];
+              const link =
+                firstNew === undefined
+                  ? null
+                  : listPane.querySelector(`a[data-app-link="${CSS.escape(firstNew.id)}"]`);
+              if (link instanceof HTMLElement) link.focus({ preventScroll: true });
+              else heading.focus({ preventScroll: true });
+            }
+          }
+        } else {
+          syncBusyState();
         }
+        replayPendingBackgroundRefresh();
       }
     }
   }
@@ -1271,6 +1419,7 @@ export function mountApplications(doc, options = {}) {
         detailError = null;
         detailItem = null;
         canonicalSelectedId = null;
+        syncRowSelection();
         lastDetailSnapshot = null;
         renderDetail();
         return;
@@ -1360,11 +1509,14 @@ export function mountApplications(doc, options = {}) {
             : focusTargetId.replaceAll('"', '\\"');
         const link = listPane.querySelector(`a[data-app-link="${escaped}"]`);
         if (link instanceof HTMLElement) {
-          link.focus();
+          // preventScroll keeps the table's horizontal position when the list reappears.
+          link.focus({ preventScroll: true });
+          restoreTableScroll();
           return;
         }
       }
-      searchInput.focus();
+      searchInput.focus({ preventScroll: true });
+      restoreTableScroll();
       return;
     }
 

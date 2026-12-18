@@ -757,6 +757,14 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 - "Instead of using `innerHTML` or pulling in a heavy sanitizer library, the report viewer parses headings, paragraphs, lists, and code fences into plain data blocks and builds DOM nodes with `textContent`, which guarantees XSS safety under a strict `default-src 'self'` and `style-src 'self'` CSP."
 - "When a file changes on disk, the SSE event refreshes the Applications list and open detail panel in place while keeping the user's search query, active filters, and keyboard focus untouched."
 
+#### Review fixes (Rounds 2 and 3)
+
+- **Request races:** The page remembers the filters that produced the visible rows (`appliedFilters`). **Show more** pages with those filters, so clicking it during the 180 ms search debounce never mixes a new query with the old offset. **Show more** cancels an older in-flight background refresh, and a background refresh that arrives while **Show more** is loading waits and replays afterwards, so paged rows are never shrunk back. A failed refresh or failed **Show more** always resets the button state, and a failed **Show more** shows "Could not load more applications. Try again."
+- **Focus:** **Show more** uses `aria-disabled` instead of `disabled`, so keyboard focus stays on it while loading. On the last page, focus moves to the first newly added row. Initial invalid deep links focus the detail title after the page is attached, and if a refresh removes the focused control, focus falls back to the detail title or the page heading.
+- **Scroll:** The table's horizontal scroll is saved before the list pane is hidden behind the detail panel (720 to 959 px) and restored when the list reappears, even if a refresh rebuilt the table meanwhile.
+- **Contrast:** On selected rows, active status pills use the plain surface background, and terminal pills, low or unscored badges, and "None" report markers use the muted text color, keeping at least 4.5:1 contrast on all six accents.
+- **Validation:** List and detail responses are checked field by field before rendering.
+
 ## PR 6. Overview
 
 Not started. This section will be written when that pull request is built.

@@ -372,14 +372,11 @@ test("handles Show more pagination, filter/refresh races, and failed background 
     if (releaseShowMore) (releaseShowMore as () => void)();
 
     // Show more must NOT stay stuck disabled as "Loading more...".
-    await expect(showMoreBtn).toBeEnabled();
-    await expect(showMoreBtn).toContainText("Show more (50 of 60)");
-
-    // Now click Show more cleanly and load all 60 rows.
-    await page.unroute("**/api/applications?*");
-    await showMoreBtn.click();
+    // A refresh that follows Show more no longer cancels it, so all 60 rows load.
     await expect(page.locator("tr.apps-row")).toHaveCount(60);
     await expect(showMoreBtn).toBeHidden();
+
+    await page.unroute("**/api/applications?*");
 
     // Verify a failed background refresh does not strand the UI in a loading state.
     await page.route("**/api/applications?*", async (route) => {
@@ -443,6 +440,306 @@ test("shows clean empty state when no tracker file exists", async ({ page }) => 
     );
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);
+  } finally {
+    await env.close();
+  }
+});
+
+function trackerWithRows(count: number, note = "Row"): string {
+  const lines = [
+    "# Applications",
+    "",
+    "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+    "|---|------|---------|-----|------|-------|--------|-----|--------|-------|",
+  ];
+  for (let i = 1; i <= count; i += 1) {
+    const day = String((i % 28) + 1).padStart(2, "0");
+    lines.push(
+      `| ${i} | 2026-11-${day} | Company ${String(i).padStart(3, "0")} | Direct | Role ${i} | 4.0/5 | Applied | no | - | ${note} ${i} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+test("keeps Show more rows when an older background refresh lands afterwards", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(60) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const gate = deferred();
+    let heldRefresh = false;
+    let holdNext = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (holdNext && !url.searchParams.has("offset")) {
+        holdNext = false;
+        heldRefresh = true;
+        await gate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const showMoreBtn = page.getByTestId("apps-show-more");
+
+    // Start a refresh and hold its response.
+    holdNext = true;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect.poll(() => heldRefresh).toBe(true);
+
+    // Show more while that refresh is still in flight, then release the refresh.
+    await showMoreBtn.click();
+    await expect(page.locator("tr.apps-row")).toHaveCount(60);
+    gate.resolve();
+    await page.waitForTimeout(500);
+    await expect(page.locator("tr.apps-row")).toHaveCount(60);
+  } finally {
+    await env.close();
+  }
+});
+
+test("a failed refresh after Show more never strands the list or the Show more button", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(110) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const gate = deferred();
+    let heldMore = false;
+    let failRefresh = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("offset") === "50") {
+        heldMore = true;
+        await gate.promise;
+        await route.continue().catch(() => {});
+        return;
+      }
+      if (failRefresh) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    await showMoreBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => heldMore).toBe(true);
+    await expect(showMoreBtn).toHaveAttribute("aria-disabled", "true");
+    await expect(showMoreBtn).toBeFocused();
+
+    // Refresh while Show more is pending is deferred, not allowed to cancel it.
+    failRefresh = true;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    gate.resolve();
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await expect(showMoreBtn).toHaveAttribute("aria-disabled", "false");
+    await expect(showMoreBtn).toContainText("Show more (100 of 110)");
+    await expect(showMoreBtn).toBeFocused();
+    await expect(page.getByTestId("apps-loading")).toBeHidden();
+
+    // A Show more failure is surfaced instead of failing silently.
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("offset") === "100") {
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue();
+    });
+    await showMoreBtn.click();
+    await expect(page.getByTestId("apps-show-more-error")).toContainText(
+      "Could not load more applications.",
+    );
+    await expect(showMoreBtn).toHaveAttribute("aria-disabled", "false");
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+  } finally {
+    await env.close();
+  }
+});
+
+test("Show more during the search debounce pages the query that produced the visible rows", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const moreRequests: string[] = [];
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (url.pathname === "/api/applications" && url.searchParams.get("offset") === "50") {
+        moreRequests.push(url.searchParams.get("q") ?? "");
+      }
+    });
+
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+
+    // Type a search and click Show more before the 180 ms debounce fires.
+    await page.getByTestId("apps-search").fill("Company 0");
+    await page.getByTestId("apps-show-more").click();
+    await expect.poll(() => moreRequests.length).toBeGreaterThan(0);
+    expect(moreRequests[0]).toBe("");
+
+    // The debounced search then replaces the list with its own results.
+    await expect(page.getByTestId("apps-search")).toHaveValue("Company 0");
+    await expect
+      .poll(async () => page.locator("tr.apps-row").count(), { timeout: 5000 })
+      .toBeLessThanOrEqual(50);
+  } finally {
+    await env.close();
+  }
+});
+
+test("keeps more than 200 loaded rows across a live refresh and keeps Show more focus on the last page", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(230) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    for (const expected of [100, 150, 200]) {
+      await showMoreBtn.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator("tr.apps-row")).toHaveCount(expected);
+      await expect(showMoreBtn).toBeFocused();
+    }
+    await showMoreBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("tr.apps-row")).toHaveCount(230);
+    await expect(showMoreBtn).toBeHidden();
+    // Last page removes the button, so focus moves to the first newly added row.
+    const focusedLink = await page.evaluate(
+      () => document.activeElement?.getAttribute("data-app-link") ?? null,
+    );
+    expect(focusedLink).not.toBeNull();
+
+    const trackerPath = join(env.dataRoot, "data", "applications.md");
+    const current = readFileSync(trackerPath, "utf8");
+    writeFileSync(trackerPath, `${current.trimEnd()}\n`, "utf8");
+    const changed = current.replace("| Company 001 |", "| Company 001 updated live |");
+    writeFileSync(trackerPath, changed, "utf8");
+    await expect(
+      page.locator("tr.apps-row").filter({ hasText: "Company 001 updated live" }),
+    ).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator("tr.apps-row")).toHaveCount(230);
+  } finally {
+    await env.close();
+  }
+});
+
+test("preserves table horizontal scroll across refresh, including while the list is hidden behind the detail panel", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({
+    customTracker: trackerWithRows(20).replaceAll(
+      "| Applied |",
+      "| " + "VeryLongStatus".repeat(8) + " |",
+    ),
+  });
+  try {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(20);
+    const wrap = page.locator(".apps-table-wrap");
+    const scrollable = await wrap.evaluate((node) => node.scrollWidth > node.clientWidth);
+    expect(scrollable).toBe(true);
+    await wrap.evaluate((node) => {
+      node.scrollLeft = 120;
+    });
+
+    const trackerPath = join(env.dataRoot, "data", "applications.md");
+    const current = readFileSync(trackerPath, "utf8");
+    writeFileSync(trackerPath, current.replaceAll("| Company 0", "| Live Company 0"), "utf8");
+    await expect(page.locator("tr.apps-row").first()).toContainText("Live Company", {
+      timeout: 10_000,
+    });
+    expect(await wrap.evaluate((node) => node.scrollLeft)).toBe(120);
+
+    // Narrow viewport: opening detail hides the list; refresh while hidden; close restores scroll.
+    await page.setViewportSize({ width: 860, height: 800 });
+    await wrap.evaluate((node) => {
+      node.scrollLeft = 90;
+    });
+    const scrollBeforeOpen = await wrap.evaluate((node) => node.scrollLeft);
+    expect(scrollBeforeOpen).toBeGreaterThan(0);
+    // Programmatic click does not scroll the row into view.
+    await page.locator('a[data-app-link="2"]').evaluate((node) => (node as HTMLElement).click());
+    await expect(page.getByTestId("apps-detail-panel")).toBeVisible();
+    await expect(page.getByTestId("apps-list-pane")).toBeHidden();
+    writeFileSync(
+      trackerPath,
+      current.replaceAll("| Company 0", "| Second Live Company 0"),
+      "utf8",
+    );
+    await expect(page.locator("tr.apps-row").first()).toContainText("Second Live Company", {
+      timeout: 10_000,
+    });
+    await page.getByTestId("apps-detail-close").click();
+    await expect(page.getByTestId("apps-list-pane")).toBeVisible();
+    // Opening the detail by clicking may scroll the row into view, so compare
+    // against the position captured when the panel opened.
+    expect(await wrap.evaluate((node) => node.scrollLeft)).toBe(scrollBeforeOpen);
+  } finally {
+    await env.close();
+  }
+});
+
+test("focuses the detail panel on an initial invalid deep link and clears a stale alias highlight after a background 404", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ withDemo: true });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${env.url}/#applications/not-valid`);
+    await expect(page.getByTestId("apps-detail-not-found")).toBeVisible();
+    await expect(page.getByTestId("apps-detail-title")).toBeFocused();
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let aliasGone = false;
+    await page.route("**/api/applications/detail?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("id") === "1~abcdef012345") {
+        if (aliasGone) {
+          await route.fulfill({
+            status: 404,
+            contentType: "application/json",
+            body: '{"ok":false,"error":"not_found"}',
+          });
+          return;
+        }
+        const real = await page.request.get(`${env.url}/api/applications/detail?id=1`);
+        await route.fulfill({
+          status: real.status(),
+          contentType: "application/json",
+          body: await real.text(),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(`${env.url}/#applications/1~abcdef012345`);
+    await expect(page.locator('tr[data-app-id="1"]')).toHaveAttribute("data-selected", "true");
+
+    aliasGone = true;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page.getByTestId("apps-detail-not-found")).toBeVisible();
+    await expect(page.locator('tr[data-app-id="1"]')).toHaveAttribute("data-selected", "false");
   } finally {
     await env.close();
   }
