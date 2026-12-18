@@ -741,7 +741,51 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 
 ### PR 5b. Applications page and selected role panel
 
-Not started. This section will be written when PR 5b is built.
+#### What this adds
+
+1. **Navigation and hash routing (`arsenal/public/js/nav.js`, `icons.js`, `router.js`):** Adds **Applications** to the War Room left rail between Overview and Settings. Extends the hash router with `parseRoute` to support `#applications` and `#applications/<id>` (including duplicate-number ids like `3~a1b2c3d4e5f6` with a 12-hex-digit hash), keeping the 64-character hash length cap and exact matching for other pages. A single-segment invalid id up to 40 characters under `#applications/<segment>` stays on the Applications page and renders a clean not-found state inside the detail panel instead of breaking the view; nested or oversized hashes fall back to Overview.
+2. **Pure data model and request guards (`arsenal/public/js/applications-model.js`):** Keeps query serialization, score tier mapping, status tones, safe `http:`/`https:` URL checking, safe markdown block parsing, report truncation detection (at the 200 KB cap), and sequence + `AbortController` request guards in a DOM-free module so Node unit tests verify every rule directly.
+3. **Applications page and responsive detail panel (`arsenal/public/js/pages/applications.js`, `arsenal/public/css/applications.css`):**
+   - **List view:** Powered by `GET /api/applications` and `GET /api/applications/states`. Includes status filter chips with live counts plus an **All** chip, debounced full-text search, applied-date window filter (All time, Last 7 days, Last 30 days), sort field and direction controls, sortable table headers with `aria-sort`, score badges, report markers, pagination (**Show more**), and clean loading, empty, no-tracker, no-matches, and error states. Under 720 px, the table stacks into cards with zero sideways scroll.
+   - **Selected role panel:** Opens beside the list on desktop (>= 960 px) and full width on mobile (< 960 px), backed by `GET /api/applications/detail?id=`. Displays role metadata, notes, a safe external job link (`target="_blank" rel="noopener noreferrer"`, `http:` or `https:` only), status history timeline (with a clear notice when duplicate numbers make ledger history ambiguous), and the evaluation report rendered strictly as safe DOM nodes (`h4`, `h5`, `p`, `ul`/`ol`, `pre > code`) via `textContent`, plus a truncation banner when capped at 200 KB.
+   - **Strict CSP:** Zero inline scripts, zero inline styles, zero `element.style.*` writes, and zero `innerHTML`.
+4. **In-place live updates (`arsenal/public/js/app.js`):** Upgrades the shell router to keep mounted page controllers alive across sub-route changes (`#applications` <-> `#applications/<id>`) and routes `career-arsenal:refresh` events (from SSE file changes or the top-bar Refresh button) to `onRefresh()`. Background refreshes update the list and open detail panel in place, preserving search input, active filters, keyboard focus across rebuilt controls, horizontal scroll positions, and paged lists beyond 200 rows without aborting active foreground loads.
+
+#### How to explain it in an interview
+
+- "We separated the pure state, URL validation, markdown block parser, and `AbortController` request guards into a DOM-free module so business logic is fast to unit test in Node while Playwright tests verify real browser navigation, responsive layouts, and live SSE refreshes."
+- "Instead of using `innerHTML` or pulling in a heavy sanitizer library, the report viewer parses headings, paragraphs, lists, and code fences into plain data blocks and builds DOM nodes with `textContent`, which guarantees XSS safety under a strict `default-src 'self'` and `style-src 'self'` CSP."
+- "When a file changes on disk, the SSE event refreshes the Applications list and open detail panel in place while keeping the user's search query, active filters, and keyboard focus untouched."
+
+#### Review fixes (Rounds 2 and 3)
+
+- **Request races:** The page remembers the filters that produced the visible rows (`appliedFilters`). **Show more** pages with those filters, so clicking it during the 180 ms search debounce never mixes a new query with the old offset. **Show more** cancels an older in-flight background refresh, and a background refresh that arrives while **Show more** is loading waits and replays afterwards, so paged rows are never shrunk back. A failed refresh or failed **Show more** always resets the button state, and a failed **Show more** shows "Could not load more applications. Try again."
+- **Focus:** **Show more** uses `aria-disabled` instead of `disabled`, so keyboard focus stays on it while loading. On the last page, focus moves to the first newly added row. Initial invalid deep links focus the detail title after the page is attached, and if a refresh removes the focused control, focus falls back to the detail title or the page heading.
+- **Scroll:** The table's horizontal scroll is saved before the list pane is hidden behind the detail panel (720 to 959 px) and restored when the list reappears, even if a refresh rebuilt the table meanwhile.
+- **Contrast:** On selected rows, active status pills use the plain surface background, and terminal pills, low or unscored badges, and "None" report markers use the muted text color, keeping at least 4.5:1 contrast on all six accents.
+- **Validation:** List and detail responses are checked field by field before rendering, including rejecting `null` entries inside `states`.
+
+#### Review fixes (Round 4)
+
+- **Paging across tracker changes:** The page remembers the `syncedAt` stamp of the snapshot that produced the visible rows. If **Show more** gets a page with a different `syncedAt`, `total`, or `matched`, a page with overlapping ids, or no new rows while more matches remain, it rebuilds the expanded window from offset 0 instead of appending, so a row inserted between pages is not skipped. Multi-page refreshes reload from offset 0 if `syncedAt`, `total`, or `matched` changes mid-fetch.
+- **Mobile Tab order:** Below 720 px, where the table becomes stacked cards and the header is visually hidden, the header sort buttons get `tabindex="-1"`, so keyboard users never land on invisible controls. They return to the Tab order when the window widens.
+- **Focus:** Loading, empty, and error screens keep focus inside the list or detail panel, including after list or detail **Retry**, and fall back to the state card, detail title, panel close button, or page heading. **Show more** only restores focus if focus was still on it (or dropped to the page) when the response arrived, so it never pulls focus back from wherever the user moved.
+- **Search debounce:** Changing status, age, sort, direction, or clearing filters cancels the pending 180 ms search debounce and applies the trimmed search text, so an old timer never resets a paged list. Typing only leading or trailing spaces does not reload the list, unless a different search is still loading.
+- **Announcements:** The result count live region reports "Showing N of M" while the list is paged. The **Show more** error is announced by its own status message.
+
+#### Review fixes (Round 5)
+
+- **Snapshot retries:** A multi-page fetch that sees `syncedAt`, `total`, or `matched` change, or gets a repeated page, reloads from offset 0, with at most 2 retries. If every attempt drifted, the fetch fails and the previous consistent list stays on screen instead of committing a mixed list. The `Last 7 days` and `Last 30 days` cutoffs are computed per request, so a `matched` change across midnight is also treated as drift.
+- **Show more rebuilds:** A rebuild from offset 0 also updates `trackerFound`, `issues`, and `states`, so a removed tracker shows the missing-tracker message. On the last page, focus moves to the first row whose id was not visible before, even when a rebuild reordered rows.
+- **Search input:** The trimmed text is compared with the applied search and with any foreground list request still in flight. If the text returns to the applied search and no different request is pending, the debounce timer is canceled and paged rows stay. If a different search is still loading, a corrective search is always scheduled, so clearing the box while an earlier search loads cannot leave stale results.
+- **Focus:** If a focused status chip disappears after a refresh, focus moves to the **All** chip. If **Clear filters** disables itself while focused, focus moves to the search box.
+- **Validation:** The `/api/applications/states` response also rejects `null` entries.
+
+#### Review fixes (Round 6)
+
+- **Show more drift:** **Show more** also treats a changed `matched` or `total` with the same `syncedAt` as drift, for example when the `Last 7 days` cutoff crosses midnight UTC, and rebuilds from offset 0 instead of appending.
+- **Search input:** The page tracks the query of the foreground load and of any background refresh in flight, and whether the list shows an error. Typing back to the applied search reloads when the list is in an error state or a background refresh for a different query is in flight, so clearing a failed search recovers. A trailing space while the same trimmed query is loading does not reload or reset paging. A background refresh whose query no longer matches the current search box does not commit its results.
+- **Announcements:** The **Show more** error lives in one persistent `role="status"` element in the count bar. It is updated in place and cleared after a successful **Show more** or an unchanged refresh.
 
 ## PR 6. Overview
 

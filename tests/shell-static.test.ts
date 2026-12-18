@@ -7,16 +7,19 @@ const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 describe("design shell source", () => {
   it("has the expected HTML, CSS and JS files", () => {
     expect(publicCodeFiles()).toEqual([
+      "css/applications.css",
       "css/fonts.css",
       "css/settings.css",
       "css/shell.css",
       "css/tokens.css",
       "index.html",
       "js/app.js",
+      "js/applications-model.js",
       "js/boot.js",
       "js/icons.js",
       "js/live.js",
       "js/nav.js",
+      "js/pages/applications.js",
       "js/pages/overview.js",
       "js/pages/settings.js",
       "js/router.js",

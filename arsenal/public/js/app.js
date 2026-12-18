@@ -10,20 +10,23 @@
 import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
+import { mountApplications } from "./pages/applications.js";
 import { renderOverview } from "./pages/overview.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
-import { hashFor, navState, pageFromHash } from "./router.js";
+import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
 
 /** @typedef {import("./nav.js").PageId} PageId */
+/** @typedef {import("./router.js").ParsedRoute<PageId>} ParsedPageRoute */
 /** @typedef {import("./settings-model.js").AccentId} AccentId */
 
-/** One renderer per page id. The type makes a missing renderer a typecheck error. */
-/** @type {Readonly<Record<PageId, (doc: Document) => HTMLElement>>} */
-const PAGES = Object.freeze({
-  overview: renderOverview,
-  settings: renderSettings,
-});
+/**
+ * @typedef {object} MountedPage
+ * @property {PageId} id
+ * @property {(route: ParsedPageRoute) => void} [onRoute]
+ * @property {() => void} [onRefresh]
+ * @property {() => void} [destroy]
+ */
 
 /**
  * @param {string} id
@@ -46,6 +49,9 @@ const refreshButtonEl = requireElement("refresh-button");
 if (!(refreshButtonEl instanceof HTMLButtonElement)) {
   throw new Error("The page #refresh-button is not a button.");
 }
+
+/** @type {MountedPage | null} */
+let activePage = null;
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -80,17 +86,53 @@ function buildNav() {
   }
 }
 
+/**
+ * @param {ParsedPageRoute} parsed
+ * @returns {MountedPage}
+ */
+function mountPage(parsed) {
+  if (parsed.page === "applications") {
+    const controller = mountApplications(document, {
+      initialDetailId: parsed.detailId,
+      initialInvalidDetail: parsed.invalidDetail,
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "applications",
+      onRoute: (next) =>
+        controller.onRoute({ detailId: next.detailId, invalidDetail: next.invalidDetail }),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "settings") {
+    view.replaceChildren(renderSettings(document));
+    return { id: "settings" };
+  }
+  view.replaceChildren(renderOverview(document));
+  return { id: "overview" };
+}
+
 function route() {
-  const id = pageFromHash(window.location.hash, pageIds(), DEFAULT_PAGE);
-  const hash = hashFor(id);
+  const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
   // replaceState fixes the address without adding a history entry or firing hashchange again.
-  if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
-  const item = NAV_ITEMS.find((entry) => entry.id === id);
-  if (!item) throw new Error(`No menu entry for page ${id}.`);
+  if (window.location.hash !== parsed.hash) window.history.replaceState(null, "", parsed.hash);
+  const item = NAV_ITEMS.find((entry) => entry.id === parsed.page);
+  if (!item) throw new Error(`No menu entry for page ${parsed.page}.`);
   const label = item.label;
-  view.replaceChildren(PAGES[id](document));
+
+  if (activePage !== null && activePage.id === parsed.page && activePage.onRoute) {
+    activePage.onRoute(parsed);
+  } else {
+    if (activePage?.destroy) activePage.destroy();
+    activePage = mountPage(parsed);
+  }
+
   /** @type {string[]} */
-  const currentIds = navState(NAV_ITEMS, id)
+  const currentIds = navState(NAV_ITEMS, parsed.page)
     .filter((entry) => entry.current)
     .map((entry) => entry.id);
   for (const link of navList.querySelectorAll("a[data-page]")) {
@@ -123,8 +165,14 @@ window.addEventListener("storage", (event) => {
 let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
-  // Defer re-rendering while keyboard focus is inside #view, then replay on focusout.
-  // PR 4 pages are static; PR 5+ will update data panels in place to preserve scroll/input state.
+  // Pages that opt into in-place refresh update their data without tearing down
+  // inputs, scroll position, or keyboard focus.
+  if (activePage?.onRefresh) {
+    pendingRefresh = false;
+    activePage.onRefresh();
+    return;
+  }
+  // Static pages defer re-rendering while keyboard focus is inside #view.
   const active = document.activeElement;
   if (active instanceof Node && view.contains(active)) {
     pendingRefresh = true;

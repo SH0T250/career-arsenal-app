@@ -6,8 +6,23 @@
  * fixed list and never used as HTML, a path or a selector.
  */
 
-/** Longer than any page id. Anything over this is refused before matching. */
+/** Longer than any page id or application route. Anything over this is refused before matching. */
 export const MAX_HASH_LENGTH = 64;
+
+/**
+ * Stable application id: a positive integer (up to 16 digits), or "num~hash"
+ * for duplicate tracker numbers, with an optional "~n" tie-breaker.
+ * Matches arsenal/src/applications/query.ts.
+ */
+export const APPLICATION_ID_RE = /^[1-9]\d{0,15}(?:~[0-9a-f]{12}(?:~[1-9]\d{0,5})?)?$/;
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidApplicationId(value) {
+  return typeof value === "string" && value.length <= 40 && APPLICATION_ID_RE.test(value);
+}
 
 /**
  * The known page a hash names, or the fallback for an empty, unknown, or
@@ -26,11 +41,77 @@ export function pageFromHash(hash, known, fallback) {
 }
 
 /**
+ * @template {string} T
+ * @typedef {object} ParsedRoute
+ * @property {T} page
+ * @property {string | null} detailId Selected application id, or null.
+ * @property {boolean} invalidDetail True when an applications/<segment> hash is not a valid id.
+ * @property {string} hash Canonical hash to reflect in the address bar.
+ */
+
+/**
+ * Parses a location hash into a known page plus an optional application detail
+ * id (#applications/<id>). Unknown pages, oversized hashes, and nested paths
+ * on other pages fall back to the default page. An invalid segment under
+ * #applications/<segment> stays on the applications page so the detail panel
+ * can show a clean not-found state without breaking the view.
+ *
+ * @template {string} T
+ * @param {unknown} hash
+ * @param {readonly T[]} known
+ * @param {T} fallback
+ * @returns {ParsedRoute<T>}
+ */
+export function parseRoute(hash, known, fallback) {
+  if (typeof hash !== "string" || hash.length > MAX_HASH_LENGTH) {
+    return { page: fallback, detailId: null, invalidDetail: false, hash: hashFor(fallback) };
+  }
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const exact = known.find((page) => page === raw);
+  if (exact !== undefined) {
+    return { page: exact, detailId: null, invalidDetail: false, hash: hashFor(exact) };
+  }
+  const appsPage = known.find((page) => page === "applications");
+  if (appsPage !== undefined && raw.startsWith("applications/")) {
+    const rest = raw.slice("applications/".length);
+    if (rest === "") {
+      return { page: appsPage, detailId: null, invalidDetail: false, hash: hashFor(appsPage) };
+    }
+    if (isValidApplicationId(rest)) {
+      return {
+        page: appsPage,
+        detailId: rest,
+        invalidDetail: false,
+        hash: hashForApplication(rest),
+      };
+    }
+    // Single path segment with no whitespace or control characters: show not-found in panel.
+    if (!rest.includes("/") && /^[\x21-\x7e]{1,40}$/.test(rest)) {
+      return {
+        page: appsPage,
+        detailId: rest,
+        invalidDetail: true,
+        hash: `#applications/${rest}`,
+      };
+    }
+  }
+  return { page: fallback, detailId: null, invalidDetail: false, hash: hashFor(fallback) };
+}
+
+/**
  * @param {string} id
  * @returns {string}
  */
 export function hashFor(id) {
   return `#${id}`;
+}
+
+/**
+ * @param {string} id
+ * @returns {string}
+ */
+export function hashForApplication(id) {
+  return `#applications/${id}`;
 }
 
 /**
