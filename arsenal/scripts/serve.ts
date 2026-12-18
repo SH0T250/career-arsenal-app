@@ -1,8 +1,8 @@
-import { MissingFts5Error } from "../src/db/database.ts";
+import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
-import { loadConfig } from "../src/server/config.ts";
+import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
@@ -19,13 +19,18 @@ try {
 
 let workspaceDb;
 try {
-  workspaceDb = openWorkspaceDatabase({
-    dataRoot: config.dataRoot,
-    engineDir: config.engineDir,
-  });
+  workspaceDb = openWorkspaceDatabase(
+    {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+    },
+    process.env,
+  );
 } catch (error) {
-  if (error instanceof MissingFts5Error) {
+  if (error instanceof MissingFts5Error || error instanceof UnsafeDataRootError) {
     console.error(error.message);
+  } else if (error instanceof DatabasePathError) {
+    console.error(error.safeMessage);
   } else {
     const code = systemCode(error);
     console.error(`Could not open the local database${code ? ` (${code})` : ""}.`);
@@ -46,7 +51,7 @@ const server = await startServer({
     liveHub,
     getStatus: () => ({
       ok: true,
-      live: !liveHub.closed,
+      live: !liveHub.closed && watcher.watchedCount > 0,
       dbReady: workspaceDb.db.isOpen,
       watchedCount: watcher.watchedCount,
       lastChangeAt: liveHub.lastChangeAt,

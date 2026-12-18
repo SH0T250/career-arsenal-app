@@ -1,28 +1,45 @@
-import { statSync, watch, type FSWatcher } from "node:fs";
-import { join, resolve } from "node:path";
+import { readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { systemCode } from "./app.ts";
 
 /** Default debounce window for collapsing rapid filesystem bursts into one refresh. */
 export const DEFAULT_DEBOUNCE_MS = 200;
 
-/** Workspace subdirectories watched recursively for live updates when they exist. */
+/** Maximum wait before firing a refresh during a continuous stream of writes. */
+export const DEFAULT_MAX_WAIT_MS = 1000;
+
+/** Safety bounds for guarded directory traversal. */
+const MAX_WATCH_DEPTH = 10;
+const MAX_WATCHERS = 256;
+
+/** Workspace subdirectories watched for live updates when they exist. */
 export const WATCHED_DIRS = ["data", "reports", "output", "modes"] as const;
 
 /** Root-level workspace files watched when present. */
 export const WATCHED_FILES = ["cv.md", "CLAUDE.md"] as const;
 
-const WATCHED_DIR_SET = new Set<string>(WATCHED_DIRS);
-const WATCHED_FILE_SET = new Set<string>(WATCHED_FILES);
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
+function normalizeName(name: string): string {
+  return CASE_INSENSITIVE_FS ? name.toLowerCase() : name;
+}
+
+const WATCHED_DIR_MAP = new Map<string, (typeof WATCHED_DIRS)[number]>(
+  WATCHED_DIRS.map((dir) => [normalizeName(dir), dir]),
+);
+const WATCHED_FILE_SET = new Set<string>(WATCHED_FILES.map(normalizeName));
 
 export interface WorkspaceWatcherOptions {
   dataRoot: string;
   debounceMs?: number;
+  maxWaitMs?: number;
   onChange: () => void;
 }
 
 export interface WorkspaceWatcher {
   /** Number of active filesystem watchers. */
   readonly watchedCount: number;
-  /** Stops all watchers and cancels any pending debounce timer. Safe to call twice. */
+  /** Stops all watchers and cancels any pending timers. Safe to call twice. */
   close: () => void;
 }
 
@@ -46,32 +63,52 @@ function dirIdentity(path: string): DirIdentity | null {
   }
 }
 
+function isDescendantPath(parent: string, candidate: string): boolean {
+  return candidate === parent || candidate.startsWith(parent + sep);
+}
+
 /** True when any path segment starts with a dot (e.g. .arsenal/arsenal.db-wal or .DS_Store). */
 export function hasHiddenSegment(filename: string): boolean {
   return filename.split(/[\\/]/).some((segment) => segment.startsWith("."));
 }
 
 /**
- * Watches the workspace folders under dataRoot using Node's built-in fs.watch.
- * Missing folders are skipped safely. Subdirectories are watched recursively,
- * hidden path segments such as .arsenal are ignored, and deleted/recreated
- * directories are reconciled by inode so updates never go stale.
+ * Watches workspace folders under dataRoot using guarded non-recursive fs.watch
+ * handles (avoiding Node Linux recursive watch EACCES crashes and Node 22.18
+ * atomic-replace inode stalls). Missing or unreadable folders are skipped
+ * safely, hidden segments are ignored, deleted/recreated directories are
+ * reconciled by inode, and bursts are debounced with a max-wait ceiling.
  */
 export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): WorkspaceWatcher {
   const root = resolve(options.dataRoot);
   const debounceMs = Math.max(0, options.debounceMs ?? DEFAULT_DEBOUNCE_MS);
+  const maxWaitMs = Math.max(debounceMs, options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS);
   const watchers = new Map<string, WatchedEntry>();
   let closed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const flush = (): void => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
+    }
+    if (maxWaitTimer !== undefined) {
+      clearTimeout(maxWaitTimer);
+      maxWaitTimer = undefined;
+    }
+    if (!closed) options.onChange();
+  };
 
   const schedule = (): void => {
     if (closed) return;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!closed) options.onChange();
-    }, debounceMs);
-    timer.unref();
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(flush, debounceMs);
+    debounceTimer.unref();
+    if (maxWaitTimer === undefined) {
+      maxWaitTimer = setTimeout(flush, maxWaitMs);
+      maxWaitTimer.unref();
+    }
   };
 
   const dropWatcher = (key: string): void => {
@@ -85,42 +122,88 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     }
   };
 
-  const reconcileSubdir = (name: string): void => {
-    if (closed) return;
-    const key = `dir:${name}`;
-    const dirPath = join(root, name);
+  const dropSubtree = (prefixPath: string): void => {
+    for (const key of [...watchers.keys()]) {
+      if (isDescendantPath(prefixPath, key)) dropWatcher(key);
+    }
+  };
+
+  const watchTree = (dirPath: string, depth: number): void => {
+    if (closed || depth > MAX_WATCH_DEPTH) return;
     const id = dirIdentity(dirPath);
-    const existing = watchers.get(key);
+    const existing = watchers.get(dirPath);
 
     if (id === null) {
-      if (existing) dropWatcher(key);
+      if (existing) dropSubtree(dirPath);
       return;
     }
-    if (existing && existing.identity.dev === id.dev && existing.identity.ino === id.ino) {
-      return;
-    }
-    if (existing) dropWatcher(key);
 
-    let watcher: FSWatcher;
+    const identityMatches =
+      existing !== undefined &&
+      existing.identity.dev === id.dev &&
+      existing.identity.ino === id.ino;
+
+    if (!identityMatches) {
+      if (existing) dropSubtree(dirPath);
+      if (watchers.size < MAX_WATCHERS) {
+        try {
+          const watcher = watch(dirPath, { persistent: false }, (_eventType, filename) => {
+            if (closed) return;
+            const name = typeof filename === "string" ? filename : null;
+            if (name !== null && hasHiddenSegment(name)) return;
+            if (name !== null) {
+              watchTree(join(dirPath, name), depth + 1);
+            } else {
+              watchTree(dirPath, depth);
+            }
+            schedule();
+          });
+          watcher.on("error", (error: unknown) => {
+            dropSubtree(dirPath);
+            const code = systemCode(error);
+            console.error(`Workspace watcher stopped${code ? ` (${code})` : ""}.`);
+          });
+          watchers.set(dirPath, { watcher, identity: id });
+        } catch {
+          // Unreadable or vanished directory: skip safely without crashing.
+          return;
+        }
+      }
+    }
+
+    let entries;
     try {
-      watcher = watch(dirPath, { persistent: false, recursive: true }, (_eventType, filename) => {
-        if (closed) return;
-        const rel = typeof filename === "string" ? filename : null;
-        if (rel !== null && hasHiddenSegment(rel)) return;
-        schedule();
-      });
+      entries = readdirSync(dirPath, { withFileTypes: true });
     } catch {
       return;
     }
-    watcher.on("error", () => dropWatcher(key));
-    watchers.set(key, { watcher, identity: id });
+    const liveChildDirs = new Set<string>();
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const childPath = join(dirPath, entry.name);
+      liveChildDirs.add(childPath);
+      watchTree(childPath, depth + 1);
+    }
+
+    // Prune any child watchers for subdirectories that no longer exist.
+    for (const key of [...watchers.keys()]) {
+      if (key === dirPath || !key.startsWith(dirPath + sep)) continue;
+      const rest = key.slice(dirPath.length + sep.length);
+      const topChild = rest.split(sep, 1)[0];
+      if (topChild && !liveChildDirs.has(join(dirPath, topChild))) {
+        dropWatcher(key);
+      }
+    }
   };
 
-  const reconcileAllSubdirs = (): void => {
-    for (const dir of WATCHED_DIRS) reconcileSubdir(dir);
+  const reconcileAllTopDirs = (): void => {
+    for (const dir of WATCHED_DIRS) {
+      watchTree(join(root, dir), 1);
+    }
   };
 
-  // Watch dataRoot non-recursively to detect root tracked files and watched dir create/delete/replace.
+  // Watch dataRoot non-recursively to detect tracked root files and watched dir create/delete/replace.
   const rootId = dirIdentity(root);
   if (rootId !== null) {
     try {
@@ -128,28 +211,34 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         if (closed) return;
         const name = typeof filename === "string" ? filename : null;
         if (name === null) {
-          reconcileAllSubdirs();
+          reconcileAllTopDirs();
           schedule();
           return;
         }
         if (hasHiddenSegment(name)) return;
-        if (WATCHED_DIR_SET.has(name)) {
-          reconcileSubdir(name);
+        const normalized = normalizeName(name);
+        const matchedDir = WATCHED_DIR_MAP.get(normalized);
+        if (matchedDir !== undefined) {
+          watchTree(join(root, name), 1);
           schedule();
           return;
         }
-        if (WATCHED_FILE_SET.has(name)) {
+        if (WATCHED_FILE_SET.has(normalized)) {
           schedule();
         }
       });
-      rootWatcher.on("error", () => dropWatcher("root"));
+      rootWatcher.on("error", (error: unknown) => {
+        dropWatcher("root");
+        const code = systemCode(error);
+        console.error(`Workspace root watcher stopped${code ? ` (${code})` : ""}.`);
+      });
       watchers.set("root", { watcher: rootWatcher, identity: rootId });
     } catch {
       // Unreadable root: skip safely instead of crashing startup.
     }
   }
 
-  reconcileAllSubdirs();
+  reconcileAllTopDirs();
 
   return {
     get watchedCount(): number {
@@ -158,9 +247,13 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     close(): void {
       if (closed) return;
       closed = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
+      if (debounceTimer !== undefined) {
+        clearTimeout(debounceTimer);
+        debounceTimer = undefined;
+      }
+      if (maxWaitTimer !== undefined) {
+        clearTimeout(maxWaitTimer);
+        maxWaitTimer = undefined;
       }
       for (const key of [...watchers.keys()]) {
         dropWatcher(key);

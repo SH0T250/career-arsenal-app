@@ -276,4 +276,26 @@ describe("live SSE hub and /api/status", () => {
     client.close();
     expect(wsDb.db.isOpen).toBe(false);
   });
+
+  it("handles reentrant close() from onBeforeClose without running hooks twice", async () => {
+    let beforeRuns = 0;
+    let afterRuns = 0;
+    const ref: { close?: () => Promise<void> } = {};
+    const handle = await startServer({
+      port: 0,
+      staticDir,
+      routes: appRoutes(repoRoot),
+      onBeforeClose: () => {
+        beforeRuns += 1;
+        void ref.close?.();
+      },
+      onAfterClose: () => {
+        afterRuns += 1;
+      },
+    });
+    ref.close = handle.close;
+    await handle.close();
+    expect(beforeRuns).toBe(1);
+    expect(afterRuns).toBe(1);
+  });
 });

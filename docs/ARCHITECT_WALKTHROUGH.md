@@ -707,7 +707,7 @@ This pull request builds the real-time local backbone so changes to workspace fi
 
 ### How to explain it in an interview
 
-- "We used standard Server-Sent Events over Node's built-in `http` and `fs.watch` with zero external packages, capping concurrent connections at 16, debouncing filesystem bursts to 200 ms, ignoring `.arsenal/` so SQLite WAL writes never loop, and draining open streams on `server.close()` so graceful shutdown stays under a second."
+- "We used standard Server-Sent Events over Node's built-in `http` and `fs.watch` with zero external packages, capping concurrent connections at 16, debouncing filesystem bursts to 200 ms, ignoring `.arsenal/` so SQLite WAL writes never loop, and draining open streams on `server.close()` so graceful shutdown finishes promptly instead of waiting for the full 5-second drain timeout."
 - "The browser client keeps the strict `default-src 'self'` CSP intact, uses capped exponential backoff if the local server restarts, and avoids stealing keyboard focus when a background refresh arrives while the user is interacting inside a form."
 
 ## PR 5. Applications and selected role

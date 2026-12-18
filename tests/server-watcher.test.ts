@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -179,6 +179,60 @@ describe("createWorkspaceWatcher", () => {
       await waitFor(() => calls >= 1, 3000);
       await new Promise((r) => setTimeout(r, 400));
       expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("keeps firing across repeated atomic file replacements (temp + rename)", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const target = join(dataDir, "applications.md");
+    writeFileSync(target, "# v0\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      for (let i = 1; i <= 4; i += 1) {
+        const before = calls;
+        const tmp = join(dataDir, `applications.tmp-${i}`);
+        writeFileSync(tmp, `# v${i}\n`);
+        renameSync(tmp, target);
+        await waitFor(() => calls > before);
+      }
+      expect(calls).toBeGreaterThanOrEqual(4);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("fires within maxWaitMs even during a continuous burst of writes", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 120,
+      maxWaitMs: 250,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        writeFileSync(join(dataDir, "stream.md"), `line ${i}\n`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(calls).toBeGreaterThanOrEqual(1);
     } finally {
       watcher.close();
     }

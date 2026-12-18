@@ -52,6 +52,8 @@ export interface ServerOptions {
 
 /** Requests that sent Expect: 100-continue, waiting for readJson to invite the body. */
 const awaitingContinue = new WeakMap<IncomingMessage, ServerResponse>();
+/** In-flight async request handler promises per server, awaited before post-drain cleanup. */
+const serverActiveHandlers = new WeakMap<Server, Set<Promise<void>>>();
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
@@ -196,13 +198,15 @@ export function createAppServer(options: ServerOptions): Server {
     const address = server.address();
     if (address !== null && typeof address === "object") port = address.port;
   });
+  const activeHandlers = new Set<Promise<void>>();
+  serverActiveHandlers.set(server, activeHandlers);
   const dispatch = (req: IncomingMessage, res: ServerResponse): void => {
     const draining = !server.listening;
     // Requests that finish during shutdown release their keep-alive socket at once.
     res.on("finish", () => {
       if (!server.listening) setImmediate(() => server.closeIdleConnections());
     });
-    handle(req, res, options, port, draining).catch((error: unknown) => {
+    const pending = handle(req, res, options, port, draining).catch((error: unknown) => {
       const known = asHttpError(error);
       if (!known) {
         // Fixed labels only: paths, messages, names, headers and bodies can all hold private text.
@@ -225,6 +229,8 @@ export function createAppServer(options: ServerOptions): Server {
         res.destroy();
       }
     });
+    activeHandlers.add(pending);
+    void pending.finally(() => activeHandlers.delete(pending));
   };
   server.on("request", dispatch);
   // With this listener Node no longer sends 100 Continue on its own: readJson does, after the gates.
@@ -265,8 +271,16 @@ export function startServer(
 ): Promise<RunningServer> {
   const server = createAppServer(options);
   let closed: Promise<void> | undefined;
-  const close = (): Promise<void> =>
-    (closed ??= (async () => {
+  const close = (): Promise<void> => {
+    if (closed) return closed;
+    let resolveDone!: () => void;
+    let rejectDone!: (error: unknown) => void;
+    // Cache the promise before invoking onBeforeClose so reentrant close() calls share it.
+    closed = new Promise<void>((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+    });
+    void (async () => {
       let hookError: unknown;
       if (options.onBeforeClose) {
         try {
@@ -275,9 +289,11 @@ export function startServer(
           hookError = error;
         }
       }
+      let closeError: unknown;
+      const graceMs = options.graceMs ?? 5000;
       try {
         await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
+          const timer = setTimeout(() => server.closeAllConnections(), graceMs);
           timer.unref();
           server.close((error) => {
             clearTimeout(timer);
@@ -286,17 +302,36 @@ export function startServer(
           });
           server.closeIdleConnections();
         });
-      } finally {
-        if (options.onAfterClose) {
-          try {
-            await options.onAfterClose();
-          } catch (error) {
-            hookError ??= error;
-          }
+      } catch (error) {
+        closeError = error;
+      }
+      // Wait briefly for any timed-out async handlers to settle before closing DB/resources.
+      const handlers = serverActiveHandlers.get(server);
+      if (handlers && handlers.size > 0) {
+        let waitTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.allSettled([...handlers]),
+          new Promise<void>((resolve) => {
+            waitTimer = setTimeout(resolve, Math.min(graceMs, 1000));
+            waitTimer.unref();
+          }),
+        ]).finally(() => {
+          if (waitTimer !== undefined) clearTimeout(waitTimer);
+        });
+      }
+      if (options.onAfterClose) {
+        try {
+          await options.onAfterClose();
+        } catch (error) {
+          hookError ??= error;
         }
       }
-      if (hookError !== undefined) throw hookError;
-    })());
+      const finalError = closeError ?? hookError;
+      if (finalError !== undefined) rejectDone(finalError);
+      else resolveDone();
+    })();
+    return closed;
+  };
   return new Promise((resolve, reject) => {
     const onStartError = (error: NodeJS.ErrnoException): void => {
       reject(error.code === "EADDRINUSE" ? new PortInUseError(options.port) : error);

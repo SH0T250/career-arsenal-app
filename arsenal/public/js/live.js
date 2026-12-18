@@ -3,8 +3,9 @@
 /**
  * Browser client for GET /api/events. Coordinates one shared EventSource across
  * same-origin tabs via BroadcastChannel + navigator.locks (avoiding HTTP/1.1
- * per-origin connection saturation), handles bfcache pause/resume, triggers a
- * catch-up refresh after disconnects, and avoids redundant live-region writes.
+ * per-origin connection saturation), handles bfcache pause/resume, reconciles
+ * missed changes on reconnect or tab handoff using the server's lastChangeAt,
+ * and avoids redundant live-region writes.
  */
 
 export const LIVE_EVENTS_URL = "/api/events";
@@ -54,6 +55,27 @@ function parseTimestamp(raw) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {string | null}
+ */
+function parseReadyLastChange(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "lastChangeAt" in parsed &&
+      typeof parsed.lastChangeAt === "string"
+    ) {
+      return parsed.lastChangeAt;
+    }
+  } catch {
+    // Ignore malformed frames.
+  }
+  return null;
+}
+
+/**
  * @param {unknown} value
  * @returns {value is LiveState}
  */
@@ -87,13 +109,17 @@ export function startLiveUpdates(options) {
   let retryTimer = null;
   let retryDelayMs = INITIAL_RETRY_MS;
   let isLeader = false;
+  let wasFollower = false;
   let hadDisconnect = false;
+  let needsBfcacheRefresh = false;
   let paused = false;
   let closed = false;
   /** @type {LiveState | null} */
   let currentState = null;
   /** @type {string | null} */
   let currentText = null;
+  /** @type {string | null} */
+  let lastSeenChangeAt = null;
 
   /**
    * @param {LiveState} state
@@ -120,6 +146,10 @@ export function startLiveUpdates(options) {
    * @param {boolean} [broadcast]
    */
   const emitRefresh = (reason, at, broadcast = false) => {
+    if (reason === "change") {
+      if (at === lastSeenChangeAt) return;
+      lastSeenChangeAt = at;
+    }
     options.statusEl.setAttribute("data-last-refresh", at);
     win.dispatchEvent(
       new CustomEvent(LIVE_REFRESH_EVENT, {
@@ -166,18 +196,31 @@ export function startLiveUpdates(options) {
     const next = new SourceCtor(LIVE_EVENTS_URL);
     source = next;
 
-    const markLive = () => {
+    next.addEventListener("open", () => {
       if (closed || paused || source !== next) return;
       retryDelayMs = INITIAL_RETRY_MS;
       setStatus("live", "Live (local)", true);
-      if (hadDisconnect) {
-        hadDisconnect = false;
-        emitRefresh("change", new Date().toISOString(), true);
-      }
-    };
+    });
 
-    next.addEventListener("open", markLive);
-    next.addEventListener("ready", markLive);
+    next.addEventListener("ready", (/** @type {Event} */ event) => {
+      if (closed || paused || source !== next) return;
+      retryDelayMs = INITIAL_RETRY_MS;
+      setStatus("live", "Live (local)", true);
+      const raw = event instanceof MessageEvent && typeof event.data === "string" ? event.data : "";
+      const serverLastChangeAt = parseReadyLastChange(raw);
+      const missedDuringHandoff =
+        wasFollower && serverLastChangeAt !== null && serverLastChangeAt !== lastSeenChangeAt;
+      wasFollower = false;
+      if (hadDisconnect || needsBfcacheRefresh || missedDuringHandoff) {
+        const broadcastCatchUp = hadDisconnect || missedDuringHandoff;
+        hadDisconnect = false;
+        needsBfcacheRefresh = false;
+        emitRefresh("change", serverLastChangeAt ?? new Date().toISOString(), broadcastCatchUp);
+      } else if (serverLastChangeAt !== null) {
+        lastSeenChangeAt = serverLastChangeAt;
+      }
+    });
+
     next.addEventListener("refresh", (/** @type {Event} */ event) => {
       if (closed || paused || source !== next) return;
       retryDelayMs = INITIAL_RETRY_MS;
@@ -186,6 +229,7 @@ export function startLiveUpdates(options) {
         event instanceof MessageEvent && typeof event.data === "string" ? event.data : "";
       emitRefresh("change", parseTimestamp(data), true);
     });
+
     next.addEventListener("error", () => {
       if (closed || paused || source !== next) return;
       hadDisconnect = true;
@@ -244,16 +288,17 @@ export function startLiveUpdates(options) {
         "text" in msg &&
         typeof msg.text === "string"
       ) {
+        wasFollower = true;
         setStatus(msg.state, msg.text);
-        if (msg.state === "live" && hadDisconnect) {
-          hadDisconnect = false;
+        if (msg.state === "live" && needsBfcacheRefresh) {
+          needsBfcacheRefresh = false;
           emitRefresh("change", new Date().toISOString());
-        } else if (msg.state === "reconnecting") {
-          hadDisconnect = true;
         }
         return;
       }
       if (type === "refresh" && "at" in msg && typeof msg.at === "string") {
+        wasFollower = true;
+        needsBfcacheRefresh = false;
         setStatus("live", "Live (local)");
         emitRefresh("change", msg.at);
       }
@@ -309,7 +354,7 @@ export function startLiveUpdates(options) {
   /** @param {PageTransitionEvent} event */
   const onPageShow = (event) => {
     if (closed || !event.persisted) return;
-    hadDisconnect = true;
+    needsBfcacheRefresh = true;
     startSession();
   };
 

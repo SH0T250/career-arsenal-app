@@ -124,6 +124,7 @@ let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
   // Defer re-rendering while keyboard focus is inside #view, then replay on focusout.
+  // PR 4 pages are static; PR 5+ will update data panels in place to preserve scroll/input state.
   const active = document.activeElement;
   if (active instanceof Node && view.contains(active)) {
     pendingRefresh = true;

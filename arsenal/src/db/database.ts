@@ -24,6 +24,21 @@ const locationSchema = z.union([
 
 const MAX_LINK_HOPS = 40;
 
+/**
+ * Typed path validation error with a path-free safeMessage for CLI output while
+ * keeping the detailed message for logs and tests.
+ */
+export class DatabasePathError extends Error {
+  readonly code: string;
+  readonly safeMessage: string;
+  constructor(code: string, message: string, safeMessage: string) {
+    super(message);
+    this.name = "DatabasePathError";
+    this.code = code;
+    this.safeMessage = safeMessage;
+  }
+}
+
 function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
     ? String((error as { code: unknown }).code)
@@ -64,14 +79,24 @@ function canonical(path: string): string {
     }
     if (isLink) {
       hops += 1;
-      if (hops > MAX_LINK_HOPS) throw new Error(`Too many links while resolving ${path}.`);
+      if (hops > MAX_LINK_HOPS) {
+        throw new DatabasePathError(
+          "ARSENAL_DB_TOO_MANY_LINKS",
+          `Too many links while resolving ${path}.`,
+          "Could not open the local database: the workspace path has too many symbolic links.",
+        );
+      }
       const target = readlinkSync(current);
       // The system applies ".." after following any link in front of it, but resolve() works on
       // text alone, so a target with ".." could be misjudged. Refuse it rather than guess.
       // A backslash only separates names on Windows; elsewhere it is part of a file name.
       const separators = process.platform === "win32" ? /[\\/]/ : /\//;
       if (target.split(separators).includes("..")) {
-        throw new Error(`The link ${current} points through "..", which cannot be checked safely.`);
+        throw new DatabasePathError(
+          "ARSENAL_DB_UNSAFE_LINK",
+          `The link ${current} points through "..", which cannot be checked safely.`,
+          'Could not open the local database: a workspace symbolic link points through "..".',
+        );
       }
       current = resolve(dirname(current), target);
       continue;
@@ -89,7 +114,11 @@ function assertNotAFile(path: string): void {
   for (;;) {
     try {
       if (!statSync(current).isDirectory()) {
-        throw new Error(`The data root ${path} is not a folder (${current} is a file).`);
+        throw new DatabasePathError(
+          "ARSENAL_DB_DATA_ROOT_IS_FILE",
+          `The data root ${path} is not a folder (${current} is a file).`,
+          "Could not open the local database: the configured data root points to a file instead of a folder.",
+        );
       }
       return;
     } catch (error) {
@@ -104,8 +133,10 @@ function assertNotAFile(path: string): void {
 /** Throws when `path` really lands inside `dir`, following links. */
 export function assertOutside(dir: string, path: string): void {
   if (isInside(dir, path)) {
-    throw new Error(
+    throw new DatabasePathError(
+      "ARSENAL_DB_INSIDE_ENGINE",
       `The database would land inside ${dir} (${path}), possibly through a link. Choose another location.`,
+      "Could not open the local database: the database path would land inside engine/. Choose another data root.",
     );
   }
 }

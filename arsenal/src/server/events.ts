@@ -125,7 +125,7 @@ export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
       req.once("close", cleanup);
       res.once("close", cleanup);
       res.once("error", cleanup);
-      writeChunk(res, 'event: ready\ndata: {"ok":true}\n\n');
+      writeChunk(res, `event: ready\ndata: ${JSON.stringify({ ok: true, lastChangeAt })}\n\n`);
     },
     broadcastRefresh(): void {
       if (closed) return;

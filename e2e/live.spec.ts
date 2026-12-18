@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
 import { startServer } from "../arsenal/src/server/app.ts";
@@ -122,7 +122,7 @@ test("shares one SSE stream across 6 tabs without stalling and relays live file 
     },
   });
 
-  const pages = [];
+  const pages: Page[] = [];
   try {
     for (let i = 0; i < 6; i += 1) {
       const p = await context.newPage();
@@ -149,9 +149,17 @@ test("shares one SSE stream across 6 tabs without stalling and relays live file 
       });
     }
 
-    // Closing the first tab hands leadership to a remaining tab automatically.
+    // Closing the first tab hands leadership to a remaining tab, and subsequent writes still propagate.
+    const beforeHandoff = await pages[1]!.locator("#live-status").getAttribute("data-last-refresh");
     await pages[0]!.close();
     await expect.poll(() => liveHub.clientCount, { timeout: 5000 }).toBe(1);
+    await pages[1]!.waitForTimeout(50);
+    writeFileSync(join(dataRoot, "data", "applications.md"), "# After handoff\n");
+    await expect
+      .poll(() => pages[1]!.locator("#live-status").getAttribute("data-last-refresh"), {
+        timeout: 5000,
+      })
+      .not.toBe(beforeHandoff ?? "");
     await expect(pages[1]!.locator("#live-status")).toHaveAttribute("data-state", "live");
   } finally {
     for (const p of pages) {
