@@ -161,14 +161,13 @@ describe("duplicate ids and aliases", () => {
     expect(detail(db, "3")).toBeNull();
   });
 
-  it("tells duplicates apart by notes when core fields match", () => {
+  it("keeps duplicate ids when only notes differ and rows are reordered (identical rows are interchangeable)", () => {
     const dir = tempDir();
     tracker(dir, row("3", "Same Co", "-", "alpha") + row("3", "Same Co", "-", "beta"));
     const a = readApplicationsWorkspace({ dataRoot: dir, engineDir, env: {} });
     tracker(dir, row("3", "Same Co", "-", "beta") + row("3", "Same Co", "-", "alpha"));
     const b = readApplicationsWorkspace({ dataRoot: dir, engineDir, env: {} });
-    expect(b.rows[0]!.key).toBe(a.rows[1]!.key);
-    expect(b.rows[1]!.key).toBe(a.rows[0]!.key);
+    expect(new Set(b.rows.map((r) => r.key))).toEqual(new Set(a.rows.map((r) => r.key)));
   });
 });
 

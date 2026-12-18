@@ -99,23 +99,24 @@ export function readBoundedFromFd(fd: number, maxBytes: number): Buffer {
 }
 
 /**
- * Reads at most maxBytes + 1 bytes from an opened descriptor. When the file is
- * longer, the extra byte marks it truncated and nothing beyond the cap is read.
+ * Reads at most maxBytes bytes from an opened descriptor. When the file is
+ * longer, it is marked truncated and nothing beyond the cap is read.
  */
 export function readPrefixFromFd(
   fd: number,
   maxBytes: number,
 ): { buf: Buffer; truncated: boolean } {
-  const limit = maxBytes + 1;
-  const out = Buffer.allocUnsafe(limit);
+  // Never reads more than maxBytes. Truncation is detected from the file size
+  // on the opened descriptor, so the file is never read past the cap.
+  const out = Buffer.allocUnsafe(maxBytes);
   let total = 0;
-  while (total < limit) {
-    const n = readSync(fd, out, total, limit - total, null);
+  while (total < maxBytes) {
+    const n = readSync(fd, out, total, maxBytes - total, null);
     if (n === 0) break;
     total += n;
   }
-  const truncated = total > maxBytes;
-  return { buf: out.subarray(0, Math.min(total, maxBytes)), truncated };
+  const truncated = total >= maxBytes && fstatSync(fd).size > maxBytes;
+  return { buf: out.subarray(0, total), truncated };
 }
 
 /**

@@ -137,6 +137,21 @@ export function resolveAppliedDate(
   return { appliedDate: null, appliedDateApprox: true };
 }
 
+const MAX_SEARCH_BODY = 5_000_000;
+
+/** Cuts text to maxLength UTF-16 units without leaving half of a character. */
+function capSearchText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let end = maxLength;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+function normalizeTarget(target: string | null): string {
+  return (target ?? "").trim().replace(/^(?:\.\.\/)+/, "");
+}
+
 function stripNul(text: string): string {
   return text.includes("\u0000") ? text.replaceAll("\u0000", "") : text;
 }
@@ -243,7 +258,7 @@ function syncLocked(
       )
       .all()) {
       const prev = previousReportSchema.parse(raw);
-      previous.set(prev.num + "\u0000" + (prev.report_target ?? ""), {
+      previous.set(prev.num + "\u0000" + normalizeTarget(prev.report_target), {
         file: prev.report_file,
         text: prev.report_text,
       });
@@ -288,7 +303,7 @@ function syncLocked(
         const prev =
           row.reportTarget === null
             ? undefined
-            : previous.get(row.num + "\u0000" + row.reportTarget);
+            : previous.get(row.num + "\u0000" + normalizeTarget(row.reportTarget));
         if (prev) {
           reportFile = prev.file;
           reportText = prev.text;
@@ -330,7 +345,6 @@ function syncLocked(
         docId,
       );
 
-      const title = stripNul(`${row.company} ${row.role}`).slice(0, 1000);
       const bodyParts = [
         row.notes,
         row.via,
@@ -339,7 +353,10 @@ function syncLocked(
         row.statusLabel ?? "",
         reportText ?? "",
       ].filter((part) => part.length > 0);
-      const body = stripNul(bodyParts.join("\n"));
+      // Keep the searchable copy within the search index limit, so one huge
+      // cell cannot fail the write and roll back the whole sync.
+      const body = capSearchText(stripNul(bodyParts.join("\n")), MAX_SEARCH_BODY);
+      const title = capSearchText(stripNul(`${row.company} ${row.role}`), 1000);
 
       upsertDocument(db, { docType: APPLICATION_DOC_TYPE, docId, title, body });
     }

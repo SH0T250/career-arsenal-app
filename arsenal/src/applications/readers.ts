@@ -6,8 +6,11 @@ import {
   engineTracker,
   isValidIsoDate,
   MAX_STATES_BYTES,
+  notRegularFileError,
   openForRead,
   parseCanonicalStates,
+  readBoundedFromFd,
+  tooLargeError,
   readPrefixFromFd,
   parseNumericScore,
   readRegularFile,
@@ -231,6 +234,47 @@ export function resolveConfinedTrackerPath(options: {
   return { kind: "ok", path: rootFile, exists: isPresent(rootFile) };
 }
 
+/**
+ * Reads a tracker or ledger that must really live inside the data root. The
+ * real path is checked, opened once without following a final link and without
+ * blocking on a named pipe, then confirmed on the opened descriptor: the real
+ * path is unchanged, the file is still inside the data root, and the descriptor
+ * is the same file as the path. A swap between the check and the open is refused.
+ */
+export function readConfinedRegularFile(
+  dataRoot: string,
+  filePath: string,
+  maxBytes: number,
+): Buffer {
+  const outside = (): NodeJS.ErrnoException =>
+    Object.assign(new Error("File is outside the data root or changed while opening"), {
+      code: "EOUTSIDE",
+    });
+  const realRoot = canonical(dataRoot);
+  const realFile = canonical(filePath);
+  const inside = (real: string): boolean =>
+    !sameRealPath(real, realRoot) && isRealPathInside(realRoot, real);
+  if (!inside(realFile)) throw outside();
+  const fd = openForRead(realFile, true);
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    if (!stats.isFile()) throw notRegularFileError();
+    const openedReal = realpathSync.native(realFile);
+    if (!sameRealPath(openedReal, realFile) || !inside(openedReal)) throw outside();
+    const pathId = identity(openedReal);
+    const fdId = { dev: stats.dev, ino: stats.ino };
+    if (pathId.ino !== 0n && fdId.ino !== 0n) {
+      if (!sameIdentity(pathId, fdId)) throw outside();
+    } else if (process.platform !== "win32") {
+      throw outside();
+    }
+    if (stats.size > BigInt(maxBytes)) throw tooLargeError();
+    return readBoundedFromFd(fd, maxBytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export interface ReportRead {
   relativePath: string;
   text: string;
@@ -305,7 +349,12 @@ function readReportSegments(
     // A report subfolder that cannot be read now keeps its stored copy.
     return { unreadable: true };
   }
-  if (!isRealPathInside(realReports, realFile)) return null;
+  try {
+    if (!isRealPathInside(realReports, realFile)) return null;
+  } catch (error) {
+    if (isMissing(error)) return null;
+    return { unreadable: true };
+  }
 
   let fd: number;
   try {
@@ -318,6 +367,24 @@ function readReportSegments(
     return { unreadable: true };
   }
   try {
+    return readOpenedReport(fd, realFile, reportsDir, reportsId, maxBytes);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    // A permission or I/O error while confirming the opened report keeps the stored copy.
+    return { unreadable: true };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readOpenedReport(
+  fd: number,
+  realFile: string,
+  reportsDir: string,
+  reportsId: Identity,
+  maxBytes: number,
+): ReportResult {
+  {
     const stats = fstatSync(fd, { bigint: true });
     if (!stats.isFile()) return null;
     // Confirm on the opened descriptor that this is still the checked file and
@@ -358,8 +425,6 @@ function readReportSegments(
       relativePath: "reports/" + relFromReports,
       text: decodeCapped(buf, truncated),
     };
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -458,8 +523,11 @@ function pdfIsReady(cell: string): boolean {
 }
 
 /**
- * Content fingerprint of a row: every stored field except its position in the
- * file and its report text. Used to tell rows that share a tracker number apart.
+ * Content fingerprint of a row, used to tell rows that share a tracker number
+ * apart. It uses only fields that rarely change (company, role, date, source,
+ * location, link), so editing status, notes, score, or the report link never
+ * changes a duplicate row's id. Values are compared exactly, apart from
+ * surrounding spaces, so rows that differ only by inner spacing stay distinct.
  */
 export function rowContentDigest(row: {
   num: number;
@@ -475,22 +543,9 @@ export function rowContentDigest(row: {
   reportLink: string | null;
   notes: string;
 }): string {
-  const norm = (part: string): string => part.trim().replace(/\s+/g, " ");
-  const content = [
-    row.date,
-    row.company,
-    row.via,
-    row.role,
-    row.location,
-    row.url,
-    row.scoreText,
-    row.statusRaw,
-    row.pdfReady ? "1" : "0",
-    row.reportLink ?? "",
-    row.notes,
-  ]
-    .map(norm)
-    .join("\u0000");
+  const content = JSON.stringify(
+    [row.company, row.role, row.date, row.via, row.location, row.url].map((part) => part.trim()),
+  );
   return createHash("sha256")
     .update(String(row.num) + "\u0000" + content)
     .digest("hex")
@@ -576,7 +631,11 @@ export function readApplicationsWorkspace(options: {
   } else if (!trackerRes.exists) {
     hash.update("tracker:missing\u0000");
   } else {
-    const trackerText = readRegularFile(trackerRes.path, MAX_TRACKER_BYTES).toString("utf8");
+    const trackerText = readConfinedRegularFile(
+      options.dataRoot,
+      trackerRes.path,
+      MAX_TRACKER_BYTES,
+    ).toString("utf8");
     trackerFound = true;
     hash.update("tracker:present\u0000");
     hash.update(trackerText);
@@ -584,14 +643,28 @@ export function readApplicationsWorkspace(options: {
 
     const lines = trackerText.split(/\r?\n/);
     const colmap = engineTracker.resolveColumns(lines);
+    // Only rows of the applications table count as issues. Other markdown tables
+    // in the same file are ignored. Without a detected header, the legacy layout
+    // applies and every table row is treated as part of the tracker.
+    const hasTrackerHeader = lines.some((l) => engineTracker.isHeaderRow(l.trim()));
+    let inTrackerTable = !hasTrackerHeader;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
       const trimmedLine = line.trim();
-      if (!trimmedLine.startsWith("|")) continue;
-      if (engineTracker.isSeparatorRow(trimmedLine) || engineTracker.isHeaderRow(trimmedLine)) {
+      if (!trimmedLine.startsWith("|")) {
+        // A blank line or any other line ends the applications table.
+        if (hasTrackerHeader) inTrackerTable = false;
         continue;
       }
+      if (engineTracker.isHeaderRow(trimmedLine)) {
+        inTrackerTable = true;
+        continue;
+      }
+      if (engineTracker.isSeparatorRow(trimmedLine)) {
+        continue;
+      }
+      if (!inTrackerTable) continue;
       const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
       const numCell = cells[colmap.num ?? 1] ?? "";
       // A row counts as a data row when its mapped # cell is a whole number.
@@ -624,7 +697,8 @@ export function readApplicationsWorkspace(options: {
           ? null
           : (engineTracker.firstLinkTarget(reportLink) ?? reportLink).trim();
       if (parsed.report && parsed.report !== "-" && parsed.report !== "\u2014") {
-        const cacheKey = parsed.report.trim();
+        // Key by the link target, not the label, so the same file is read once.
+        const cacheKey = reportTarget ?? parsed.report.trim();
         let report = reportCache.get(cacheKey);
         if (report === undefined) {
           report = readConfinedReport(options.dataRoot, parsed.report);
@@ -670,15 +744,19 @@ export function readApplicationsWorkspace(options: {
     }
     assignStableKeys(rows);
 
-    // Sibling status-log.tsv next to the active tracker file, by its real location.
-    const ledgerPath = join(dirname(canonical(trackerRes.path)), "status-log.tsv");
+    // Sibling status-log.tsv in the folder the tracker path names, as the engine does.
+    const ledgerPath = join(dirname(resolve(trackerRes.path)), "status-log.tsv");
     // The ledger must also really live inside the data root, so a link cannot
     // bring in a file from outside the workspace.
     if (isPresent(ledgerPath) && !isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
       issueCount += 1;
       hash.update("ledger:escaped\u0000");
     } else if (isPresent(ledgerPath)) {
-      const ledgerText = readRegularFile(ledgerPath, MAX_TRACKER_BYTES).toString("utf8");
+      const ledgerText = readConfinedRegularFile(
+        options.dataRoot,
+        ledgerPath,
+        MAX_TRACKER_BYTES,
+      ).toString("utf8");
       hash.update("ledger:present\u0000");
       hash.update(ledgerText);
       hash.update("\u0000");
