@@ -2,35 +2,97 @@
 
 <h1 align="center">Career Arsenal</h1>
 
+<p align="center"><b>A local-first job search command center.</b><br>Your tracker, resumes, and notes stay on your machine, and one War Room dashboard shows where every application stands.</p>
+
 <p align="center">
   <a href="https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge"></a>
-  <a href="https://github.com/SH0T250/career-arsenal-app/releases"><img alt="Release" src="https://img.shields.io/github/v/release/SH0T250/career-arsenal-app?label=Latest%20Release&style=for-the-badge"></a>
+  <img alt="Node.js 22.18 or newer" src="https://img.shields.io/badge/Node.js-22.18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge"></a>
 </p>
 
-A local-first job search command center. It keeps your tracker, resumes, and notes on your machine, and it gives you one place to see what needs attention.
+![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)
 
-![Career Arsenal screenshot placeholder](docs/screenshot-slot.svg)
-
-The picture above is a placeholder. A real screenshot, taken from fictional demo data, comes in a later release.
+<p align="center"><sub>The Applications page with a detail panel open. Every screenshot in this README uses the fictional data in <code>demo/</code>.</sub></p>
 
 ---
 
 ## Quick Start
 
-One-line installers come in a later release. Today, clone the repository and run it locally.
-
-You need [Node.js 22](https://nodejs.org/).
+You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer. Node 23 is not supported.
 
 ```bash
 git clone https://github.com/SH0T250/career-arsenal-app.git
 cd career-arsenal-app
-npm install
+npm ci
+```
+
+Start the War Room against the fictional demo workspace.
+
+**Linux, macOS, and Git Bash**
+
+```bash
+CAREER_OPS_ROOT=../demo npm start
+```
+
+**Windows PowerShell**
+
+```powershell
+$env:CAREER_OPS_ROOT = "../demo"
+npm start
+```
+
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777) and choose **Applications** in the left rail. Press Ctrl+C to stop.
+
+To use your own workspace instead, leave out `CAREER_OPS_ROOT` or point it at your folder. Set `PORT` to use a port other than 7777. See `.env.example`.
+
+> One-line installers and packaged downloads come with the first tagged release.
+
+---
+
+## What works today
+
+- **Applications page.** Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.
+- **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its evaluation report when one exists. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
+- **Live updates.** When a workspace file changes on disk, the open tab refreshes in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
+- **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
+- **Overview.** The War Room shell is in place. The pipeline summary and next actions arrive in a later pull request.
+- **Read-only API.** `GET /api/applications`, `GET /api/applications/detail`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
+- **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
+
+![Career Arsenal War Room Settings page with six accent colors](docs/assets/war-room-settings.png)
+
+<p align="center"><sub>The Settings page with the six War Room accents.</sub></p>
+
+---
+
+## Why local-first
+
+- **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
+- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in a git-ignored `.arsenal/` folder, and it can always be rebuilt from the files.
+- **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
+- **No accounts and no paid API keys.** Nothing to sign up for, and nothing is sent to a hosted service.
+- **Private by default.** Real resumes, trackers, databases, and `.env` files are ignored by git. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+
+---
+
+## Development
+
+```bash
 npm run check
 ```
 
-`npm run check` type-checks, lints, checks formatting, runs the tests, and runs the guards.
+`npm run check` type-checks, lints, checks formatting, runs the unit tests, and runs the guards.
 
-The imported engine is in `engine/`. `npm run check` reads it, because the demo test uses the engine's parser. When you want to run the engine itself, install its dependencies from that folder and point it at the fictional demo:
+Real-browser tests:
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+The first line downloads Chromium. On a fresh Linux machine, use `npx playwright install --with-deps chromium` to add the system libraries too.
+
+The imported engine lives in `engine/`. To run it against the fictional demo:
 
 ```bash
 cd engine
@@ -38,26 +100,7 @@ npm install --ignore-scripts
 CAREER_OPS_ROOT=../demo node stats.mjs
 ```
 
-Real resumes, trackers, and `.env` files stay out of git. See `.env.example` and `.gitignore`.
-
-### How to try it: the local server
-
-```bash
-npm start
-```
-
-Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port, or set `CAREER_OPS_ROOT` to point at a local workspace folder (such as `../demo`). The server listens on your own computer only, opens its local SQLite database at startup, watches workspace folders for live changes over `GET /api/events`, and shows a `Live (local)` status chip and `Refresh` button in the top bar alongside Overview and Settings. The other dashboard pages arrive in later releases.
-
-### Browser tests
-
-```bash
-npx playwright install chromium
-npm run test:e2e
-```
-
-The first line downloads Chromium. Run it again after a Playwright upgrade, because each version wants its own build. On a fresh Linux machine, use `npx playwright install --with-deps chromium` to add the system libraries too. `npm run test:e2e` starts the app on `127.0.0.1`, runs the real-browser tests in headless Chromium, and stops the app. `npm run check` does not need a browser.
-
-If you cloned before the `.gitattributes` file was added (it keeps line endings as LF), commit or stash any local changes first, then run these two commands after pulling (or clone again):
+If you cloned before the `.gitattributes` file was added (it keeps line endings as LF), commit or stash any local changes first, then run these two commands after pulling, or clone again:
 
 ```bash
 git rm --cached -r .
@@ -68,38 +111,30 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ---
 
-## Presets
+## Documentation
 
-Profile presets are placeholders in this foundation release. Later pull requests will wire them up. They are not comparable with each other until that work lands.
+- [Architect walkthrough](docs/ARCHITECT_WALKTHROUGH.md): a plain-English tour of every pull request, written for a reader who is new to GitHub.
+- [Security policy](SECURITY.md): how to report a vulnerability privately.
+- [Contributing](.github/CONTRIBUTING.md): how to build and develop.
+- [Repository settings](docs/REPO_SETTINGS.md): GitHub settings the owner applies by hand.
 
-| Preset     | What it is for                       |
-| ---------- | ------------------------------------ |
-| Career     | The primary career-track search      |
-| Gigs       | Short contracts and gig marketplaces |
-| Coord + AI | Coordination roles that use AI tools |
+## Project layout
 
----
-
-## What it is
-
-Career Arsenal is a private workspace for a job search:
-
-- A tracker, a pipeline, and scan notes, stored as plain files.
-- An imported local engine that already knows how to read those files.
-- Room for our own dashboard, added later, one module at a time, under `arsenal/`.
-- A `pro/` folder reserved for future paid modules. It has no license check and no payment code today.
-
-Your data stays on your computer. The foundation for a local SQLite search index is in place under a `.arsenal/` folder. Nothing is indexed or searchable in the app yet. Your files stay the source of truth, and git ignores the index. The repository ships a small fictional dataset in `demo/` so tests and examples never need a real resume.
+| Folder     | What it holds                                                                     |
+| ---------- | --------------------------------------------------------------------------------- |
+| `arsenal/` | The Career Arsenal server, dashboard, and scripts                                 |
+| `demo/`    | A small fictional job search used by tests, examples, and screenshots             |
+| `docs/`    | The walkthrough, repository settings, and images                                  |
+| `e2e/`     | Playwright browser tests                                                          |
+| `engine/`  | The imported local engine, kept unmodified                                        |
+| `pro/`     | Reserved for possible future paid modules. No license check or payment code today |
+| `tests/`   | Unit, server, and guard tests                                                     |
 
 ---
 
-## Build and develop
+## Roadmap
 
-See [CONTRIBUTING](.github/CONTRIBUTING.md).
-
-The long explanation of this foundation, written for a reader who is new to GitHub, is [docs/ARCHITECT_WALKTHROUGH.md](docs/ARCHITECT_WALKTHROUGH.md).
-
-Repository settings the owner still applies by hand are listed in [docs/REPO_SETTINGS.md](docs/REPO_SETTINGS.md).
+Career Arsenal is built one small pull request at a time. Next up is the Overview page with a pipeline summary. Later pull requests add profile tabs, interviews, job leads, documents, and more. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 
