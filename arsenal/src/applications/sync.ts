@@ -138,6 +138,7 @@ export function resolveAppliedDate(
 }
 
 const MAX_SEARCH_BODY = 5_000_000;
+const MAX_SEARCH_FIELD = 1_000_000;
 
 /** Cuts text to maxLength UTF-16 units without leaving half of a character. */
 function capSearchText(text: string, maxLength: number): string {
@@ -345,18 +346,22 @@ function syncLocked(
         docId,
       );
 
+      // Cap each field on its own, so one huge cell cannot crowd the others
+      // out of search.
       const bodyParts = [
-        row.notes,
+        capSearchText(row.notes, MAX_SEARCH_FIELD),
         row.via,
         row.location,
         row.statusRaw,
         row.statusLabel ?? "",
-        reportText ?? "",
+        capSearchText(reportText ?? "", MAX_SEARCH_FIELD),
       ].filter((part) => part.length > 0);
       // Keep the searchable copy within the search index limit, so one huge
       // cell cannot fail the write and roll back the whole sync.
       const body = capSearchText(stripNul(bodyParts.join("\n")), MAX_SEARCH_BODY);
-      const title = capSearchText(stripNul(`${row.company} ${row.role}`), 1000);
+      const title = stripNul(
+        `${capSearchText(row.company, 500)} ${capSearchText(row.role, 499)}`,
+      ).slice(0, 1000);
 
       upsertDocument(db, { docType: APPLICATION_DOC_TYPE, docId, title, body });
     }

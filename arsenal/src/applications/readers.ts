@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v4";
+export const SYNC_LOGIC_VERSION = "v5";
 
 export interface ParsedApplicationRow {
   /** Stable public id: the tracker number, or "num~hash" for a row sharing its number. */
@@ -643,8 +643,9 @@ export function readApplicationsWorkspace(options: {
 
     const lines = trackerText.split(/\r?\n/);
     const colmap = engineTracker.resolveColumns(lines);
-    // Only rows of the applications table count as issues. Other markdown tables
-    // in the same file are ignored. Without a detected header, the legacy layout
+    // Every valid tracker row is indexed, like the engine, even after a blank
+    // line or heading. Only rows of the applications table count as issues when
+    // their # cell is bad. Other markdown tables in the same file are ignored. Without a detected header, the legacy layout
     // applies and every table row is treated as part of the tracker.
     const hasTrackerHeader = lines.some((l) => engineTracker.isHeaderRow(l.trim()));
     let inTrackerTable = !hasTrackerHeader;
@@ -664,7 +665,6 @@ export function readApplicationsWorkspace(options: {
       if (engineTracker.isSeparatorRow(trimmedLine)) {
         continue;
       }
-      if (!inTrackerTable) continue;
       const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
       const numCell = cells[colmap.num ?? 1] ?? "";
       // A row counts as a data row when its mapped # cell is a whole number.
@@ -673,12 +673,12 @@ export function readApplicationsWorkspace(options: {
       if (!NUMBERED_CELL_RE.test(numCell)) {
         // Any other table row with a blank, letter, negative, or malformed #
         // cell is a data row with a bad number, and is counted as an issue.
-        issueCount += 1;
+        if (inTrackerTable) issueCount += 1;
         continue;
       }
       const parsed = engineTracker.parseTrackerRow(line, colmap);
       if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
-        issueCount += 1;
+        if (inTrackerTable) issueCount += 1;
         continue;
       }
       const canonicalStatus = resolveCanonicalState(parsed.status, states);
@@ -698,7 +698,9 @@ export function readApplicationsWorkspace(options: {
           : (engineTracker.firstLinkTarget(reportLink) ?? reportLink).trim();
       if (parsed.report && parsed.report !== "-" && parsed.report !== "\u2014") {
         // Key by the link target, not the label, so the same file is read once.
-        const cacheKey = reportTarget ?? parsed.report.trim();
+        const cacheKey =
+          (engineTracker.firstLinkTarget(parsed.report) === null ? "bare:" : "link:") +
+          (reportTarget ?? parsed.report.trim());
         let report = reportCache.get(cacheKey);
         if (report === undefined) {
           report = readConfinedReport(options.dataRoot, parsed.report);
@@ -752,17 +754,28 @@ export function readApplicationsWorkspace(options: {
       issueCount += 1;
       hash.update("ledger:escaped\u0000");
     } else if (isPresent(ledgerPath)) {
-      const ledgerText = readConfinedRegularFile(
-        options.dataRoot,
-        ledgerPath,
-        MAX_TRACKER_BYTES,
-      ).toString("utf8");
-      hash.update("ledger:present\u0000");
-      hash.update(ledgerText);
-      hash.update("\u0000");
-      const parsedLedger = parseStatusLogText(ledgerText, states);
-      events = parsedLedger.events;
-      issueCount += parsedLedger.issueCount;
+      let ledgerText: string | null;
+      try {
+        ledgerText = readConfinedRegularFile(
+          options.dataRoot,
+          ledgerPath,
+          MAX_TRACKER_BYTES,
+        ).toString("utf8");
+      } catch (error) {
+        // A dangling status-log.tsv link is an absent ledger, like the engine.
+        if (!isMissing(error)) throw error;
+        ledgerText = null;
+      }
+      if (ledgerText === null) {
+        hash.update("ledger:missing\u0000");
+      } else {
+        hash.update("ledger:present\u0000");
+        hash.update(ledgerText);
+        hash.update("\u0000");
+        const parsedLedger = parseStatusLogText(ledgerText, states);
+        events = parsedLedger.events;
+        issueCount += parsedLedger.issueCount;
+      }
     } else {
       hash.update("ledger:missing\u0000");
     }
