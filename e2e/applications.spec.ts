@@ -496,10 +496,18 @@ test("keeps Show more rows when an older background refresh lands afterwards", a
     await expect.poll(() => heldRefresh).toBe(true);
 
     // Show more while that refresh is still in flight, then release the refresh.
+    let settled = 0;
+    const countSettled = (req: { url: () => string }) => {
+      if (new URL(req.url()).pathname === "/api/applications") settled += 1;
+    };
+    page.on("requestfinished", countSettled);
+    page.on("requestfailed", countSettled);
     await showMoreBtn.click();
     await expect(page.locator("tr.apps-row")).toHaveCount(60);
+    // Show more canceled the held refresh, so the browser already dropped that request.
+    expect(settled).toBeGreaterThanOrEqual(2);
     gate.resolve();
-    await page.waitForTimeout(500);
+    await page.waitForLoadState("networkidle");
     await expect(page.locator("tr.apps-row")).toHaveCount(60);
   } finally {
     await env.close();
@@ -515,6 +523,7 @@ test("a failed refresh after Show more never strands the list or the Show more b
     const gate = deferred();
     let heldMore = false;
     let failRefresh = false;
+    let refreshFailures = 0;
     await page.route("**/api/applications?*", async (route) => {
       const url = new URL(route.request().url());
       if (url.searchParams.get("offset") === "50") {
@@ -524,6 +533,7 @@ test("a failed refresh after Show more never strands the list or the Show more b
         return;
       }
       if (failRefresh) {
+        refreshFailures += 1;
         await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
         return;
       }
@@ -546,8 +556,12 @@ test("a failed refresh after Show more never strands the list or the Show more b
     await expect(page.locator("tr.apps-row")).toHaveCount(100);
     await expect(showMoreBtn).toHaveAttribute("aria-disabled", "false");
     await expect(showMoreBtn).toContainText("Show more (100 of 110)");
-    await expect(showMoreBtn).toBeFocused();
+    // Clicking Refresh moved focus there, so Show more must not pull it back.
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeFocused();
     await expect(page.getByTestId("apps-loading")).toBeHidden();
+    // The deferred refresh replay really ran and really got the 500.
+    await expect.poll(() => refreshFailures).toBeGreaterThan(0);
+    await expect(showMoreBtn).toHaveAttribute("aria-disabled", "false");
 
     // A Show more failure is surfaced instead of failing silently.
     await page.route("**/api/applications?*", async (route) => {
@@ -587,16 +601,24 @@ test("Show more during the search debounce pages the query that produced the vis
     await expect(page.locator("tr.apps-row")).toHaveCount(50);
 
     // Type a search and click Show more before the 180 ms debounce fires.
-    await page.getByTestId("apps-search").fill("Company 0");
+    await page.getByTestId("apps-search").fill("Role 7");
     await page.getByTestId("apps-show-more").click();
     await expect.poll(() => moreRequests.length).toBeGreaterThan(0);
     expect(moreRequests[0]).toBe("");
 
     // The debounced search then replaces the list with its own results.
-    await expect(page.getByTestId("apps-search")).toHaveValue("Company 0");
+    await expect(page.getByTestId("apps-search")).toHaveValue("Role 7");
+    // Wait until the debounced search has replaced the list: exactly the first page
+    // of matches, and every visible company matches the typed query.
+    // "Role 7" matches only Role 7: exactly 1 row.
+    await expect(page.locator("tr.apps-row")).toHaveCount(1);
     await expect
-      .poll(async () => page.locator("tr.apps-row").count(), { timeout: 5000 })
-      .toBeLessThanOrEqual(50);
+      .poll(async () => {
+        const names = await page.locator("tr.apps-row").allTextContents();
+        return names.length === 1;
+      })
+      .toBe(true);
+    await expect(page.getByTestId("apps-show-more")).toBeHidden();
   } finally {
     await env.close();
   }
@@ -619,6 +641,9 @@ test("keeps more than 200 loaded rows across a live refresh and keeps Show more 
       await expect(page.locator("tr.apps-row")).toHaveCount(expected);
       await expect(showMoreBtn).toBeFocused();
     }
+    const idsBefore = await page
+      .locator("tr.apps-row")
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute("data-app-id")));
     await showMoreBtn.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("tr.apps-row")).toHaveCount(230);
@@ -627,7 +652,12 @@ test("keeps more than 200 loaded rows across a live refresh and keeps Show more 
     const focusedLink = await page.evaluate(
       () => document.activeElement?.getAttribute("data-app-link") ?? null,
     );
-    expect(focusedLink).not.toBeNull();
+    const idsAfter = await page
+      .locator("tr.apps-row")
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute("data-app-id")));
+    const firstNewId = idsAfter.find((id) => !idsBefore.includes(id));
+    expect(firstNewId).toBeDefined();
+    expect(focusedLink).toBe(firstNewId);
 
     const trackerPath = join(env.dataRoot, "data", "applications.md");
     const current = readFileSync(trackerPath, "utf8");
@@ -740,6 +770,193 @@ test("focuses the detail panel on an initial invalid deep link and clears a stal
     await page.getByRole("button", { name: "Refresh" }).click();
     await expect(page.getByTestId("apps-detail-not-found")).toBeVisible();
     await expect(page.locator('tr[data-app-id="1"]')).toHaveAttribute("data-selected", "false");
+  } finally {
+    await env.close();
+  }
+});
+
+test("mobile cards keep the hidden header sort buttons out of the Tab order", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(12) });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(12);
+    const headerButtons = page.locator(".apps-table thead .apps-sort-header");
+    expect(await headerButtons.count()).toBeGreaterThan(0);
+    for (const btn of await headerButtons.all()) {
+      await expect(btn).toHaveAttribute("tabindex", "-1");
+    }
+    const focusedHeader: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      await page.keyboard.press("Tab");
+      const info = await page.evaluate(() => {
+        const active = document.activeElement;
+        return active && active.closest(".apps-table thead") ? active.outerHTML : null;
+      });
+      if (info) focusedHeader.push(info);
+    }
+    expect(focusedHeader).toEqual([]);
+
+    // Widening back to the table layout restores the header buttons to the Tab order.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(headerButtons.first()).not.toHaveAttribute("tabindex", "-1");
+  } finally {
+    await env.close();
+  }
+});
+
+test("Show more recovers when a row is inserted between pages and the refresh fails", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(60) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let failRefresh = false;
+    let refreshFailures = 0;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (failRefresh && refreshFailures === 0 && !url.searchParams.has("offset")) {
+        refreshFailures += 1;
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+
+    // Insert a new newest row at the top of the sort order, and make refreshes fail.
+    failRefresh = true;
+    const trackerPath = join(env.dataRoot, "data", "applications.md");
+    const current = readFileSync(trackerPath, "utf8");
+    writeFileSync(
+      trackerPath,
+      `${current.trimEnd()}\n| 61 | 2026-12-15 | Inserted Top | Direct | Role 61 | 4.0/5 | Applied | no | - | Inserted |\n`,
+      "utf8",
+    );
+    await expect.poll(() => refreshFailures, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    await showMoreBtn.click();
+    await expect(page.locator("tr.apps-row").filter({ hasText: "Inserted Top" })).toHaveCount(1);
+    await expect(page.locator("tr.apps-row")).toHaveCount(61);
+    const ids = await page
+      .locator("tr.apps-row")
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute("data-app-id")));
+    expect(new Set(ids).size).toBe(61);
+  } finally {
+    await env.close();
+  }
+});
+
+test("Retry keeps keyboard focus inside the list and the detail panel", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(5) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let failList = true;
+    await page.route("**/api/applications?*", async (route) => {
+      if (failList) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(`${env.url}/#applications`);
+    const listRetry = page.getByTestId("apps-retry");
+    await expect(listRetry).toBeVisible();
+    failList = false;
+    await listRetry.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("tr.apps-row")).toHaveCount(5);
+    expect(
+      await page.evaluate(() => {
+        const pane = document.querySelector('[data-testid="apps-list-pane"]');
+        const active = document.activeElement;
+        return (
+          active !== document.body &&
+          (pane?.contains(active) || active?.id === "applications-heading")
+        );
+      }),
+    ).toBe(true);
+
+    let failDetail = true;
+    await page.route("**/api/applications/detail?*", async (route) => {
+      if (failDetail) {
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('a[data-app-link="1"]').click();
+    const detailRetry = page.getByTestId("apps-detail-retry");
+    await expect(detailRetry).toBeVisible();
+    failDetail = false;
+    await detailRetry.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("apps-detail-title")).toBeVisible();
+    await expect(detailRetry).toBeHidden();
+    expect(
+      await page.evaluate(() => {
+        const pane = document.querySelector('[data-testid="apps-detail-panel"]');
+        const active = document.activeElement;
+        return active !== document.body && Boolean(pane?.contains(active));
+      }),
+    ).toBe(true);
+  } finally {
+    await env.close();
+  }
+});
+
+test("Show more does not steal focus after the user moves to search", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const gate = deferred();
+    let held = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("offset") === "50") {
+        held = true;
+        await gate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    await showMoreBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => held).toBe(true);
+    await page.getByTestId("apps-search").focus();
+    gate.resolve();
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await expect(page.getByTestId("apps-search")).toBeFocused();
+  } finally {
+    await env.close();
+  }
+});
+
+test("a sort change during the search debounce does not reset a paged list later", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    await page.getByTestId("apps-search").fill("Company");
+    await page.getByTestId("apps-sort-dir").click();
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    await page.getByTestId("apps-show-more").click();
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await page.waitForTimeout(400);
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+
+    // Trailing whitespace alone does not reset pagination.
+    await page.getByTestId("apps-search").fill("Company ");
+    await page.waitForTimeout(400);
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
   } finally {
     await env.close();
   }

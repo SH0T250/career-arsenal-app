@@ -206,7 +206,14 @@ export function isValidListResponse(data) {
   if (typeof s.total !== "number" || typeof s.byStatus !== "object" || s.byStatus === null) {
     return false;
   }
-  return d.items.every((item) => isValidListItem(item));
+  const statesOk = d.states.every((state) => {
+    if (typeof state !== "object" || state === null) return false;
+    const st = /** @type {Record<string, unknown>} */ (state);
+    return (
+      typeof st.id === "string" && typeof st.label === "string" && typeof st.terminal === "boolean"
+    );
+  });
+  return statesOk && d.items.every((item) => isValidListItem(item));
 }
 
 /**

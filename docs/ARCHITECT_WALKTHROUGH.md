@@ -763,7 +763,15 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 - **Focus:** **Show more** uses `aria-disabled` instead of `disabled`, so keyboard focus stays on it while loading. On the last page, focus moves to the first newly added row. Initial invalid deep links focus the detail title after the page is attached, and if a refresh removes the focused control, focus falls back to the detail title or the page heading.
 - **Scroll:** The table's horizontal scroll is saved before the list pane is hidden behind the detail panel (720 to 959 px) and restored when the list reappears, even if a refresh rebuilt the table meanwhile.
 - **Contrast:** On selected rows, active status pills use the plain surface background, and terminal pills, low or unscored badges, and "None" report markers use the muted text color, keeping at least 4.5:1 contrast on all six accents.
-- **Validation:** List and detail responses are checked field by field before rendering.
+- **Validation:** List and detail responses are checked field by field before rendering, including rejecting `null` entries inside `states`.
+
+#### Review fixes (Round 4)
+
+- **Paging across tracker changes:** The page remembers the `syncedAt` stamp of the snapshot that produced the visible rows. If **Show more** gets a page from a newer sync, a page with overlapping ids, or no new rows while more matches remain, it rebuilds the expanded window from offset 0 instead of appending, so a row inserted between pages is never skipped. Multi-page background refreshes reload once from offset 0 if `syncedAt` changes mid-fetch.
+- **Mobile Tab order:** Below 720 px, where the table becomes stacked cards and the header is visually hidden, the header sort buttons get `tabindex="-1"`, so keyboard users never land on invisible controls. They return to the Tab order when the window widens.
+- **Focus:** Loading, empty, and error screens keep focus inside the list or detail panel, including after list or detail **Retry**, and fall back to the state card, detail title, or panel close button. **Show more** only restores focus if focus was still on it (or dropped to the page) when the response arrived, so it never pulls focus back from wherever the user moved.
+- **Search debounce:** Changing status, age, sort, direction, or clearing filters cancels the pending 180 ms search debounce and applies the trimmed search text, so an old timer never resets a paged list. Typing only leading or trailing spaces does not reload the list.
+- **Announcements:** The result count live region reports "Showing N of M" while the list is paged and includes the **Show more** error text.
 
 ## PR 6. Overview
 

@@ -273,3 +273,39 @@ describe("scoreGrade, statusTone, formatSyncTimestamp, and createRequestGuard", 
     expect(guard.isCurrent(second.seq)).toBe(false);
   });
 });
+
+describe("selected-row contrast rules and states validation", () => {
+  it("keeps selected-row text overrides for active, terminal, low, none, and None markers", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      new URL("../arsenal/public/css/applications.css", import.meta.url),
+      "utf8",
+    );
+    expect(css).toMatch(
+      /\.apps-row\[data-selected="true"\] \.apps-status-pill\[data-tone="active"\] \{\s*background: var\(--surface\);/,
+    );
+    const mutedBlock = css.slice(
+      css.indexOf('.apps-row[data-selected="true"] .apps-status-pill[data-tone="terminal"]'),
+    );
+    const rule = mutedBlock.slice(0, mutedBlock.indexOf("}"));
+    expect(rule).toContain('.apps-score-badge[data-tier="low"]');
+    expect(rule).toContain('.apps-score-badge[data-tier="none"]');
+    expect(rule).toContain(".apps-report-pill:not(.apps-report-yes)");
+    expect(rule).toContain("color: var(--muted);");
+  });
+
+  it("rejects null entries inside states", () => {
+    const base = {
+      ok: true,
+      trackerFound: true,
+      issues: 0,
+      total: 0,
+      matched: 0,
+      summary: { total: 0, byStatus: {} },
+      states: [{ id: "applied", label: "Applied", terminal: false }],
+      items: [],
+    };
+    expect(isValidListResponse(base)).toBe(true);
+    expect(isValidListResponse({ ...base, states: [null] })).toBe(false);
+  });
+});

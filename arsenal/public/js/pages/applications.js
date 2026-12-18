@@ -104,6 +104,16 @@ function el(doc, tag, className, text) {
 }
 
 /**
+ * @param {string} value
+ * @returns {string}
+ */
+function escapeAttr(value) {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replaceAll('"', '\\"');
+}
+
+/**
  * Captures a stable selector key for the currently focused element if it lives
  * inside container, so DOM updates can restore focus without dropping it.
  *
@@ -129,10 +139,7 @@ function captureFocusKey(doc, container) {
  */
 function restoreFocusKey(container, key) {
   if (key === null) return;
-  const escaped =
-    typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(key.value)
-      : key.value.replaceAll('"', '\\"');
+  const escaped = escapeAttr(key.value);
   const target = container.querySelector(`[${key.attr}="${escaped}"]`);
   if (target instanceof HTMLElement) {
     target.focus({ preventScroll: true });
@@ -215,6 +222,8 @@ export function mountApplications(doc, options = {}) {
   /** @type {string | null} */
   let moreError = null;
   let savedTableScrollLeft = 0;
+  /** @type {string | null} */
+  let loadedSyncedAt = null;
 
   let foregroundListInFlight = false;
   let backgroundListInFlight = false;
@@ -440,6 +449,65 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /**
+   * Restores list focus after a state card replaced the previous content.
+   * If the previously focused control is gone, focus the card itself.
+   *
+   * @param {FocusKey | null} focusKey
+   * @param {HTMLElement} card
+   */
+  function settleListFocus(focusKey, card) {
+    restoreFocusKey(listPane, focusKey);
+    if (focusKey === null || !focusWasLost()) return;
+    if (card.contains(doc.activeElement)) return;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+  }
+
+  function focusWasLost() {
+    const active = doc.activeElement;
+    return active === null || active === doc.body || active === doc.documentElement;
+  }
+
+  /**
+   * Keeps header sort buttons out of the Tab order while the table renders as
+   * stacked cards and the header is visually hidden (below 720 px).
+   */
+  function syncHeaderTabOrder() {
+    const view = doc.defaultView;
+    const cards =
+      view !== null && typeof view.matchMedia === "function"
+        ? view.matchMedia("(max-width: 719px)").matches
+        : false;
+    for (const btn of listPane.querySelectorAll(".apps-sort-header")) {
+      if (cards) {
+        if (doc.activeElement === btn) heading.focus({ preventScroll: true });
+        btn.setAttribute("tabindex", "-1");
+      } else {
+        btn.removeAttribute("tabindex");
+      }
+    }
+  }
+
+  /** @param {FocusKey | null} focusKey */
+  function settleDetailFocus(focusKey) {
+    if (pendingDetailFocus) {
+      focusDetailPanelEntry();
+      return;
+    }
+    restoreFocusKey(detailPane, focusKey);
+    // If a refresh removed the focused control (for example the job link or Retry),
+    // keep keyboard focus inside the panel instead of dropping it to <body>.
+    if (focusKey !== null && focusWasLost()) {
+      const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
+      if (titleEl instanceof HTMLElement) titleEl.focus({ preventScroll: true });
+      else {
+        const closeBtn = detailPane.querySelector('[data-testid="apps-detail-close"]');
+        if (closeBtn instanceof HTMLElement) closeBtn.focus({ preventScroll: true });
+      }
+    }
+  }
+
   function updateToolbarControls() {
     ageSelect.value = filters.age;
     sortSelect.value = filters.sort;
@@ -488,6 +556,7 @@ export function mountApplications(doc, options = {}) {
       btn.addEventListener("click", () => {
         const nextStatus = id === "" ? "" : filters.status === id ? "" : id;
         if (nextStatus === filters.status) return;
+        applyPendingSearch();
         filters = { ...filters, status: nextStatus };
         updateToolbarControls();
         renderStatusChips();
@@ -526,6 +595,19 @@ export function mountApplications(doc, options = {}) {
       nextText = `${total} ${total === 1 ? "application" : "applications"}`;
     } else {
       nextText = `${matched} of ${total} applications`;
+    }
+    // Announce how many rows are loaded once the list is paged.
+    if (
+      !listLoading &&
+      listError === null &&
+      trackerFound &&
+      items.length > 0 &&
+      items.length < matched
+    ) {
+      nextText += `. Showing ${items.length} of ${matched}`;
+    }
+    if (moreError !== null) {
+      nextText += `. ${moreError}`;
     }
     if (countText.textContent !== nextText) {
       countText.textContent = nextText;
@@ -569,6 +651,7 @@ export function mountApplications(doc, options = {}) {
    * @param {SortDir} defaultDir
    */
   function toggleColumnSort(key, defaultDir) {
+    applyPendingSearch();
     if (filters.sort === key) {
       filters = { ...filters, dir: filters.dir === "desc" ? "asc" : "desc" };
     } else {
@@ -596,6 +679,7 @@ export function mountApplications(doc, options = {}) {
         el(doc, "p", "apps-state-text", "Reading the local index..."),
       );
       listPane.replaceChildren(loading);
+      settleListFocus(focusKey, loading);
       return;
     }
 
@@ -634,6 +718,7 @@ export function mountApplications(doc, options = {}) {
         ),
       );
       listPane.replaceChildren(empty);
+      settleListFocus(focusKey, empty);
       return;
     }
 
@@ -650,6 +735,7 @@ export function mountApplications(doc, options = {}) {
         ),
       );
       listPane.replaceChildren(empty);
+      settleListFocus(focusKey, empty);
       return;
     }
 
@@ -822,6 +908,7 @@ export function mountApplications(doc, options = {}) {
     }
 
     listPane.replaceChildren(...nodes);
+    syncHeaderTabOrder();
     restoreTableScroll();
     restoreFocusKey(listPane, focusKey);
     keepListFocus(focusKey);
@@ -837,7 +924,6 @@ export function mountApplications(doc, options = {}) {
       });
       return;
     }
-    pendingDetailFocus = false;
     pendingDetailFocus = false;
     const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
     if (titleEl instanceof HTMLElement) {
@@ -902,8 +988,7 @@ export function mountApplications(doc, options = {}) {
       );
       panel.append(state);
       detailPane.replaceChildren(panel);
-      if (pendingDetailFocus) focusDetailPanelEntry();
-      else restoreFocusKey(detailPane, focusKey);
+      settleDetailFocus(focusKey);
       return;
     }
 
@@ -918,7 +1003,7 @@ export function mountApplications(doc, options = {}) {
       detailPane.replaceChildren(panel);
       // On narrow screens the focused row is hidden while loading, so move focus
       // into the panel now instead of leaving it on a hidden link.
-      if (pendingDetailFocus) focusDetailPanelEntry();
+      settleDetailFocus(focusKey);
       return;
     }
 
@@ -940,8 +1025,7 @@ export function mountApplications(doc, options = {}) {
       state.append(retry);
       panel.append(state);
       detailPane.replaceChildren(panel);
-      if (pendingDetailFocus) focusDetailPanelEntry();
-      else restoreFocusKey(detailPane, focusKey);
+      settleDetailFocus(focusKey);
       return;
     }
 
@@ -1090,21 +1174,7 @@ export function mountApplications(doc, options = {}) {
       if (node instanceof HTMLElement && left > 0) node.scrollLeft = left;
     }
 
-    if (pendingDetailFocus) {
-      focusDetailPanelEntry();
-    } else {
-      restoreFocusKey(detailPane, focusKey);
-      // If a refresh removed the focused control (for example the job link),
-      // keep keyboard focus inside the panel instead of dropping it to <body>.
-      const active = doc.activeElement;
-      if (
-        focusKey !== null &&
-        (active === null || active === doc.body || active === doc.documentElement)
-      ) {
-        const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
-        if (titleEl instanceof HTMLElement) titleEl.focus({ preventScroll: true });
-      }
-    }
+    settleDetailFocus(focusKey);
   }
 
   // --- Data fetching ---
@@ -1138,12 +1208,29 @@ export function mountApplications(doc, options = {}) {
    * @returns {Promise<ApplicationsListResponse | null>}
    */
   async function fetchListRange(activeFilters, targetCount, signal) {
+    // Pages are separate HTTP requests, so a sync between them can shift rows.
+    // If syncedAt changes mid-fetch, reload from offset 0 once.
+    let result = await fetchListRangeOnce(activeFilters, targetCount, signal);
+    if (result !== null && result.drifted) {
+      result = await fetchListRangeOnce(activeFilters, targetCount, signal);
+    }
+    return result === null ? null : result.payload;
+  }
+
+  /**
+   * @param {ApplicationsFilterState} activeFilters
+   * @param {number} targetCount
+   * @param {AbortSignal} signal
+   * @returns {Promise<{ payload: ApplicationsListResponse, drifted: boolean } | null>}
+   */
+  async function fetchListRangeOnce(activeFilters, targetCount, signal) {
     /** @type {ApplicationsListResponse | null} */
     let firstPayload = null;
     /** @type {ApplicationListItem[]} */
     const collected = [];
     const seen = new Set();
     let offset = 0;
+    let drifted = false;
 
     while (offset < targetCount) {
       const pageSize = Math.min(MAX_PAGE_LIMIT, targetCount - offset);
@@ -1156,18 +1243,22 @@ export function mountApplications(doc, options = {}) {
       const raw = await response.json();
       if (!isValidListResponse(raw)) return null;
       if (firstPayload === null) firstPayload = raw;
+      else if (raw.syncedAt !== firstPayload.syncedAt) drifted = true;
+      let added = 0;
       for (const item of raw.items) {
         if (!seen.has(item.id)) {
           seen.add(item.id);
           collected.push(item);
+          added += 1;
         }
       }
+      if (raw.items.length > 0 && added === 0 && collected.length < raw.matched) drifted = true;
       if (raw.items.length < pageSize || collected.length >= raw.matched) break;
       offset += raw.items.length;
     }
 
     if (firstPayload === null) return null;
-    return { ...firstPayload, items: collected };
+    return { payload: { ...firstPayload, items: collected }, drifted };
   }
 
   /** @param {{ background: boolean }} opts */
@@ -1251,6 +1342,7 @@ export function mountApplications(doc, options = {}) {
       }
       items = payload.items;
       loadedQueryKey = requestQueryKey;
+      loadedSyncedAt = payload.syncedAt;
       appliedFilters = { ...requestFilters };
       moreError = null;
       listLoading = false;
@@ -1345,13 +1437,36 @@ export function mountApplications(doc, options = {}) {
         return;
       }
       const seen = new Set(items.map((item) => item.id));
-      for (const next of payload.items) {
-        if (!seen.has(next.id)) items.push(next);
+      const added = payload.items.filter((next) => !seen.has(next.id)).length;
+      const overlap = added < payload.items.length;
+      const drifted = payload.syncedAt !== loadedSyncedAt;
+      const stalled = added === 0 && items.length < payload.matched;
+      if (drifted || stalled || (overlap && items.length + added < payload.matched)) {
+        // The tracker changed between pages, so offsets no longer line up.
+        // Rebuild the expanded window from offset 0 instead of appending.
+        const rebuilt = await fetchListRange(requestFilters, items.length + DEFAULT_LIMIT, signal);
+        if (destroyed || !moreGuard.isCurrent(seq) || loadedQueryKey !== expectedQueryKey) return;
+        if (rebuilt === null) {
+          failed = true;
+          return;
+        }
+        items = rebuilt.items;
+        matched = rebuilt.matched;
+        total = rebuilt.total;
+        summary = rebuilt.summary;
+        loadedSyncedAt = rebuilt.syncedAt;
+        syncedAt = rebuilt.syncedAt;
+        lastListSnapshot = null;
+      } else {
+        for (const next of payload.items) {
+          if (!seen.has(next.id)) items.push(next);
+        }
+        matched = payload.matched;
+        total = payload.total;
+        summary = payload.summary;
+        loadedSyncedAt = payload.syncedAt;
+        lastListSnapshot = null;
       }
-      matched = payload.matched;
-      total = payload.total;
-      summary = payload.summary;
-      lastListSnapshot = null;
     } catch (error) {
       if (isAbortError(error)) return;
       if (!moreGuard.isCurrent(seq)) return;
@@ -1361,8 +1476,17 @@ export function mountApplications(doc, options = {}) {
         loadingMore = false;
         if (failed) moreError = "Could not load more applications. Try again.";
         if (!destroyed && loadedQueryKey === expectedQueryKey) {
+          // Check before the re-render, which may itself move focus to a fallback.
+          const activeBeforeRender = doc.activeElement;
+          const stillHere =
+            hadFocus &&
+            (activeBeforeRender === moreBtnBefore ||
+              activeBeforeRender === null ||
+              activeBeforeRender === doc.body ||
+              activeBeforeRender === doc.documentElement);
           renderList();
-          if (hadFocus) {
+          // Only move focus if the user has not moved it elsewhere meanwhile.
+          if (stillHere) {
             const btn = listPane.querySelector('[data-testid="apps-show-more"]');
             if (btn instanceof HTMLElement) {
               btn.focus({ preventScroll: true });
@@ -1372,7 +1496,7 @@ export function mountApplications(doc, options = {}) {
               const link =
                 firstNew === undefined
                   ? null
-                  : listPane.querySelector(`a[data-app-link="${CSS.escape(firstNew.id)}"]`);
+                  : listPane.querySelector(`a[data-app-link="${escapeAttr(firstNew.id)}"]`);
               if (link instanceof HTMLElement) link.focus({ preventScroll: true });
               else heading.focus({ preventScroll: true });
             }
@@ -1503,10 +1627,7 @@ export function mountApplications(doc, options = {}) {
       const focusTargetId = lastClosedId ?? prevCanonical ?? prevId;
       lastClosedId = null;
       if (focusTargetId !== null) {
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(focusTargetId)
-            : focusTargetId.replaceAll('"', '\\"');
+        const escaped = escapeAttr(focusTargetId);
         const link = listPane.querySelector(`a[data-app-link="${escaped}"]`);
         if (link instanceof HTMLElement) {
           // preventScroll keeps the table's horizontal position when the list reappears.
@@ -1539,11 +1660,29 @@ export function mountApplications(doc, options = {}) {
   }
 
   // --- Event listeners ---
+  function cancelSearchTimer() {
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+  }
+
+  /** Applies the typed search to other filter changes and drops its pending debounce. */
+  function applyPendingSearch() {
+    cancelSearchTimer();
+    filters = { ...filters, q: searchInput.value.trim() };
+  }
+
   searchInput.addEventListener("input", () => {
-    const nextQ = searchInput.value;
+    const nextQ = searchInput.value.trim();
+    // Trailing or leading whitespace alone does not change the query.
+    if (nextQ === filters.q.trim()) {
+      if (searchTimer !== null && nextQ === appliedFilters.q.trim()) cancelSearchTimer();
+      return;
+    }
     filters = { ...filters, q: nextQ };
     updateToolbarControls();
-    if (searchTimer !== null) clearTimeout(searchTimer);
+    cancelSearchTimer();
     searchTimer = setTimeout(() => {
       searchTimer = null;
       void loadList({ background: false });
@@ -1552,10 +1691,8 @@ export function mountApplications(doc, options = {}) {
 
   searchInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
-      if (searchTimer !== null) {
-        clearTimeout(searchTimer);
-        searchTimer = null;
-      }
+      cancelSearchTimer();
+      filters = { ...filters, q: searchInput.value.trim() };
       void loadList({ background: false });
     }
   });
@@ -1563,6 +1700,7 @@ export function mountApplications(doc, options = {}) {
   ageSelect.addEventListener("change", () => {
     const val = ageSelect.value;
     if (val === "all" || val === "7d" || val === "30d") {
+      applyPendingSearch();
       filters = { ...filters, age: val };
       updateToolbarControls();
       void loadList({ background: false });
@@ -1578,6 +1716,7 @@ export function mountApplications(doc, options = {}) {
       val === "status" ||
       val === "num"
     ) {
+      applyPendingSearch();
       filters = { ...filters, sort: val };
       updateToolbarControls();
       void loadList({ background: false });
@@ -1585,6 +1724,7 @@ export function mountApplications(doc, options = {}) {
   });
 
   dirButton.addEventListener("click", () => {
+    applyPendingSearch();
     filters = { ...filters, dir: filters.dir === "desc" ? "asc" : "desc" };
     updateToolbarControls();
     void loadList({ background: false });
@@ -1606,6 +1746,13 @@ export function mountApplications(doc, options = {}) {
     closeDetail();
   };
   doc.addEventListener("keydown", onKeyDown);
+
+  const mobileCardsQuery =
+    doc.defaultView !== null && typeof doc.defaultView.matchMedia === "function"
+      ? doc.defaultView.matchMedia("(max-width: 719px)")
+      : null;
+  const onMobileCardsChange = () => syncHeaderTabOrder();
+  mobileCardsQuery?.addEventListener("change", onMobileCardsChange);
 
   // --- Initial mount ---
   updateToolbarControls();
@@ -1645,6 +1792,7 @@ export function mountApplications(doc, options = {}) {
       detailGuard.cancel();
       statesGuard.cancel();
       doc.removeEventListener("keydown", onKeyDown);
+      mobileCardsQuery?.removeEventListener("change", onMobileCardsChange);
     },
   };
 }
