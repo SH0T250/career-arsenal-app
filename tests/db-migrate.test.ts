@@ -414,7 +414,13 @@ describe("migrate", () => {
     const first = migrate(db);
     expect(first.applied).toEqual(loadMigrations().map((m) => m.id));
     expect(tableNames(db)).toEqual(
-      expect.arrayContaining(["meta", "schema_migrations", "search_index"]),
+      expect.arrayContaining([
+        "meta",
+        "schema_migrations",
+        "search_index",
+        "applications",
+        "status_events",
+      ]),
     );
     const appliedAt = db.prepare("SELECT applied_at FROM schema_migrations WHERE id = 1").get();
     expect(String(appliedAt?.applied_at)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
@@ -494,7 +500,7 @@ describe("migrate", () => {
     db.exec(
       "INSERT INTO search_index (doc_type, doc_id, title, body) VALUES ('note', 'old', 'Old', 'kept text');",
     );
-    expect(migrate(db, shipped).applied).toEqual([2]);
+    expect(migrate(db, shipped.slice(0, 2)).applied).toEqual([2]);
     const row = db.prepare("SELECT d.doc_type, d.doc_id FROM search_docs d").get();
     expect(row?.doc_type).toBe("note");
     expect(row?.doc_id).toBe("old");
@@ -564,7 +570,9 @@ describe("migrate", () => {
     db.exec(
       "INSERT INTO main.search_index (doc_type, doc_id, title, body) VALUES ('note', 'old', 'Old', 'kept text');",
     );
-    expect(migrate(db, [shadowed, ...shipped.slice(1)]).applied).toEqual([2]);
+    expect(migrate(db, [shadowed, ...shipped.slice(1)]).applied).toEqual(
+      shipped.slice(1).map((m) => m.id),
+    );
     expect(db.prepare("SELECT count(*) AS n FROM main.search_docs").get()?.n).toBe(1);
     expect(db.prepare("SELECT count(*) AS n FROM temp.search_docs").get()?.n).toBe(0);
     // The search helpers also use main, not the temp copy.

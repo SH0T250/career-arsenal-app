@@ -1,3 +1,5 @@
+import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
+import { syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
@@ -6,6 +8,8 @@ import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
+import { realpathSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -38,17 +42,80 @@ try {
   process.exit(1);
 }
 
+const syncWorkspace = (): void => {
+  if (!workspaceDb.db.isOpen) return;
+  try {
+    const result = syncApplications(workspaceDb.db, {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+    });
+    if (result.error === "read_failed") {
+      console.error(
+        `Applications index sync could not read the workspace${result.errorCode ? ` (${result.errorCode})` : ""}; keeping the last good index.`,
+      );
+    }
+  } catch (error) {
+    const code = systemCode(error);
+    console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
+  }
+};
+
 const liveHub = createLiveHub();
+// Watch first, then build the index, so a change made during startup is not missed.
+// Also watch the folder that holds the tracker (and its sibling ledger), which
+// can be outside data/ when CAREER_OPS_TRACKER points elsewhere in the data root.
+function trackerWatchTargets(
+  dataRoot: string,
+  engineDir: string,
+): { dirs: string[]; rootFiles: string[] } {
+  try {
+    const resolved = resolveConfinedTrackerPath({ dataRoot, engineDir });
+    if (resolved.kind !== "ok") return { dirs: [], rootFiles: [] };
+    // Watch both the folder the tracker path names and the real folder it
+    // points to, because the ledger is read from the real folder.
+    const written = dirname(resolved.path);
+    let real = written;
+    try {
+      real = resolved.exists ? dirname(realpathSync.native(resolved.path)) : written;
+    } catch {
+      real = written;
+    }
+    const root = resolve(dataRoot);
+    const dirs = [written, real];
+    const rootFiles: string[] = [];
+    for (const dir of dirs) {
+      if (dir === root) {
+        rootFiles.push(basename(resolved.path), "status-log.tsv");
+      }
+    }
+    return { dirs, rootFiles };
+  } catch {
+    return { dirs: [], rootFiles: [] };
+  }
+}
+
+const trackerWatch = trackerWatchTargets(config.dataRoot, config.engineDir);
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
-  onChange: () => liveHub.broadcastRefresh(),
+  extraDirs: trackerWatch.dirs,
+  extraRootFiles: trackerWatch.rootFiles,
+  onChange: () => {
+    syncWorkspace();
+    liveHub.broadcastRefresh();
+  },
 });
+
+// Initial index build before accepting HTTP traffic.
+syncWorkspace();
 
 const server = await startServer({
   port: config.port,
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    applications: {
+      db: workspaceDb.db,
+    },
     getStatus: () => ({
       ok: true,
       live: !liveHub.closed && watcher.watchedCount > 0,
