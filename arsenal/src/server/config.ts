@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { canonical } from "../db/database.ts";
 import { z } from "zod";
 
 /** The one place that reads the environment for the server. */
@@ -67,31 +68,13 @@ function claudePluginsRoots(env: NodeJS.ProcessEnv): string[] {
   return roots;
 }
 
-function realSpelling(path: string): string | null {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    // Path does not exist yet: resolve its nearest existing ancestor.
-  }
-  const missing: string[] = [];
-  let current = resolve(path);
-  for (;;) {
-    const parent = dirname(current);
-    if (parent === current) return null;
-    missing.unshift(basename(current));
-    current = parent;
-    try {
-      return join(realpathSync.native(current), ...missing);
-    } catch {
-      // Keep walking up.
-    }
-  }
-}
-
 function spellings(path: string): string[] {
   const out = [resolve(path)];
-  const real = realSpelling(path);
-  if (real) out.push(real);
+  try {
+    out.push(canonical(path));
+  } catch {
+    // If canonicalization fails on an unreadable ancestor, keep the resolved spelling.
+  }
   return process.platform === "win32" ? out.map((entry) => entry.toLowerCase()) : out;
 }
 

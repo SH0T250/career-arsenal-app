@@ -1,14 +1,37 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Playwright webServer wrapper: allocates a unique temp CAREER_OPS_ROOT per run,
- * starts serve.ts inside it, forwards termination signals, and deletes the temp
- * folder only AFTER serve.ts exits (avoiding Windows EBUSY on open SQLite files).
+ * Playwright webServer wrapper: sweeps stale e2e temp workspaces from any
+ * prior force-killed Windows run, allocates a unique temp CAREER_OPS_ROOT,
+ * starts serve.ts inside it, forwards termination signals, and deletes the
+ * temp folder only AFTER serve.ts exits (avoiding Windows EBUSY on SQLite).
  */
-const tempRoot = mkdtempSync(join(tmpdir(), "career-arsenal-e2e-"));
+const TEMP_PREFIX = "career-arsenal-e2e-";
+const STALE_MS = 60 * 60 * 1000;
+
+function sweepStaleTempDirs(): void {
+  const base = tmpdir();
+  const cutoff = Date.now() - STALE_MS;
+  try {
+    for (const name of readdirSync(base)) {
+      if (!name.startsWith(TEMP_PREFIX)) continue;
+      const full = join(base, name);
+      try {
+        if (statSync(full).mtimeMs < cutoff) rmSync(full, { recursive: true, force: true });
+      } catch {
+        // Skip busy or vanished entries.
+      }
+    }
+  } catch {
+    // Ignore temp dir listing errors.
+  }
+}
+
+sweepStaleTempDirs();
+const tempRoot = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
 mkdirSync(join(tempRoot, "data"), { recursive: true });
 
 const child = spawn(process.execPath, ["arsenal/scripts/serve.ts"], {
@@ -36,7 +59,7 @@ process.on("SIGTERM", () => forward("SIGTERM"));
 
 child.on("exit", (code) => {
   cleanup();
-  process.exit(code ?? 0);
+  process.exit(code ?? 1);
 });
 
 child.on("error", () => {

@@ -312,8 +312,8 @@ export function startServer(
         await Promise.race([
           Promise.allSettled([...handlers]),
           new Promise<void>((resolve) => {
+            // Keep referenced until cleared so Node cannot exit before onAfterClose runs.
             waitTimer = setTimeout(resolve, Math.min(graceMs, 1000));
-            waitTimer.unref();
           }),
         ]).finally(() => {
           if (waitTimer !== undefined) clearTimeout(waitTimer);

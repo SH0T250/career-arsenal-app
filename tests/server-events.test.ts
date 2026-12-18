@@ -110,6 +110,18 @@ describe("live SSE hub and /api/status", () => {
 
     const openClients: SseClient[] = [];
     try {
+      const badOrigin = await rawRequest(server.port, {
+        path: "/api/events",
+        headers: { Origin: "http://evil.example:9999" },
+      });
+      expect(badOrigin.status).toBe(403);
+
+      const badFetchSite = await rawRequest(server.port, {
+        path: "/api/events",
+        headers: { "Sec-Fetch-Site": "cross-site" },
+      });
+      expect(badFetchSite.status).toBe(403);
+
       const badHost = await rawRequest(server.port, {
         path: "/api/events",
         headers: { Host: "evil.example:7777" },
@@ -175,6 +187,7 @@ describe("live SSE hub and /api/status", () => {
     let destroyed = false;
     let buffered = 0;
     const fakeReq = {
+      headers: {},
       socket: { setTimeout: () => undefined },
       once: () => undefined,
     } as unknown as IncomingMessage;

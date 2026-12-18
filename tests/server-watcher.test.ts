@@ -122,7 +122,7 @@ describe("createWorkspaceWatcher", () => {
       expect(watcher.watchedCount).toBe(1); // root only
       const reportsDir = join(root, "reports");
       mkdirSync(reportsDir);
-      await waitFor(() => watcher.watchedCount === 2);
+      await waitFor(() => watcher.watchedCount === 2 && calls >= 1);
 
       const before = calls;
       writeFileSync(join(reportsDir, "001.md"), "# Report\n");
@@ -202,7 +202,8 @@ describe("createWorkspaceWatcher", () => {
     try {
       for (let i = 1; i <= 4; i += 1) {
         const before = calls;
-        const tmp = join(dataDir, `applications.tmp-${i}`);
+        // Dot-prefixed temp file is ignored by hasHiddenSegment, so only renameSync can fire onChange.
+        const tmp = join(dataDir, `.applications.tmp-${i}`);
         writeFileSync(tmp, `# v${i}\n`);
         renameSync(tmp, target);
         await waitFor(() => calls > before);

@@ -60,7 +60,7 @@ function isMissing(error: unknown): boolean {
  * "does not exist" is treated as missing; any other failure, such as a
  * permission error or a link loop, is thrown instead of guessed around.
  */
-function canonical(path: string): string {
+export function canonical(path: string): string {
   const tail: string[] = [];
   let current = resolve(path);
   let hops = 0;

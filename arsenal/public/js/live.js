@@ -289,6 +289,7 @@ export function startLiveUpdates(options) {
         typeof msg.text === "string"
       ) {
         wasFollower = true;
+        if (msg.state === "reconnecting") hadDisconnect = true;
         setStatus(msg.state, msg.text);
         if (msg.state === "live" && needsBfcacheRefresh) {
           needsBfcacheRefresh = false;
@@ -298,6 +299,7 @@ export function startLiveUpdates(options) {
       }
       if (type === "refresh" && "at" in msg && typeof msg.at === "string") {
         wasFollower = true;
+        hadDisconnect = false;
         needsBfcacheRefresh = false;
         setStatus("live", "Live (local)");
         emitRefresh("change", msg.at);
@@ -325,7 +327,10 @@ export function startLiveUpdates(options) {
           }),
       )
       .catch(() => {
-        // Lock request aborted during pause/close.
+        // If Web Locks were denied (not intentionally aborted), fall back to a per-tab stream.
+        if (closed || paused || abort.signal.aborted) return;
+        isLeader = true;
+        connectSource();
       });
   };
 

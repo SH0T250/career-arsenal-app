@@ -81,4 +81,21 @@ describe("openWorkspaceDatabase", () => {
       openWorkspaceDatabase({ dataRoot, engineDir }, { CLAUDE_CONFIG_DIR: claudeDir }),
     ).toThrow(/points inside a Claude Code plugin install/);
   });
+
+  it("refuses a dangling .arsenal symlink whose target lands inside a Claude Code plugin copy", () => {
+    const base = tempDir("arsenal-ws-dangling-");
+    const engineDir = join(base, "engine");
+    const dataRoot = join(base, "workspace");
+    const claudeDir = join(base, "claude-config");
+    const pluginCache = join(claudeDir, "plugins", "cache");
+    mkdirSync(engineDir);
+    mkdirSync(dataRoot);
+    mkdirSync(pluginCache, { recursive: true });
+    const missingTarget = join(pluginCache, "future-plugin", "db-dir");
+    symlinkSync(missingTarget, join(dataRoot, DATABASE_DIR), "junction");
+
+    expect(() =>
+      openWorkspaceDatabase({ dataRoot, engineDir }, { CLAUDE_CONFIG_DIR: claudeDir }),
+    ).toThrow(/points inside a Claude Code plugin install/);
+  });
 });

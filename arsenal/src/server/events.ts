@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { HttpError } from "./app.ts";
+import { isSameOrigin } from "./security.ts";
 
 /** Hard cap on concurrent SSE clients to prevent runaway local sockets. */
 export const MAX_SSE_CLIENTS = 16;
@@ -104,6 +105,17 @@ export function createLiveHub(options: LiveHubOptions = {}): LiveHub {
       return lastChangeAt;
     },
     handleEvents(req: IncomingMessage, res: ServerResponse): void {
+      const host = req.headers.host;
+      if (
+        req.headers.origin !== undefined &&
+        (host === undefined || !isSameOrigin(req.headers.origin, host))
+      ) {
+        throw new HttpError(403, "origin_not_allowed", "Live stream must come from this page.");
+      }
+      const fetchSite = req.headers["sec-fetch-site"];
+      if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
+        throw new HttpError(403, "origin_not_allowed", "Live stream must come from this page.");
+      }
       if (closed) {
         throw new HttpError(503, "shutting_down", "The server is stopping.");
       }

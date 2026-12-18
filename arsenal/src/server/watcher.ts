@@ -1,4 +1,4 @@
-import { readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { systemCode } from "./app.ts";
 
@@ -55,8 +55,8 @@ interface WatchedEntry {
 
 function dirIdentity(path: string): DirIdentity | null {
   try {
-    const stats = statSync(path, { bigint: true });
-    if (!stats.isDirectory()) return null;
+    const stats = lstatSync(path, { bigint: true });
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
     return { dev: stats.dev, ino: stats.ino };
   } catch {
     return null;
@@ -85,6 +85,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   const maxWaitMs = Math.max(debounceMs, options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS);
   const watchers = new Map<string, WatchedEntry>();
   let closed = false;
+  let capLogged = false;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -145,29 +146,34 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
 
     if (!identityMatches) {
       if (existing) dropSubtree(dirPath);
-      if (watchers.size < MAX_WATCHERS) {
-        try {
-          const watcher = watch(dirPath, { persistent: false }, (_eventType, filename) => {
-            if (closed) return;
-            const name = typeof filename === "string" ? filename : null;
-            if (name !== null && hasHiddenSegment(name)) return;
-            if (name !== null) {
-              watchTree(join(dirPath, name), depth + 1);
-            } else {
-              watchTree(dirPath, depth);
-            }
-            schedule();
-          });
-          watcher.on("error", (error: unknown) => {
-            dropSubtree(dirPath);
-            const code = systemCode(error);
-            console.error(`Workspace watcher stopped${code ? ` (${code})` : ""}.`);
-          });
-          watchers.set(dirPath, { watcher, identity: id });
-        } catch {
-          // Unreadable or vanished directory: skip safely without crashing.
-          return;
+      if (watchers.size >= MAX_WATCHERS) {
+        if (!capLogged) {
+          capLogged = true;
+          console.error("Workspace watcher limit reached.");
         }
+        return;
+      }
+      try {
+        const watcher = watch(dirPath, { persistent: false }, (_eventType, filename) => {
+          if (closed) return;
+          const name = typeof filename === "string" ? filename : null;
+          if (name !== null && hasHiddenSegment(name)) return;
+          if (name !== null) {
+            watchTree(join(dirPath, name), depth + 1);
+          } else {
+            watchTree(dirPath, depth);
+          }
+          schedule();
+        });
+        watcher.on("error", (error: unknown) => {
+          dropSubtree(dirPath);
+          const code = systemCode(error);
+          console.error(`Workspace watcher stopped${code ? ` (${code})` : ""}.`);
+        });
+        watchers.set(dirPath, { watcher, identity: id });
+      } catch {
+        // Unreadable or vanished directory: skip safely without crashing.
+        return;
       }
     }
 
@@ -219,7 +225,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         const normalized = normalizeName(name);
         const matchedDir = WATCHED_DIR_MAP.get(normalized);
         if (matchedDir !== undefined) {
-          watchTree(join(root, name), 1);
+          watchTree(join(root, matchedDir), 1);
           schedule();
           return;
         }
