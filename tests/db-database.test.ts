@@ -199,6 +199,17 @@ describe("databasePath", () => {
     }
   });
 
+  it("refuses a dangling symlink whose target sits under a regular file", (ctx) => {
+    const repo = tempDir();
+    const engineDir = join(repo, "engine");
+    mkdirSync(engineDir, { recursive: true });
+    const file = join(repo, "blocker");
+    writeFileSync(file, "x");
+    const link = join(repo, "dangling-under-file");
+    linkOrSkip(() => ctx.skip(), join(file, "sub"), link, "dir");
+    expect(() => databasePath({ dataRoot: link, engineDir })).toThrow(/not a folder/);
+  });
+
   it("reports a link loop instead of guessing", (ctx) => {
     const repo = tempDir();
     const engineDir = join(repo, "engine");

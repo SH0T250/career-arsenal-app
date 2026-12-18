@@ -108,8 +108,9 @@ window.addEventListener("storage", (event) => {
   const local = safeLocalStorage();
   if (!local || event.storageArea !== local) return;
   if (event.key !== null && event.key !== STORAGE_KEY) return;
+  const previous = document.documentElement.getAttribute("data-accent");
   const accent = syncAccentFromStorage();
-  syncSettingsRadios(view, accent, true);
+  syncSettingsRadios(view, accent, previous !== accent);
 });
 
 syncAccentFromStorage();

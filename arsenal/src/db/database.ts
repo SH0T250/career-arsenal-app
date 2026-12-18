@@ -83,13 +83,13 @@ function canonical(path: string): string {
   }
 }
 
-/** A data root (or its nearest existing parent) must be a folder, not a regular file. */
+/** A data root (or its nearest existing ancestor, following links) must be a folder, not a file. */
 function assertNotAFile(path: string): void {
-  let current = resolve(path);
+  let current = canonical(path);
   for (;;) {
     try {
       if (!statSync(current).isDirectory()) {
-        throw new Error(`The data root ${path} is not a folder.`);
+        throw new Error(`The data root ${path} is not a folder (${current} is a file).`);
       }
       return;
     } catch (error) {

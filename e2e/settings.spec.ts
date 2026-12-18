@@ -208,6 +208,19 @@ test("syncs accent changes across two tabs without dropping keyboard focus", asy
   );
   await expect(resetBtn).toBeFocused();
 
+  // Remote Reset in tab2 updates tab1 to Mint and announces it without dropping focus.
+  await tab2.getByTestId("reset-accent").click();
+  await expect(tab1.locator("html")).toHaveAttribute("data-accent", "mint");
+  await expect(tab1.locator('input[type="radio"][value="mint"]')).toBeChecked();
+  await expect(tab1.getByTestId("settings-status")).toContainText(
+    "Accent updated to Mint in another tab.",
+  );
+  await expect(resetBtn).toBeFocused();
+
+  // Remote localStorage.clear() when tab1 is on Ice also resets tab1 to Mint.
+  await tab1.getByTestId("accent-option-ice").click();
+  await expect(tab1.getByTestId("settings-status")).toContainText("Accent set to Ice.");
+  await resetBtn.focus();
   await tab2.evaluate(() => window.localStorage.clear());
   await expect(tab1.locator("html")).toHaveAttribute("data-accent", "mint");
   await expect(tab1.locator('input[type="radio"][value="mint"]')).toBeChecked();
@@ -215,6 +228,15 @@ test("syncs accent changes across two tabs without dropping keyboard focus", asy
     "Accent updated to Mint in another tab.",
   );
   await expect(resetBtn).toBeFocused();
+
+  // Unrelated clear() when accent is already Mint must NOT overwrite tab1's local status.
+  await tab1.getByTestId("reset-accent").click();
+  await expect(tab1.getByTestId("settings-status")).toContainText("Reset to Mint.");
+  await tab2.evaluate(() => {
+    window.localStorage.setItem("unrelated-key", "1");
+    window.localStorage.clear();
+  });
+  await expect(tab1.getByTestId("settings-status")).toContainText("Reset to Mint.");
 
   await tab2.close();
   await tab1.close();

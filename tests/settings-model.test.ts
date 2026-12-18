@@ -209,13 +209,18 @@ describe("boot.js execution parity with settings-model.js", () => {
 
   it("declares the exact same VALID_ACCENTS list in boot.js as settings-model.js (two-way parity)", () => {
     const bootSource = readPublic("js/boot.js");
-    const match = /VALID_ACCENTS\s*=\s*\[([^\]]+)\]/.exec(bootSource);
+    const match = /VALID_ACCENTS\s*=\s*(\[[^\]]+\])/.exec(bootSource);
     expect(match).not.toBeNull();
-    const bootIds = [...(match?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    const bootIds = runInNewContext(match?.[1] ?? "[]", {}) as unknown[];
     expect(bootIds).toEqual(accentIds());
   });
 
   it("rejects an inherited accent property on Object.prototype in both boot.js and parseSettings", () => {
+    // Positive control: prove polluting the isolated sandbox prototype reaches JSON.parse("{}").
+    expect(runInNewContext('Object.prototype.accent = "red"; JSON.parse("{}").accent;', {})).toBe(
+      "red",
+    );
+
     const bootSource = readPublic("js/boot.js");
     let applied: string | null = null;
     const sandbox = {

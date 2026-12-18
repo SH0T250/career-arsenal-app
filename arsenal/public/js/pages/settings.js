@@ -67,22 +67,20 @@ function createCheckIcon(doc) {
 /**
  * Sync the checked state of rendered accent radios in place without tearing
  * down the view or dropping keyboard focus (used on cross-tab storage events).
+ * When announceRemote is true, updates the live status region so it does not
+ * keep stale local confirmation text.
  *
  * @param {ParentNode} root
  * @param {AccentId} accent
+ * @param {boolean} [announceRemote=false]
  */
-/**
- * @param {ParentNode} root
- * @param {AccentId} accent
- * @param {boolean} [fromRemote=false]
- */
-export function syncSettingsRadios(root, accent, fromRemote = false) {
+export function syncSettingsRadios(root, accent, announceRemote = false) {
   for (const radio of root.querySelectorAll('input.accent-radio[name="accent"]')) {
     if (radio instanceof HTMLInputElement) {
       radio.checked = radio.value === accent;
     }
   }
-  if (fromRemote) {
+  if (announceRemote) {
     const status = root.querySelector('[data-testid="settings-status"]');
     if (status) {
       status.textContent = `Accent updated to ${labelFor(accent)} in another tab.`;

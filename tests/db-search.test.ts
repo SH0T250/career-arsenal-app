@@ -226,9 +226,21 @@ describe("search", () => {
       title: "Shadow check",
       body: "unique shadow token",
     });
-    expect(search(db, { text: "shadow" }).map((r) => r.docId)).toEqual(["shadow-check"]);
+    // Replace the same docId so the DELETE + INSERT replace path is exercised under shadowing.
+    upsertDocument(db, {
+      docType: "note",
+      docId: "shadow-check",
+      title: "Shadow check updated",
+      body: "replaced shadow token",
+    });
+    expect(search(db, { text: "unique" })).toEqual([]);
+    expect(search(db, { text: "replaced" }).map((r) => r.docId)).toEqual(["shadow-check"]);
     expect(removeDocument(db, "note", "shadow-check")).toBe(true);
-    expect(search(db, { text: "shadow" })).toEqual([]);
+    expect(search(db, { text: "replaced" })).toEqual([]);
+    const remaining = db
+      .prepare("SELECT count(*) AS n FROM main.search_index WHERE doc_id = ?")
+      .get("shadow-check") as { n: number };
+    expect(remaining.n).toBe(0);
   });
 
   it("refuses ids that SQLite would store as another id", () => {

@@ -244,28 +244,34 @@ describe("isInsideByIdentity with mocked stat", () => {
     expect(statFn).not.toHaveBeenCalled();
   });
 
-  it("checks device and inode identity when spelling differs only by case or symlink walk", async () => {
-    // On case-insensitive platforms, path.relative treats parent/child with differing case as inside.
-    // Simulate a case-sensitive folder where "Public" and "public" have different inodes.
-    const parent = join(base, "public");
-    const sameInodeStat = vi.fn(async () => ({ dev: 1n, ino: 42n }));
-    const zeroInodeStat = vi.fn(async () => ({ dev: 1n, ino: 0n }));
+  it("walks ancestor device and inode identity on every platform when prefix spelling differs", async () => {
+    // Keep an unnormalized segment in parent so isInside() passes while startsWith(prefix) is
+    // false on Linux, macOS and Windows alike, guaranteeing the statFn ancestor loop runs in CI.
+    const realParent = join(base, "public");
+    const parent = `${realParent}${join("a", "b").slice(1, 2)}..${join("a", "b").slice(1, 2)}public`;
+    const child = join(realParent, "nested", "file.svg");
+
+    const ancestorMatchStat = vi.fn(async (p: string) => {
+      if (p === parent || p === realParent) return { dev: 1n, ino: 42n };
+      return { dev: 1n, ino: 99n };
+    });
+    await expect(isInsideByIdentity(parent, child, ancestorMatchStat)).resolves.toBe(true);
+    // Walked from file.svg -> nested -> realParent before matching parent's inode.
+    expect(ancestorMatchStat.mock.calls.length).toBeGreaterThanOrEqual(4);
+
+    const diffDeviceStat = vi.fn(async (p: string) => ({
+      dev: p === parent ? 1n : 2n,
+      ino: 42n,
+    }));
+    await expect(isInsideByIdentity(parent, child, diffDeviceStat)).resolves.toBe(false);
+
     const diffInodeStat = vi.fn(async (p: string) => ({
       dev: 1n,
       ino: p === parent ? 42n : 99n,
     }));
+    await expect(isInsideByIdentity(parent, child, diffInodeStat)).resolves.toBe(false);
 
-    // Force the stat walk by testing a child path that passes isInside on Windows or
-    // by testing an explicit non-matching stat map when case differs on Windows.
-    const childDiffCase = join(base, "PUBLIC", "file.svg");
-    if (process.platform === "win32") {
-      await expect(isInsideByIdentity(parent, childDiffCase, sameInodeStat)).resolves.toBe(true);
-      await expect(isInsideByIdentity(parent, childDiffCase, zeroInodeStat)).resolves.toBe(true);
-      await expect(isInsideByIdentity(parent, childDiffCase, diffInodeStat)).resolves.toBe(false);
-    } else {
-      // On POSIX, path.relative is already case-sensitive, so PUBLIC is rejected before stat.
-      await expect(isInsideByIdentity(parent, childDiffCase, diffInodeStat)).resolves.toBe(false);
-      expect(diffInodeStat).not.toHaveBeenCalled();
-    }
+    const zeroInodeStat = vi.fn(async () => ({ dev: 1n, ino: 0n }));
+    await expect(isInsideByIdentity(parent, child, zeroInodeStat)).resolves.toBe(true);
   });
 });

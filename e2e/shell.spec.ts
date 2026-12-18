@@ -190,6 +190,7 @@ test.describe("the recorders in this suite really record", () => {
 });
 
 test("header wraps cleanly at 320 px viewport with 32 px zoomed text", async ({ page }) => {
+  // Note: .page-title is hidden below 600 px, so this exercises .brand + .status-chip wrapping.
   await page.setViewportSize({ width: 320, height: 640 });
   // Append 32 px root text size to the same-origin stylesheet so CSP stays untouched.
   await page.route("**/css/shell.css", async (route) => {
@@ -198,13 +199,24 @@ test("header wraps cleanly at 320 px viewport with 32 px zoomed text", async ({ 
     await route.fulfill({ response, body: `${css}\nhtml { font-size: 32px; }\n` });
   });
   await page.goto("/");
+  const rootFontSize = await page.evaluate(
+    () => getComputedStyle(document.documentElement).fontSize,
+  );
+  expect(rootFontSize).toBe("32px");
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
   expect(overflow).toBe(false);
   const topbarBox = await page.locator("header.topbar").boundingBox();
-  expect(topbarBox).not.toBeNull();
-  expect(topbarBox?.width).toBeLessThanOrEqual(320);
+  const brandBox = await page.locator("header.topbar .brand").boundingBox();
+  const chipBox = await page.locator("header.topbar .status-chip").boundingBox();
+  const mainBox = await page.locator("main#main").boundingBox();
+  expect(topbarBox && brandBox && chipBox && mainBox).toBeTruthy();
+  expect(topbarBox!.width).toBeLessThanOrEqual(320);
+  // Brand and status chip wrap onto separate rows and both fit inside the header above main.
+  expect(chipBox!.y).toBeGreaterThanOrEqual(brandBox!.y + brandBox!.height - 1);
+  expect(chipBox!.y + chipBox!.height).toBeLessThanOrEqual(topbarBox!.y + topbarBox!.height + 1);
+  expect(topbarBox!.y + topbarBox!.height).toBeLessThanOrEqual(mainBox!.y + 1);
 });
 
 test.describe("desktop 1280x800", () => {

@@ -101,8 +101,15 @@ describe("War Room design tokens", () => {
       const props = customProperties(css, `[data-accent="${id}"]`);
       expect(Object.fromEntries(props), id).toEqual(ACCENTS[id]);
     }
-    const cssAccents = [...css.matchAll(/\[data-accent="([^"]+)"\]/g)].map((m) => m[1]);
-    expect(cssAccents).toEqual(accentIds());
+    const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const cssAccents = [
+      ...new Set(
+        [
+          ...withoutComments.matchAll(/\[data-accent\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\]\s]+))\]/g),
+        ].map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
+      ),
+    ].sort();
+    expect(cssAccents).toEqual([...accentIds()].sort());
   });
 
   it("puts Outfit first in the sans stack and JetBrains Mono first in the mono stack", () => {

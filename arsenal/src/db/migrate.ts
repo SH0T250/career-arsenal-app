@@ -81,6 +81,11 @@ export function checksumOf(sql: string): string {
   return createHash("sha256").update(normalizeSql(sql), "utf8").digest("hex");
 }
 
+/** Legacy single-pass CRLF checksum kept for already-applied custom object migrations with \r\r\n. */
+function legacyChecksumOf(sql: string): string {
+  return createHash("sha256").update(sql.replace(/\r\n/g, "\n"), "utf8").digest("hex");
+}
+
 const TRANSACTION_WORDS = new Set(["begin", "commit", "end", "rollback", "savepoint", "release"]);
 
 /**
@@ -272,7 +277,9 @@ function assertMatches(
       applied.id,
     );
   }
-  if (known.name !== applied.name || known.checksum !== applied.checksum) {
+  const checksumMatches =
+    known.checksum === applied.checksum || legacyChecksumOf(known.sql) === applied.checksum;
+  if (known.name !== applied.name || !checksumMatches) {
     throw new MigrationError(
       `Migration ${known.id} (${known.name}) changed after it was applied. Applied migrations must never be edited; add a new migration instead.`,
       known.id,

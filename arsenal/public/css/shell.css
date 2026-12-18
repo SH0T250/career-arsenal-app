@@ -314,7 +314,8 @@ img {
 
 @media (forced-colors: active) {
   .rail-link[aria-current="page"] {
-    border: 2px solid Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 
