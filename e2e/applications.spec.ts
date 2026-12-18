@@ -21,15 +21,27 @@ interface TestWorkspaceServer {
   close: () => Promise<void>;
 }
 
-async function startWorkspaceServer(options: { withDemo: boolean }): Promise<TestWorkspaceServer> {
+async function startWorkspaceServer(options: {
+  withDemo?: boolean;
+  customTracker?: string;
+  customReports?: Record<string, string>;
+}): Promise<TestWorkspaceServer> {
   const base = mkdtempSync(join(tmpdir(), "arsenal-e2e-apps-"));
   const dataRoot = join(base, "workspace");
-  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(join(dataRoot, "data"), { recursive: true });
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+
   if (options.withDemo) {
     cpSync(join(demoDir, "data"), join(dataRoot, "data"), { recursive: true });
     cpSync(join(demoDir, "reports"), join(dataRoot, "reports"), { recursive: true });
-  } else {
-    mkdirSync(join(dataRoot, "data"), { recursive: true });
+  }
+  if (options.customTracker !== undefined) {
+    writeFileSync(join(dataRoot, "data", "applications.md"), options.customTracker, "utf8");
+  }
+  if (options.customReports) {
+    for (const [name, body] of Object.entries(options.customReports)) {
+      writeFileSync(join(dataRoot, "reports", name), body, "utf8");
+    }
   }
 
   const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
@@ -104,7 +116,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("navigates to Applications, filters, sorts, opens/closes detail panel, and deep links on desktop", async ({
+test("navigates to Applications, filters, sorts via headers with aria-sort, manages focus, Escape, and back/forward on desktop", async ({
   page,
 }) => {
   const env = await startWorkspaceServer({ withDemo: true });
@@ -113,7 +125,6 @@ test("navigates to Applications, filters, sorts, opens/closes detail panel, and 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(env.url);
 
-    // Click Applications in left navigation rail.
     const navLink = page.locator('.rail-link[data-page="applications"]');
     await expect(navLink).toBeVisible();
     await navLink.click();
@@ -121,79 +132,88 @@ test("navigates to Applications, filters, sorts, opens/closes detail panel, and 
     await expect(page).toHaveTitle("Applications | Career Arsenal");
     await expect(navLink).toHaveAttribute("aria-current", "page");
 
-    // Demo data renders 5 applications.
     const rows = page.locator("tr.apps-row");
     await expect(rows).toHaveCount(5);
     await expect(page.getByTestId("apps-count")).toContainText("5 applications");
 
-    // Status filter chips work.
-    await page.locator('[data-status-chip="applied"]').click();
+    // Status filter chip keeps keyboard focus after click & list reload.
+    const appliedChip = page.locator('[data-status-chip="applied"]');
+    await appliedChip.click();
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText("Northwind Labs");
-    await expect(page.getByTestId("apps-count")).toContainText("1 of 5 applications");
+    await expect(appliedChip).toBeFocused();
 
-    // Clear filters restores all 5 rows.
     await page.getByTestId("apps-clear-filters").click();
     await expect(rows).toHaveCount(5);
 
-    // Search filters rows.
-    const search = page.getByTestId("apps-search");
-    await search.fill("Paper Lantern");
-    await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText("Paper Lantern Studio");
+    // Age filter works cleanly.
+    await page.getByTestId("apps-age").selectOption("7d");
+    await expect(page.getByTestId("apps-no-matches")).toBeVisible();
     await page.getByTestId("apps-clear-filters").click();
     await expect(rows).toHaveCount(5);
 
-    // Sort by score ascending puts lowest score (Harborlight Mutual, 2.4/5) first.
-    await page.getByTestId("apps-sort").selectOption("score");
-    await page.getByTestId("apps-sort-dir").click();
+    // Sort column header click updates aria-sort and preserves focus on the header button.
+    const scoreHeaderBtn = page.locator('button[data-sort-col="score"]');
+    await scoreHeaderBtn.click();
+    await expect(page.locator("th", { has: scoreHeaderBtn })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+    await expect(rows.first()).toContainText("Northwind Labs");
+    await expect(scoreHeaderBtn).toBeFocused();
+    await scoreHeaderBtn.click();
+    await expect(page.locator("th", { has: scoreHeaderBtn })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
     await expect(rows.first()).toContainText("Harborlight Mutual");
     await page.getByTestId("apps-clear-filters").click();
 
-    // Open detail panel for #1 (Northwind Labs) which has a report and history.
+    // Open #1 detail panel: focus moves into panel title, report headings nest at h4.
     await page.locator('a[data-app-link="1"]').click();
     await expect(page).toHaveURL(/#applications\/1$/);
     const panel = page.getByTestId("apps-detail-panel");
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("Northwind Labs");
-    await expect(panel).toContainText("Platform Engineer");
-    await expect(page.getByTestId("apps-detail-history")).toContainText("Applied");
-    await expect(page.getByTestId("apps-detail-report")).toContainText(
+    await expect(page.getByTestId("apps-detail-title")).toBeFocused();
+    await expect(page.getByTestId("apps-detail-report").locator("h4")).toContainText(
       "001 Northwind Labs, Platform Engineer",
     );
 
-    // Close detail panel returns cleanly to #applications.
-    await page.getByTestId("apps-detail-close").click();
-    await expect(page).toHaveURL(/#applications$/);
-    await expect(panel).toBeHidden();
-
-    // Direct deep link to #applications/2 opens Paper Lantern Studio with status history.
-    await page.goto(`${env.url}/#applications/2`);
-    await expect(panel).toBeVisible();
+    // Navigate to #2, then test browser Back and Forward between two detail ids.
+    await page.locator('a[data-app-link="2"]').click();
+    await expect(page).toHaveURL(/#applications\/2$/);
     await expect(panel).toContainText("Paper Lantern Studio");
     await expect(page.getByTestId("apps-detail-history")).toContainText("Applied -> Interview");
 
-    // Browser back navigates back cleanly.
     await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(panel).toContainText("Northwind Labs");
+
+    await page.goForward();
+    await expect(page).toHaveURL(/#applications\/2$/);
+    await expect(panel).toContainText("Paper Lantern Studio");
+
+    // Escape closes the detail panel even when focus is on a row link outside the panel.
+    await page.locator('a[data-app-link="3"]').focus();
+    await page.keyboard.press("Escape");
     await expect(page).toHaveURL(/#applications$/);
     await expect(panel).toBeHidden();
+    await expect(page.locator('a[data-app-link="2"]')).toBeFocused();
 
     // Zero console, page, or CSP errors on normal navigation.
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);
 
-    // Invalid (non-numeric) application id renders not-found without even hitting the API.
+    // Invalid (non-numeric) application id renders not-found without hitting the API.
     await page.goto(`${env.url}/#applications/not-valid`);
     await expect(page.getByTestId("apps-detail-not-found")).toBeVisible();
-    await expect(page.getByTestId("apps-detail-not-found")).toContainText("Application not found");
     expect(errors.consoleErrors).toEqual([]);
     await page.getByTestId("apps-detail-close").click();
     await expect(page).toHaveURL(/#applications$/);
 
-    // Missing numeric id receives 404 from API and renders clean not-found state without crashing.
+    // Missing numeric id receives 404 and renders clean not-found state without crashing.
     await page.goto(`${env.url}/#applications/999`);
     await expect(page.getByTestId("apps-detail-not-found")).toBeVisible();
-    await expect(page.getByTestId("apps-detail-not-found")).toContainText("Application not found");
 
     const violations = await page.evaluate(
       () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
@@ -205,27 +225,40 @@ test("navigates to Applications, filters, sorts, opens/closes detail panel, and 
   }
 });
 
-test("renders mobile full-width detail panel with zero horizontal overflow at 390 px", async ({
+test("renders mobile full-width detail panel with long unbroken strings and zero horizontal overflow at 390 px", async ({
   page,
 }) => {
-  const env = await startWorkspaceServer({ withDemo: true });
+  const customTracker = [
+    "# Applications",
+    "",
+    "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+    "|---|------|---------|-----|------|-------|--------|-----|--------|-------|",
+    "| 1 | 2026-11-03 | SupercalifragilisticexpialidociousGlobalLogisticsIncorporated | Direct | PrincipalStaffInfrastructureReliabilityEngineer | 4.4/5 | CustomVeryLongUnbrokenStatusLabelHere | no | [1](../reports/001-empty.md) | Long unbroken test row. |",
+  ].join("\n");
+  const env = await startWorkspaceServer({
+    customTracker,
+    customReports: { "001-empty.md": "" },
+  });
   const errors = watchErrors(page);
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${env.url}/#applications`);
-    await expect(page.locator("tr.apps-row")).toHaveCount(5);
+    await expect(page.locator("tr.apps-row")).toHaveCount(1);
 
-    // No horizontal scroll on list view.
     const listOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
     expect(listOverflow).toBe(false);
 
-    // Open detail panel: full width, list hidden on mobile.
+    // Open detail panel: full width, focus moves into detail title, empty report shown distinctly.
     await page.locator('a[data-app-link="1"]').click();
     await expect(page).toHaveURL(/#applications\/1$/);
     await expect(page.getByTestId("apps-detail-panel")).toBeVisible();
     await expect(page.getByTestId("apps-list-pane")).toBeHidden();
+    await expect(page.getByTestId("apps-detail-title")).toBeFocused();
+    await expect(page.getByTestId("apps-detail-report-empty")).toContainText(
+      "Linked report file is empty.",
+    );
 
     const detailOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -234,6 +267,7 @@ test("renders mobile full-width detail panel with zero horizontal overflow at 39
 
     await page.getByTestId("apps-detail-close").click();
     await expect(page.getByTestId("apps-list-pane")).toBeVisible();
+    await expect(page.locator('a[data-app-link="1"]')).toBeFocused();
 
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);
@@ -242,36 +276,154 @@ test("renders mobile full-width detail panel with zero horizontal overflow at 39
   }
 });
 
-test("refreshes Applications in place on live SSE update without losing search text or focus", async ({
-  page,
-}) => {
+test("preserves search focus and detail panel focus across live SSE updates", async ({ page }) => {
   const env = await startWorkspaceServer({ withDemo: true });
   const errors = watchErrors(page);
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${env.url}/#applications`);
+    await page.goto(`${env.url}/#applications/1`);
     await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
-    await expect(page.locator("tr.apps-row")).toHaveCount(5);
+    await expect(page.getByTestId("apps-detail-panel")).toBeVisible();
 
-    // Focus search input and type a query matching a row we are about to add.
+    // Focus the Back to list button inside the detail panel, then update the tracker on disk.
+    const closeBtn = page.getByTestId("apps-detail-close");
+    await closeBtn.focus();
+    await expect(closeBtn).toBeFocused();
+
+    const trackerPath = join(env.dataRoot, "data", "applications.md");
+    const current = readFileSync(trackerPath, "utf8");
+    const updatedRow1 = current.replace(
+      "Fictional application. A demo recruiter sent a scheduling note.",
+      "Updated live note during SSE panel focus test.",
+    );
+    writeFileSync(trackerPath, updatedRow1, "utf8");
+
+    await expect(page.getByTestId("apps-detail-panel")).toContainText(
+      "Updated live note during SSE panel focus test.",
+      { timeout: 10_000 },
+    );
+    await expect(closeBtn).toBeFocused();
+
+    // Now test search input focus preservation on live SSE add.
     const search = page.getByTestId("apps-search");
     await search.click();
     await search.fill("Copperhead");
     await expect(page.getByTestId("apps-no-matches")).toBeVisible();
     await expect(search).toBeFocused();
 
-    // Append a new matching row to data/applications.md on disk.
-    const trackerPath = join(env.dataRoot, "data", "applications.md");
-    const current = readFileSync(trackerPath, "utf8");
     const nextRow =
       "| 6 | 2026-12-18 | Copperhead Systems | Direct | Staff Systems Engineer | 4.7/5 | Applied | no | - | Added live during test. |\n";
-    writeFileSync(trackerPath, `${current.trimEnd()}\n${nextRow}`, "utf8");
+    writeFileSync(trackerPath, `${updatedRow1.trimEnd()}\n${nextRow}`, "utf8");
 
-    // Live SSE refresh brings in the new row while preserving the search value and focus.
     await expect(page.locator("tr.apps-row")).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator("tr.apps-row").first()).toContainText("Copperhead Systems");
     await expect(search).toHaveValue("Copperhead");
     await expect(search).toBeFocused();
+
+    expect(errors.consoleErrors).toEqual([]);
+    expect(errors.pageErrors).toEqual([]);
+  } finally {
+    await env.close();
+  }
+});
+
+test("handles Show more pagination, filter/refresh races, and failed background refresh without stranding state", async ({
+  page,
+}) => {
+  const header = [
+    "# Applications",
+    "",
+    "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+    "|---|------|---------|-----|------|-------|--------|-----|--------|-------|",
+  ];
+  for (let i = 1; i <= 60; i += 1) {
+    const day = String((i % 28) + 1).padStart(2, "0");
+    header.push(
+      `| ${i} | 2026-11-${day} | Company ${String(i).padStart(2, "0")} | Direct | Role ${i} | 4.0/5 | Applied | no | - | Row ${i} |`,
+    );
+  }
+  const env = await startWorkspaceServer({ customTracker: header.join("\n") });
+  const errors = watchErrors(page);
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Delay offset=50 Show more response so we can race it with Refresh.
+    let releaseShowMore: (() => void) | null = null;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("offset") === "50") {
+        await new Promise<void>((resolve) => {
+          releaseShowMore = resolve;
+          setTimeout(resolve, 400);
+        });
+      }
+      await route.continue();
+    });
+
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    await expect(showMoreBtn).toBeVisible();
+    await expect(showMoreBtn).toContainText("Show more (50 of 60)");
+
+    // Click Show more, then immediately click Refresh to supersede it.
+    await showMoreBtn.click();
+    await page.getByRole("button", { name: "Refresh" }).click();
+    if (releaseShowMore) (releaseShowMore as () => void)();
+
+    // Show more must NOT stay stuck disabled as "Loading more...".
+    await expect(showMoreBtn).toBeEnabled();
+    await expect(showMoreBtn).toContainText("Show more (50 of 60)");
+
+    // Now click Show more cleanly and load all 60 rows.
+    await page.unroute("**/api/applications?*");
+    await showMoreBtn.click();
+    await expect(page.locator("tr.apps-row")).toHaveCount(60);
+    await expect(showMoreBtn).toBeHidden();
+
+    // Verify a failed background refresh does not strand the UI in a loading state.
+    await page.route("**/api/applications?*", async (route) => {
+      await route.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false}' });
+    });
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page.locator("tr.apps-row")).toHaveCount(60);
+    await expect(page.getByTestId("apps-loading")).toBeHidden();
+
+    expect(errors.pageErrors).toEqual([]);
+  } finally {
+    await env.close();
+  }
+});
+
+test("resolves canonical row selection and focus when opening a duplicate-number alias link", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ withDemo: true });
+  const errors = watchErrors(page);
+  try {
+    // Intercept detail for an alias id "1~abcdef012345" and return canonical item id "1" (matching backend alias lookup).
+    await page.route("**/api/applications/detail?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("id") === "1~abcdef012345") {
+        const real = await page.request.get(`${env.url}/api/applications/detail?id=1`);
+        await route.fulfill({
+          status: real.status(),
+          contentType: "application/json",
+          body: await real.text(),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${env.url}/#applications/1~abcdef012345`);
+    await expect(page.getByTestId("apps-detail-panel")).toContainText("Northwind Labs");
+    await expect(page.locator('tr[data-app-id="1"]')).toHaveAttribute("data-selected", "true");
+
+    await page.getByTestId("apps-detail-close").click();
+    await expect(page).toHaveURL(/#applications$/);
+    await expect(page.locator('a[data-app-link="1"]')).toBeFocused();
 
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);

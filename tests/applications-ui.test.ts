@@ -7,7 +7,10 @@ import {
   formatSyncTimestamp,
   hasActiveFilters,
   isReportTruncated,
+  isValidDetailResponse,
+  isValidListResponse,
   parseReportBlocks,
+  safeDisplaySegment,
   safeExternalUrl,
   scoreGrade,
   statusTone,
@@ -48,6 +51,50 @@ describe("applications-model filters and query builder", () => {
   });
 });
 
+describe("response shape validators and safeDisplaySegment", () => {
+  it("accepts valid list responses and rejects malformed payloads", () => {
+    expect(
+      isValidListResponse({
+        ok: true,
+        trackerFound: true,
+        syncedAt: null,
+        issues: 0,
+        total: 1,
+        matched: 1,
+        summary: { total: 1, byStatus: {}, active: 1, interviewing: 0, offers: 0 },
+        states: [],
+        items: [],
+      }),
+    ).toBe(true);
+    expect(isValidListResponse(null)).toBe(false);
+    expect(isValidListResponse({ ok: true })).toBe(false);
+    expect(isValidListResponse({ ok: false, items: [] })).toBe(false);
+  });
+
+  it("accepts valid detail responses and rejects malformed payloads", () => {
+    expect(
+      isValidDetailResponse({
+        ok: true,
+        item: {
+          id: "1",
+          num: 1,
+          company: "Northwind",
+          role: "Engineer",
+          notes: "",
+          history: [],
+        },
+      }),
+    ).toBe(true);
+    expect(isValidDetailResponse(null)).toBe(false);
+    expect(isValidDetailResponse({ ok: true, item: { id: "1" } })).toBe(false);
+  });
+
+  it("decodes percent-encoded segments safely without throwing on malformed input", () => {
+    expect(safeDisplaySegment("hello%20world")).toBe("hello world");
+    expect(safeDisplaySegment("%E0%A4%A")).toBe("%E0%A4%A");
+  });
+});
+
 describe("safeExternalUrl", () => {
   it("allows http and https URLs and strips embedded credentials", () => {
     expect(safeExternalUrl("https://example.com/jobs/123")).toBe("https://example.com/jobs/123");
@@ -68,7 +115,7 @@ describe("safeExternalUrl", () => {
 });
 
 describe("parseReportBlocks", () => {
-  it("parses headings, paragraphs, lists, and code blocks while skipping HTML comments", () => {
+  it("parses h4/h5 headings, paragraphs, unordered and ordered lists, and code blocks", () => {
     const md = [
       "<!-- career-arsenal-demo-seed -->",
       "",
@@ -80,6 +127,9 @@ describe("parseReportBlocks", () => {
       "- Score: 4.4/5",
       "- Location: Remote",
       "",
+      "1. First step",
+      "2. Second step",
+      "",
       "### Details",
       "",
       "```",
@@ -88,10 +138,11 @@ describe("parseReportBlocks", () => {
     ].join("\n");
 
     expect(parseReportBlocks(md)).toEqual([
-      { kind: "heading", level: 3, text: "001 Northwind Labs" },
+      { kind: "heading", level: 4, text: "001 Northwind Labs" },
       { kind: "paragraph", text: "First line of summary second line of summary." },
-      { kind: "list", items: ["Score: 4.4/5", "Location: Remote"] },
-      { kind: "heading", level: 4, text: "Details" },
+      { kind: "list", ordered: false, items: ["Score: 4.4/5", "Location: Remote"] },
+      { kind: "list", ordered: true, items: ["First step", "Second step"] },
+      { kind: "heading", level: 5, text: "Details" },
       { kind: "code", text: "<script>alert('xss')</script>" },
     ]);
   });

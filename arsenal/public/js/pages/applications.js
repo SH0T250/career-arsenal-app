@@ -9,6 +9,7 @@
 import {
   AGE_OPTIONS,
   DEFAULT_LIMIT,
+  MAX_PAGE_LIMIT,
   SORT_OPTIONS,
   buildApplicationsQueryString,
   createDefaultFilters,
@@ -16,7 +17,10 @@ import {
   formatSyncTimestamp,
   hasActiveFilters,
   isReportTruncated,
+  isValidDetailResponse,
+  isValidListResponse,
   parseReportBlocks,
+  safeDisplaySegment,
   safeExternalUrl,
   scoreGrade,
   statusTone,
@@ -58,6 +62,10 @@ import { hashFor, hashForApplication } from "../router.js";
  * @property {() => void} destroy
  */
 
+/**
+ * @typedef {{ attr: string, value: string }} FocusKey
+ */
+
 const SEARCH_DEBOUNCE_DEFAULT_MS = 180;
 
 /** @type {readonly { key: SortField, label: string, defaultDir: SortDir, numeric?: boolean }[]} */
@@ -75,8 +83,9 @@ const TABLE_COLUMNS = Object.freeze([
  */
 function isAbortError(value) {
   return (
-    value instanceof Error &&
-    (value.name === "AbortError" || value.message.toLowerCase().includes("abort"))
+    (value instanceof Error ||
+      (typeof DOMException !== "undefined" && value instanceof DOMException)) &&
+    value.name === "AbortError"
   );
 }
 
@@ -95,7 +104,44 @@ function el(doc, tag, className, text) {
 }
 
 /**
+ * Captures a stable selector key for the currently focused element if it lives
+ * inside container, so DOM updates can restore focus without dropping it.
+ *
+ * @param {Document} doc
+ * @param {HTMLElement} container
+ * @returns {FocusKey | null}
+ */
+function captureFocusKey(doc, container) {
+  const active = doc.activeElement;
+  if (!(active instanceof HTMLElement) || !container.contains(active)) return null;
+  for (const attr of ["data-status-chip", "data-sort-col", "data-app-link", "data-testid"]) {
+    const val = active.getAttribute(attr);
+    if (val !== null) return { attr, value: val };
+  }
+  return null;
+}
+
+/**
+ * Restores focus to the element matching key inside container, if present.
+ *
+ * @param {HTMLElement} container
+ * @param {FocusKey | null} key
+ */
+function restoreFocusKey(container, key) {
+  if (key === null) return;
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(key.value)
+      : key.value.replaceAll('"', '\\"');
+  const target = container.querySelector(`[${key.attr}="${escaped}"]`);
+  if (target instanceof HTMLElement) {
+    target.focus({ preventScroll: true });
+  }
+}
+
+/**
  * Renders parsed report blocks into safe DOM nodes using textContent only.
+ * Headings start at h4 so they nest cleanly under the h3 "Evaluation report" heading.
  *
  * @param {Document} doc
  * @param {string} rawText
@@ -106,16 +152,16 @@ export function renderReportNodes(doc, rawText) {
   const blocks = parseReportBlocks(rawText);
   for (const block of blocks) {
     if (block.kind === "heading") {
-      const heading = el(doc, block.level === 3 ? "h3" : "h4", "apps-report-heading", block.text);
+      const heading = el(doc, block.level === 4 ? "h4" : "h5", "apps-report-heading", block.text);
       fragment.append(heading);
     } else if (block.kind === "paragraph") {
       fragment.append(el(doc, "p", "apps-report-paragraph", block.text));
     } else if (block.kind === "list") {
-      const ul = el(doc, "ul", "apps-report-list");
+      const listEl = el(doc, block.ordered ? "ol" : "ul", "apps-report-list");
       for (const item of block.items) {
-        ul.append(el(doc, "li", "apps-report-list-item", item));
+        listEl.append(el(doc, "li", "apps-report-list-item", item));
       }
-      fragment.append(ul);
+      fragment.append(listEl);
     } else if (block.kind === "code") {
       const pre = el(doc, "pre", "apps-report-code");
       pre.append(el(doc, "code", "", block.text));
@@ -157,12 +203,21 @@ export function mountApplications(doc, options = {}) {
   let syncedAt = null;
   let issues = 0;
   let listLoading = true;
+  let listReloading = false;
   let loadingMore = false;
   /** @type {string | null} */
   let listError = null;
+  let loadedQueryKey = buildApplicationsQueryString(filters, 0, DEFAULT_LIMIT);
+  /** @type {string | null} */
+  let lastListSnapshot = null;
+
+  let foregroundListInFlight = false;
+  let pendingBackgroundListRefresh = false;
 
   /** @type {string | null} */
   let selectedId = options.initialDetailId ?? null;
+  /** @type {string | null} */
+  let canonicalSelectedId = null;
   let selectedInvalid = options.initialInvalidDetail ?? false;
   /** @type {string | null} */
   let lastClosedId = null;
@@ -172,12 +227,19 @@ export function mountApplications(doc, options = {}) {
   let detailNotFound = false;
   /** @type {string | null} */
   let detailError = null;
+  /** @type {string | null} */
+  let lastDetailSnapshot = null;
+  let pendingDetailFocus = selectedId !== null;
+
+  let foregroundDetailInFlight = false;
+  let pendingBackgroundDetailRefresh = false;
 
   let destroyed = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let searchTimer = null;
 
   const listGuard = createRequestGuard();
+  const moreGuard = createRequestGuard();
   const detailGuard = createRequestGuard();
   const statesGuard = createRequestGuard();
 
@@ -185,12 +247,14 @@ export function mountApplications(doc, options = {}) {
   const section = el(doc, "section", "page page-applications");
   section.setAttribute("aria-labelledby", "applications-heading");
   section.setAttribute("data-testid", "applications-page");
+  section.setAttribute("data-detail-open", selectedId !== null ? "true" : "false");
 
   const header = el(doc, "header", "apps-header");
   const headerTitles = el(doc, "div", "apps-header-titles");
   headerTitles.append(el(doc, "p", "page-eyebrow", "Tracker"));
   const heading = el(doc, "h1", "page-heading apps-heading", "Applications");
   heading.id = "applications-heading";
+  heading.tabIndex = -1;
   headerTitles.append(heading);
 
   const syncMeta = el(doc, "p", "apps-sync-meta", "Loading tracker...");
@@ -278,16 +342,18 @@ export function mountApplications(doc, options = {}) {
 
   // --- Split workspace: list + detail panel ---
   const workspace = el(doc, "div", "apps-workspace");
-  section.setAttribute("data-detail-open", selectedId !== null ? "true" : "false");
   workspace.setAttribute("data-detail-open", selectedId !== null ? "true" : "false");
 
   const listPane = el(doc, "div", "apps-list-pane");
   listPane.setAttribute("data-testid", "apps-list-pane");
+  listPane.setAttribute("aria-busy", "true");
 
   const detailPane = doc.createElement("aside");
   detailPane.className = "apps-detail-pane";
+  detailPane.setAttribute("role", "region");
   detailPane.setAttribute("aria-label", "Application details");
   detailPane.setAttribute("data-testid", "apps-detail-panel");
+  detailPane.tabIndex = 0;
   detailPane.hidden = selectedId === null;
 
   workspace.append(listPane, detailPane);
@@ -298,6 +364,38 @@ export function mountApplications(doc, options = {}) {
   function isTerminalState(statusId) {
     if (!statusId) return false;
     return states.find((s) => s.id === statusId)?.terminal ?? false;
+  }
+
+  /** @param {string} rowId */
+  function isRowSelected(rowId) {
+    if (selectedId === null) return false;
+    if (rowId === selectedId) return true;
+    return canonicalSelectedId !== null && rowId === canonicalSelectedId;
+  }
+
+  function syncRowSelection() {
+    for (const row of listPane.querySelectorAll("tr[data-app-id]")) {
+      const rowId = row.getAttribute("data-app-id");
+      const isSelected = rowId !== null && isRowSelected(rowId);
+      row.setAttribute("data-selected", isSelected ? "true" : "false");
+      const link = row.querySelector("a[data-app-link]");
+      if (link) {
+        if (isSelected) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+    }
+  }
+
+  function syncBusyState() {
+    const busy = listLoading || listReloading;
+    listPane.setAttribute("aria-busy", busy ? "true" : "false");
+    const moreBtn = listPane.querySelector('[data-testid="apps-show-more"]');
+    if (moreBtn instanceof HTMLButtonElement) {
+      moreBtn.disabled = loadingMore || listReloading || listLoading;
+      moreBtn.textContent = loadingMore
+        ? "Loading more..."
+        : `Show more (${items.length} of ${matched})`;
+    }
   }
 
   function updateToolbarControls() {
@@ -327,6 +425,7 @@ export function mountApplications(doc, options = {}) {
   }
 
   function renderStatusChips() {
+    const focusKey = captureFocusKey(doc, chipsNav);
     const fragment = doc.createDocumentFragment();
 
     const makeChip = (
@@ -368,30 +467,27 @@ export function mountApplications(doc, options = {}) {
     }
 
     chipsNav.replaceChildren(fragment);
+    restoreFocusKey(chipsNav, focusKey);
   }
 
   function renderCount() {
+    let nextText;
     if (listLoading && items.length === 0) {
-      countText.textContent = "Loading applications...";
-      return;
+      nextText = "Loading applications...";
+    } else if (listError !== null) {
+      nextText = "Could not load applications.";
+    } else if (!trackerFound) {
+      nextText = "No tracker file found.";
+    } else if (total === 0) {
+      nextText = "0 applications";
+    } else if (matched === total) {
+      nextText = `${total} ${total === 1 ? "application" : "applications"}`;
+    } else {
+      nextText = `${matched} of ${total} applications`;
     }
-    if (listError !== null) {
-      countText.textContent = "Could not load applications.";
-      return;
+    if (countText.textContent !== nextText) {
+      countText.textContent = nextText;
     }
-    if (!trackerFound) {
-      countText.textContent = "No tracker file found.";
-      return;
-    }
-    if (total === 0) {
-      countText.textContent = "0 applications";
-      return;
-    }
-    if (matched === total) {
-      countText.textContent = `${total} ${total === 1 ? "application" : "applications"}`;
-      return;
-    }
-    countText.textContent = `${matched} of ${total} applications`;
   }
 
   /** @param {string} id */
@@ -405,7 +501,7 @@ export function mountApplications(doc, options = {}) {
   }
 
   function closeDetail() {
-    lastClosedId = selectedId;
+    lastClosedId = canonicalSelectedId ?? selectedId;
     const targetHash = hashFor("applications");
     if (doc.defaultView?.location.hash === targetHash) {
       applyRouteUpdate({ detailId: null, invalidDetail: false });
@@ -441,10 +537,15 @@ export function mountApplications(doc, options = {}) {
   }
 
   function renderList() {
+    const focusKey = captureFocusKey(doc, listPane);
+    const prevWrap = listPane.querySelector(".apps-table-wrap");
+    const prevScrollLeft = prevWrap instanceof HTMLElement ? prevWrap.scrollLeft : 0;
+
     renderHeaderMeta();
     renderCount();
     renderStatusChips();
     updateToolbarControls();
+    syncBusyState();
 
     if (listLoading && items.length === 0) {
       const loading = el(doc, "div", "apps-state-card");
@@ -537,7 +638,6 @@ export function mountApplications(doc, options = {}) {
     const thead = doc.createElement("thead");
     const headRow = doc.createElement("tr");
 
-    // Columns: #, Company & Role, Status, Applied, Score, Report
     for (const col of TABLE_COLUMNS) {
       const th = doc.createElement("th");
       th.scope = "col";
@@ -550,6 +650,7 @@ export function mountApplications(doc, options = {}) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "apps-sort-header";
+      btn.setAttribute("data-sort-col", col.key);
       btn.textContent = col.key === "company" ? "Company & Role" : col.label;
       if (isSorted) {
         const indicator = el(doc, "span", "apps-sort-arrow", filters.dir === "asc" ? " ^" : " v");
@@ -575,24 +676,29 @@ export function mountApplications(doc, options = {}) {
     for (const item of items) {
       const tr = doc.createElement("tr");
       tr.className = "apps-row";
-      const isSelected = selectedId === item.id;
+      const isSelected = isRowSelected(item.id);
       tr.setAttribute("data-app-id", item.id);
       tr.setAttribute("data-selected", isSelected ? "true" : "false");
 
       tr.addEventListener("click", (event) => {
         const target = event.target;
         if (target instanceof Element && target.closest("a, button")) return;
-        const selection = doc.defaultView?.getSelection()?.toString() ?? "";
-        if (selection.length > 0) return;
+        const selection = doc.defaultView?.getSelection();
+        if (
+          selection &&
+          selection.toString().length > 0 &&
+          selection.anchorNode instanceof Node &&
+          tr.contains(selection.anchorNode)
+        ) {
+          return;
+        }
         openDetail(item.id);
       });
 
-      // # cell
       const numTd = el(doc, "td", "apps-cell apps-cell-num");
       numTd.setAttribute("data-label", "#");
       numTd.textContent = String(item.num);
 
-      // Company & Role cell (contains primary anchor link for keyboard & native navigation)
       const mainTd = el(doc, "td", "apps-cell apps-cell-main");
       mainTd.setAttribute("data-label", "Role");
       const link = doc.createElement("a");
@@ -609,14 +715,12 @@ export function mountApplications(doc, options = {}) {
         mainTd.append(el(doc, "span", "apps-location", item.location));
       }
 
-      // Status cell
       const statusTd = el(doc, "td", "apps-cell apps-cell-status");
       statusTd.setAttribute("data-label", "Status");
       const pill = el(doc, "span", "apps-status-pill", item.statusLabel);
       pill.setAttribute("data-tone", statusTone(item.statusId, isTerminalState(item.statusId)));
       statusTd.append(pill);
 
-      // Date cell
       const dateTd = el(doc, "td", "apps-cell apps-cell-date");
       dateTd.setAttribute("data-label", "Applied");
       const dateStr = item.appliedDate ?? item.date ?? "";
@@ -625,7 +729,6 @@ export function mountApplications(doc, options = {}) {
         dateTd.append(el(doc, "span", "apps-approx-badge", "approx."));
       }
 
-      // Score cell
       const scoreTd = el(doc, "td", "apps-cell apps-cell-score");
       scoreTd.setAttribute("data-label", "Score");
       const grade = scoreGrade(item.score, item.scoreText);
@@ -633,7 +736,6 @@ export function mountApplications(doc, options = {}) {
       badge.setAttribute("data-tier", grade.tier);
       scoreTd.append(badge);
 
-      // Report cell
       const reportTd = el(doc, "td", "apps-cell apps-cell-report");
       reportTd.setAttribute("data-label", "Report");
       const marker = el(
@@ -657,7 +759,7 @@ export function mountApplications(doc, options = {}) {
       const moreBtn = doc.createElement("button");
       moreBtn.type = "button";
       moreBtn.className = "apps-action-button";
-      moreBtn.disabled = loadingMore;
+      moreBtn.disabled = loadingMore || listReloading || listLoading;
       moreBtn.textContent = loadingMore
         ? "Loading more..."
         : `Show more (${items.length} of ${matched})`;
@@ -670,6 +772,22 @@ export function mountApplications(doc, options = {}) {
     }
 
     listPane.replaceChildren(...nodes);
+    if (prevScrollLeft > 0) tableWrap.scrollLeft = prevScrollLeft;
+    restoreFocusKey(listPane, focusKey);
+  }
+
+  function focusDetailPanelEntry() {
+    if (!pendingDetailFocus) return;
+    pendingDetailFocus = false;
+    const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
+    if (titleEl instanceof HTMLElement) {
+      titleEl.focus({ preventScroll: true });
+      return;
+    }
+    const closeBtn = detailPane.querySelector('[data-testid="apps-detail-close"]');
+    if (closeBtn instanceof HTMLElement) {
+      closeBtn.focus({ preventScroll: true });
+    }
   }
 
   function renderDetail() {
@@ -682,6 +800,12 @@ export function mountApplications(doc, options = {}) {
       return;
     }
 
+    const focusKey = captureFocusKey(doc, detailPane);
+    const prevScrollTop = detailPane.scrollTop;
+    const prevCodeScrolls = [...detailPane.querySelectorAll(".apps-report-code")].map((node) =>
+      node instanceof HTMLElement ? node.scrollLeft : 0,
+    );
+
     const panel = el(doc, "div", "apps-detail-card");
 
     const topBar = el(doc, "div", "apps-detail-topbar");
@@ -689,7 +813,7 @@ export function mountApplications(doc, options = {}) {
     backBtn.type = "button";
     backBtn.className = "apps-detail-close";
     backBtn.textContent = "Back to list";
-    backBtn.setAttribute("aria-label", "Close application details");
+    backBtn.setAttribute("aria-label", "Back to list, close application details");
     backBtn.setAttribute("data-testid", "apps-detail-close");
     backBtn.addEventListener("click", closeDetail);
     topBar.append(backBtn);
@@ -698,27 +822,33 @@ export function mountApplications(doc, options = {}) {
     if (detailNotFound || selectedInvalid) {
       const state = el(doc, "div", "apps-detail-state");
       state.setAttribute("data-testid", "apps-detail-not-found");
+      const title = el(doc, "h2", "apps-detail-title", "Application not found");
+      title.tabIndex = -1;
+      title.setAttribute("data-testid", "apps-detail-title");
+      const displayId = safeDisplaySegment(selectedId ?? "");
       state.append(
-        el(doc, "h2", "apps-detail-title", "Application not found"),
+        title,
         el(
           doc,
           "p",
           "apps-state-text",
-          `No application matches "${selectedId ?? ""}". It may have been removed or renumbered.`,
+          `No application matches "${displayId}". It may have been removed or renumbered.`,
         ),
       );
       panel.append(state);
       detailPane.replaceChildren(panel);
+      if (pendingDetailFocus) focusDetailPanelEntry();
+      else restoreFocusKey(detailPane, focusKey);
       return;
     }
 
     if (detailLoading && detailItem === null) {
       const state = el(doc, "div", "apps-detail-state");
       state.setAttribute("data-testid", "apps-detail-loading");
-      state.append(
-        el(doc, "h2", "apps-detail-title", "Loading application"),
-        el(doc, "p", "apps-state-text", "Fetching role details..."),
-      );
+      const title = el(doc, "h2", "apps-detail-title", "Loading application");
+      title.tabIndex = -1;
+      title.setAttribute("data-testid", "apps-detail-title");
+      state.append(title, el(doc, "p", "apps-state-text", "Fetching role details..."));
       panel.append(state);
       detailPane.replaceChildren(panel);
       return;
@@ -727,10 +857,10 @@ export function mountApplications(doc, options = {}) {
     if (detailError !== null) {
       const state = el(doc, "div", "apps-detail-state");
       state.setAttribute("data-testid", "apps-detail-error");
-      state.append(
-        el(doc, "h2", "apps-detail-title", "Unable to load details"),
-        el(doc, "p", "apps-state-text", detailError),
-      );
+      const title = el(doc, "h2", "apps-detail-title", "Unable to load details");
+      title.tabIndex = -1;
+      title.setAttribute("data-testid", "apps-detail-title");
+      state.append(title, el(doc, "p", "apps-state-text", detailError));
       const retry = doc.createElement("button");
       retry.type = "button";
       retry.className = "apps-action-button";
@@ -741,6 +871,8 @@ export function mountApplications(doc, options = {}) {
       state.append(retry);
       panel.append(state);
       detailPane.replaceChildren(panel);
+      if (pendingDetailFocus) focusDetailPanelEntry();
+      else restoreFocusKey(detailPane, focusKey);
       return;
     }
 
@@ -751,7 +883,6 @@ export function mountApplications(doc, options = {}) {
 
     const item = detailItem;
 
-    // Header summary
     const head = el(doc, "div", "apps-detail-header");
     const idRow = el(doc, "div", "apps-detail-badges");
     idRow.append(el(doc, "span", "apps-detail-num", `#${item.num}`));
@@ -763,11 +894,11 @@ export function mountApplications(doc, options = {}) {
     scoreBadge.setAttribute("data-tier", grade.tier);
     idRow.append(scoreBadge);
 
-    head.append(
-      idRow,
-      el(doc, "h2", "apps-detail-title", item.company || "Unknown company"),
-      el(doc, "p", "apps-detail-role", item.role || "Untitled role"),
-    );
+    const title = el(doc, "h2", "apps-detail-title", item.company || "Unknown company");
+    title.tabIndex = -1;
+    title.setAttribute("data-testid", "apps-detail-title");
+
+    head.append(idRow, title, el(doc, "p", "apps-detail-role", item.role || "Untitled role"));
 
     const safeUrl = safeExternalUrl(item.url);
     if (safeUrl !== null) {
@@ -783,7 +914,6 @@ export function mountApplications(doc, options = {}) {
 
     panel.append(head);
 
-    // Metadata grid
     const dl = el(doc, "dl", "apps-meta-grid");
     const addMeta = (/** @type {string} */ label, /** @type {string} */ value) => {
       const wrap = el(doc, "div", "apps-meta-item");
@@ -803,13 +933,11 @@ export function mountApplications(doc, options = {}) {
     addMeta("PDF", item.pdfReady ? "Ready" : "Not generated");
     panel.append(dl);
 
-    // Notes
     const notesSection = el(doc, "section", "apps-detail-section");
     notesSection.append(el(doc, "h3", "apps-section-heading", "Notes"));
     notesSection.append(el(doc, "p", "apps-notes-text", item.notes.trim() || "No notes recorded."));
     panel.append(notesSection);
 
-    // Status history
     const historySection = el(doc, "section", "apps-detail-section");
     historySection.append(el(doc, "h3", "apps-section-heading", "Status history"));
     if (item.historyAmbiguous) {
@@ -849,25 +977,30 @@ export function mountApplications(doc, options = {}) {
     }
     panel.append(historySection);
 
-    // Linked report
     const reportSection = el(doc, "section", "apps-detail-section");
     reportSection.append(el(doc, "h3", "apps-section-heading", "Evaluation report"));
-    if (item.report && item.report.available && item.report.text) {
-      if (isReportTruncated(item)) {
-        const notice = el(
-          doc,
-          "p",
-          "apps-truncation-notice",
-          "This report was truncated at the 200 KB display cap. Open the markdown file in your reports folder to read the full report.",
-        );
-        notice.setAttribute("role", "note");
-        notice.setAttribute("data-testid", "apps-report-truncated");
-        reportSection.append(notice);
+    if (item.report && item.report.available && typeof item.report.text === "string") {
+      if (item.report.text.length === 0) {
+        const emptyReport = el(doc, "p", "apps-detail-muted", "Linked report file is empty.");
+        emptyReport.setAttribute("data-testid", "apps-detail-report-empty");
+        reportSection.append(emptyReport);
+      } else {
+        if (isReportTruncated(item)) {
+          const notice = el(
+            doc,
+            "p",
+            "apps-truncation-notice",
+            "This report was truncated at the 200 KB display cap. Open the markdown file in your reports folder to read the full report.",
+          );
+          notice.setAttribute("role", "note");
+          notice.setAttribute("data-testid", "apps-report-truncated");
+          reportSection.append(notice);
+        }
+        const reportBody = el(doc, "div", "apps-report-body");
+        reportBody.setAttribute("data-testid", "apps-detail-report");
+        reportBody.append(renderReportNodes(doc, item.report.text));
+        reportSection.append(reportBody);
       }
-      const reportBody = el(doc, "div", "apps-report-body");
-      reportBody.setAttribute("data-testid", "apps-detail-report");
-      reportBody.append(renderReportNodes(doc, item.report.text));
-      reportSection.append(reportBody);
     } else if (item.report && !item.report.available) {
       reportSection.append(
         el(doc, "p", "apps-detail-muted", "Linked report file is not available on disk."),
@@ -880,6 +1013,16 @@ export function mountApplications(doc, options = {}) {
     panel.append(reportSection);
 
     detailPane.replaceChildren(panel);
+    if (prevScrollTop > 0) detailPane.scrollTop = prevScrollTop;
+    const newCodeNodes = detailPane.querySelectorAll(".apps-report-code");
+    for (let i = 0; i < newCodeNodes.length && i < prevCodeScrolls.length; i += 1) {
+      const node = newCodeNodes[i];
+      const left = prevCodeScrolls[i] ?? 0;
+      if (node instanceof HTMLElement && left > 0) node.scrollLeft = left;
+    }
+
+    if (pendingDetailFocus) focusDetailPanelEntry();
+    else restoreFocusKey(detailPane, focusKey);
   }
 
   // --- Data fetching ---
@@ -903,36 +1046,104 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
-  /** @param {{ background: boolean }} opts */
-  async function loadList(opts) {
-    const { seq, signal } = listGuard.next();
-    const limit = opts.background
-      ? Math.min(200, Math.max(DEFAULT_LIMIT, items.length))
-      : DEFAULT_LIMIT;
-    if (!opts.background) {
-      listLoading = true;
-      listError = null;
-      if (items.length === 0) renderList();
-    }
+  /**
+   * Fetches up to targetCount rows across one or more 200-row API pages so
+   * background refreshes never silently trim lists paged beyond 200 rows.
+   *
+   * @param {ApplicationsFilterState} activeFilters
+   * @param {number} targetCount
+   * @param {AbortSignal} signal
+   * @returns {Promise<ApplicationsListResponse | null>}
+   */
+  async function fetchListRange(activeFilters, targetCount, signal) {
+    /** @type {ApplicationsListResponse | null} */
+    let firstPayload = null;
+    /** @type {ApplicationListItem[]} */
+    const collected = [];
+    const seen = new Set();
+    let offset = 0;
 
-    const qs = buildApplicationsQueryString(filters, 0, limit);
-    try {
+    while (offset < targetCount) {
+      const pageSize = Math.min(MAX_PAGE_LIMIT, targetCount - offset);
+      const qs = buildApplicationsQueryString(activeFilters, offset, pageSize);
       const response = await fetchFn(`/api/applications?${qs}`, {
         signal,
         headers: { Accept: "application/json" },
       });
+      if (!response.ok) return null;
+      const raw = await response.json();
+      if (!isValidListResponse(raw)) return null;
+      if (firstPayload === null) firstPayload = raw;
+      for (const item of raw.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          collected.push(item);
+        }
+      }
+      if (raw.items.length < pageSize || collected.length >= raw.matched) break;
+      offset += raw.items.length;
+    }
+
+    if (firstPayload === null) return null;
+    return { ...firstPayload, items: collected };
+  }
+
+  /** @param {{ background: boolean }} opts */
+  async function loadList(opts) {
+    // Never let a background refresh abort an active foreground load.
+    if (opts.background && foregroundListInFlight) {
+      pendingBackgroundListRefresh = true;
+      return;
+    }
+
+    // Any replacement list load supersedes any in-flight Show more pagination.
+    moreGuard.cancel();
+    loadingMore = false;
+
+    const { seq, signal } = listGuard.next();
+    const requestFilters = { ...filters };
+    const requestQueryKey = buildApplicationsQueryString(requestFilters, 0, DEFAULT_LIMIT);
+    const targetCount = opts.background ? Math.max(DEFAULT_LIMIT, items.length) : DEFAULT_LIMIT;
+
+    if (!opts.background) {
+      foregroundListInFlight = true;
+      listError = null;
+      if (items.length === 0) {
+        listLoading = true;
+        listReloading = false;
+        renderList();
+      } else {
+        listReloading = true;
+        syncBusyState();
+      }
+    }
+
+    try {
+      const payload = await fetchListRange(requestFilters, targetCount, signal);
       if (destroyed || !listGuard.isCurrent(seq)) return;
-      if (!response.ok) {
+      if (payload === null) {
         if (!opts.background) {
           listLoading = false;
+          listReloading = false;
           listError = "The local server could not return your applications.";
+          lastListSnapshot = null;
           renderList();
         }
         return;
       }
-      /** @type {ApplicationsListResponse} */
-      const payload = await response.json();
-      if (destroyed || !listGuard.isCurrent(seq)) return;
+
+      const nextSnapshot = JSON.stringify({
+        queryKey: requestQueryKey,
+        trackerFound: payload.trackerFound,
+        syncedAt: payload.syncedAt,
+        issues: payload.issues,
+        total: payload.total,
+        matched: payload.matched,
+        summary: payload.summary,
+        states: payload.states,
+        items: payload.items,
+      });
+
       trackerFound = payload.trackerFound;
       syncedAt = payload.syncedAt;
       issues = payload.issues;
@@ -943,40 +1154,69 @@ export function mountApplications(doc, options = {}) {
         states = payload.states;
       }
       items = payload.items;
+      loadedQueryKey = requestQueryKey;
       listLoading = false;
+      listReloading = false;
       listError = null;
+
+      if (opts.background && nextSnapshot === lastListSnapshot) {
+        syncBusyState();
+        return;
+      }
+      lastListSnapshot = nextSnapshot;
       renderList();
     } catch (error) {
       if (destroyed || isAbortError(error) || !listGuard.isCurrent(seq)) return;
       if (!opts.background) {
         listLoading = false;
+        listReloading = false;
         listError = "Could not reach the local War Room server.";
+        lastListSnapshot = null;
         renderList();
+      }
+    } finally {
+      if (!opts.background && listGuard.isCurrent(seq)) {
+        foregroundListInFlight = false;
+        listLoading = false;
+        listReloading = false;
+        syncBusyState();
+        if (pendingBackgroundListRefresh && !destroyed) {
+          pendingBackgroundListRefresh = false;
+          void loadList({ background: true });
+        }
       }
     }
   }
 
   async function loadMore() {
-    if (loadingMore || items.length >= matched) return;
-    const { seq, signal } = listGuard.next();
+    if (loadingMore || listLoading || listReloading || items.length >= matched) return;
+    const expectedQueryKey = loadedQueryKey;
+    const requestFilters = { ...filters };
+    const { seq, signal } = moreGuard.next();
     loadingMore = true;
-    renderList();
+    syncBusyState();
+    const moreBtn = listPane.querySelector('[data-testid="apps-show-more"]');
+    if (moreBtn instanceof HTMLButtonElement) {
+      moreBtn.textContent = "Loading more...";
+    }
 
-    const qs = buildApplicationsQueryString(filters, items.length, DEFAULT_LIMIT);
+    const qs = buildApplicationsQueryString(requestFilters, items.length, DEFAULT_LIMIT);
     try {
       const response = await fetchFn(`/api/applications?${qs}`, {
         signal,
         headers: { Accept: "application/json" },
       });
-      if (destroyed || !listGuard.isCurrent(seq)) return;
-      if (!response.ok) {
-        loadingMore = false;
-        renderList();
+      if (destroyed || !moreGuard.isCurrent(seq) || loadedQueryKey !== expectedQueryKey) return;
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (
+        destroyed ||
+        !moreGuard.isCurrent(seq) ||
+        loadedQueryKey !== expectedQueryKey ||
+        !isValidListResponse(payload)
+      ) {
         return;
       }
-      /** @type {ApplicationsListResponse} */
-      const payload = await response.json();
-      if (destroyed || !listGuard.isCurrent(seq)) return;
       const seen = new Set(items.map((item) => item.id));
       for (const next of payload.items) {
         if (!seen.has(next.id)) items.push(next);
@@ -984,12 +1224,16 @@ export function mountApplications(doc, options = {}) {
       matched = payload.matched;
       total = payload.total;
       summary = payload.summary;
-      loadingMore = false;
-      renderList();
+      lastListSnapshot = null;
     } catch (error) {
-      if (destroyed || isAbortError(error) || !listGuard.isCurrent(seq)) return;
-      loadingMore = false;
-      renderList();
+      if (isAbortError(error)) return;
+    } finally {
+      if (moreGuard.isCurrent(seq)) {
+        loadingMore = false;
+        if (!destroyed && loadedQueryKey === expectedQueryKey) {
+          renderList();
+        }
+      }
     }
   }
 
@@ -998,12 +1242,19 @@ export function mountApplications(doc, options = {}) {
    * @param {{ background: boolean }} opts
    */
   async function loadDetail(id, opts) {
+    if (opts.background && foregroundDetailInFlight) {
+      pendingBackgroundDetailRefresh = true;
+      return;
+    }
+
     const { seq, signal } = detailGuard.next();
     if (!opts.background) {
+      foregroundDetailInFlight = true;
       detailLoading = true;
       detailNotFound = false;
       detailError = null;
       detailItem = null;
+      lastDetailSnapshot = null;
       renderDetail();
     }
 
@@ -1019,6 +1270,8 @@ export function mountApplications(doc, options = {}) {
         detailNotFound = true;
         detailError = null;
         detailItem = null;
+        canonicalSelectedId = null;
+        lastDetailSnapshot = null;
         renderDetail();
         return;
       }
@@ -1030,13 +1283,30 @@ export function mountApplications(doc, options = {}) {
         }
         return;
       }
-      /** @type {ApplicationDetailResponse} */
       const payload = await response.json();
       if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (!isValidDetailResponse(payload)) {
+        if (!opts.background) {
+          detailLoading = false;
+          detailError = "The local server returned unexpected application data.";
+          renderDetail();
+        }
+        return;
+      }
+
+      const nextSnapshot = JSON.stringify(payload.item);
+      canonicalSelectedId = payload.item.id;
+      syncRowSelection();
+
       detailItem = payload.item;
       detailLoading = false;
       detailNotFound = false;
       detailError = null;
+
+      if (opts.background && nextSnapshot === lastDetailSnapshot) {
+        return;
+      }
+      lastDetailSnapshot = nextSnapshot;
       renderDetail();
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
@@ -1045,52 +1315,70 @@ export function mountApplications(doc, options = {}) {
         detailError = "Could not reach the local War Room server.";
         renderDetail();
       }
+    } finally {
+      if (!opts.background && detailGuard.isCurrent(seq)) {
+        foregroundDetailInFlight = false;
+        detailLoading = false;
+        if (pendingBackgroundDetailRefresh && !destroyed && selectedId === id && !selectedInvalid) {
+          pendingBackgroundDetailRefresh = false;
+          void loadDetail(id, { background: true });
+        }
+      }
     }
   }
 
   /** @param {ApplicationsRouteUpdate} update */
   function applyRouteUpdate(update) {
     const prevId = selectedId;
+    const prevCanonical = canonicalSelectedId;
     const prevInvalid = selectedInvalid;
     selectedId = update.detailId;
     selectedInvalid = update.invalidDetail;
 
     if (prevId === selectedId && prevInvalid === selectedInvalid) return;
 
-    // Update row selection highlight without rebuilding the whole list if already loaded.
-    for (const row of listPane.querySelectorAll("tr[data-app-id]")) {
-      const rowId = row.getAttribute("data-app-id");
-      const isSelected = selectedId !== null && rowId === selectedId;
-      row.setAttribute("data-selected", isSelected ? "true" : "false");
-      const link = row.querySelector("a[data-app-link]");
-      if (link) {
-        if (isSelected) link.setAttribute("aria-current", "true");
-        else link.removeAttribute("aria-current");
-      }
-    }
+    canonicalSelectedId = null;
+    syncRowSelection();
 
     if (selectedId === null) {
       detailGuard.cancel();
+      foregroundDetailInFlight = false;
+      pendingBackgroundDetailRefresh = false;
+      pendingDetailFocus = false;
       detailItem = null;
       detailLoading = false;
       detailNotFound = false;
       detailError = null;
+      lastDetailSnapshot = null;
       renderDetail();
-      const focusTargetId = lastClosedId ?? prevId;
+      const focusTargetId = lastClosedId ?? prevCanonical ?? prevId;
       lastClosedId = null;
       if (focusTargetId !== null) {
-        const link = listPane.querySelector(`a[data-app-link="${CSS.escape(focusTargetId)}"]`);
-        if (link instanceof HTMLElement) link.focus();
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(focusTargetId)
+            : focusTargetId.replaceAll('"', '\\"');
+        const link = listPane.querySelector(`a[data-app-link="${escaped}"]`);
+        if (link instanceof HTMLElement) {
+          link.focus();
+          return;
+        }
       }
+      searchInput.focus();
       return;
     }
 
+    pendingDetailFocus = true;
+
     if (selectedInvalid) {
       detailGuard.cancel();
+      foregroundDetailInFlight = false;
+      pendingBackgroundDetailRefresh = false;
       detailItem = null;
       detailLoading = false;
       detailNotFound = true;
       detailError = null;
+      lastDetailSnapshot = null;
       renderDetail();
       return;
     }
@@ -1153,13 +1441,17 @@ export function mountApplications(doc, options = {}) {
   clearButton.addEventListener("click", resetFilters);
 
   const onKeyDown = (/** @type {KeyboardEvent} */ event) => {
-    if (event.key === "Escape" && selectedId !== null) {
-      const active = doc.activeElement;
-      if (active instanceof Node && detailPane.contains(active)) {
-        event.preventDefault();
-        closeDetail();
-      }
+    if (event.key !== "Escape" || selectedId === null) return;
+    const active = doc.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement
+    ) {
+      return;
     }
+    event.preventDefault();
+    closeDetail();
   };
   doc.addEventListener("keydown", onKeyDown);
 
@@ -1197,6 +1489,7 @@ export function mountApplications(doc, options = {}) {
         searchTimer = null;
       }
       listGuard.cancel();
+      moreGuard.cancel();
       detailGuard.cancel();
       statesGuard.cancel();
       doc.removeEventListener("keydown", onKeyDown);

@@ -6,6 +6,7 @@
  */
 
 export const DEFAULT_LIMIT = 50;
+export const MAX_PAGE_LIMIT = 200;
 export const MAX_QUERY_LENGTH = 200;
 /** Report byte cap in arsenal/src/applications/readers.ts (200 KB). */
 export const REPORT_BYTE_CAP = 200 * 1024;
@@ -114,9 +115,9 @@ export const REPORT_BYTE_CAP = 200 * 1024;
  */
 
 /**
- * @typedef {{ kind: "heading", level: 3 | 4, text: string }
+ * @typedef {{ kind: "heading", level: 4 | 5, text: string }
  *   | { kind: "paragraph", text: string }
- *   | { kind: "list", items: string[] }
+ *   | { kind: "list", ordered: boolean, items: string[] }
  *   | { kind: "code", text: string }} ReportBlock
  */
 
@@ -180,9 +181,53 @@ export function buildApplicationsQueryString(filters, offset = 0, limit = DEFAUL
   if (filters.age !== "all") params.set("age", filters.age);
   params.set("sort", filters.sort);
   params.set("dir", filters.dir);
-  params.set("limit", String(Math.max(1, Math.min(200, Math.floor(limit)))));
+  params.set("limit", String(Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)))));
   if (offset > 0) params.set("offset", String(Math.floor(offset)));
   return params.toString();
+}
+
+/**
+ * Runtime shape check for GET /api/applications responses so malformed JSON
+ * enters the error state cleanly instead of throwing during rendering.
+ *
+ * @param {unknown} data
+ * @returns {data is ApplicationsListResponse}
+ */
+export function isValidListResponse(data) {
+  if (typeof data !== "object" || data === null) return false;
+  const d = /** @type {Record<string, unknown>} */ (data);
+  if (d.ok !== true) return false;
+  if (typeof d.trackerFound !== "boolean") return false;
+  if (typeof d.total !== "number" || typeof d.matched !== "number") return false;
+  if (typeof d.issues !== "number") return false;
+  if (!Array.isArray(d.items) || !Array.isArray(d.states)) return false;
+  if (typeof d.summary !== "object" || d.summary === null) return false;
+  const s = /** @type {Record<string, unknown>} */ (d.summary);
+  if (typeof s.total !== "number" || typeof s.byStatus !== "object" || s.byStatus === null) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Runtime shape check for GET /api/applications/detail responses.
+ *
+ * @param {unknown} data
+ * @returns {data is ApplicationDetailResponse}
+ */
+export function isValidDetailResponse(data) {
+  if (typeof data !== "object" || data === null) return false;
+  const d = /** @type {Record<string, unknown>} */ (data);
+  if (d.ok !== true || typeof d.item !== "object" || d.item === null) return false;
+  const item = /** @type {Record<string, unknown>} */ (d.item);
+  return (
+    typeof item.id === "string" &&
+    typeof item.num === "number" &&
+    typeof item.company === "string" &&
+    typeof item.role === "string" &&
+    typeof item.notes === "string" &&
+    Array.isArray(item.history)
+  );
 }
 
 /**
@@ -204,6 +249,20 @@ export function safeExternalUrl(raw) {
     return parsed.href;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Safely decodes a percent-encoded hash segment for display via textContent.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function safeDisplaySegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
   }
 }
 
@@ -262,6 +321,7 @@ export function isReportTruncated(item) {
 /**
  * Parses plain markdown report text into safe structured blocks for DOM
  * rendering via textContent. Never parses or emits HTML.
+ * Headings map to h4/h5 so they nest cleanly under the h3 "Evaluation report" heading.
  *
  * @param {string} rawText
  * @returns {ReportBlock[]}
@@ -274,6 +334,7 @@ export function parseReportBlocks(rawText) {
   let paragraphLines = [];
   /** @type {string[]} */
   let listItems = [];
+  let listOrdered = false;
   /** @type {string[]} */
   let codeLines = [];
   let inCode = false;
@@ -287,7 +348,7 @@ export function parseReportBlocks(rawText) {
 
   const flushList = () => {
     if (listItems.length === 0) return;
-    blocks.push({ kind: "list", items: listItems });
+    blocks.push({ kind: "list", ordered: listOrdered, items: listItems });
     listItems = [];
   };
 
@@ -312,7 +373,7 @@ export function parseReportBlocks(rawText) {
       continue;
     }
 
-    // Skip markdown HTML comment lines such as demo seed markers.
+    // Skip single-line markdown HTML comments such as demo seed markers.
     if (/^<!--.*-->$/.test(trimmed)) {
       flushParagraph();
       flushList();
@@ -332,15 +393,27 @@ export function parseReportBlocks(rawText) {
       const hashes = headingMatch[1] ?? "#";
       const text = (headingMatch[2] ?? "").trim();
       if (text !== "") {
-        blocks.push({ kind: "heading", level: hashes.length <= 2 ? 3 : 4, text });
+        blocks.push({ kind: "heading", level: hashes.length <= 2 ? 4 : 5, text });
       }
       continue;
     }
 
-    const listMatch = /^(?:[-*+]|\d+\.)\s+(.+)$/.exec(trimmed);
-    if (listMatch) {
+    const unorderedMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
+    if (unorderedMatch) {
       flushParagraph();
-      const text = (listMatch[1] ?? "").trim();
+      if (listItems.length > 0 && listOrdered) flushList();
+      listOrdered = false;
+      const text = (unorderedMatch[1] ?? "").trim();
+      if (text !== "") listItems.push(text);
+      continue;
+    }
+
+    const orderedMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+    if (orderedMatch) {
+      flushParagraph();
+      if (listItems.length > 0 && !listOrdered) flushList();
+      listOrdered = true;
+      const text = (orderedMatch[1] ?? "").trim();
       if (text !== "") listItems.push(text);
       continue;
     }

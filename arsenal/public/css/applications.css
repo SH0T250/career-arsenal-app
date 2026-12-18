@@ -264,6 +264,16 @@
   background: var(--accent-soft);
 }
 
+.apps-row[data-selected="true"] .apps-cell-num,
+.apps-row[data-selected="true"] .apps-location {
+  color: var(--muted);
+}
+
+.apps-row[data-selected="true"] .apps-status-pill[data-tone="interview"] {
+  background: var(--surface);
+  color: var(--ink);
+}
+
 .apps-cell {
   padding: var(--space-3);
   vertical-align: top;
@@ -291,11 +301,13 @@
 .apps-company {
   color: var(--ink);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .apps-role {
   color: var(--muted);
   font-size: var(--text-small);
+  overflow-wrap: anywhere;
 }
 
 .apps-location {
@@ -303,6 +315,7 @@
   margin-top: 2px;
   color: var(--faint);
   font-size: var(--text-small);
+  overflow-wrap: anywhere;
 }
 
 .apps-date-text {
@@ -757,6 +770,14 @@
 
   .apps-cell-main::before {
     display: none;
+  }
+
+  .apps-status-pill,
+  .apps-score-badge,
+  .apps-report-pill {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .apps-detail-card {
