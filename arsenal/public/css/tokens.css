@@ -5,8 +5,8 @@
  *
  * Accents: each accent is one [data-accent] block that sets the same three
  * properties. Mint is the default and also lives on :root, so the page is
- * correct even before the attribute is read. A later pull request adds more
- * accent blocks next to this one without touching anything else.
+ * correct even before the attribute is read. Every accent passes 4.5:1 WCAG
+ * contrast on all three grounds, and its ink passes 4.5:1 on the accent.
  */
 
 :root {
@@ -67,4 +67,34 @@
   --accent: #2ee59d;
   --accent-ink: #04140d;
   --accent-soft: rgb(46 229 157 / 14%);
+}
+
+[data-accent="ice"] {
+  --accent: #66d9f7;
+  --accent-ink: #04141b;
+  --accent-soft: rgb(102 217 247 / 14%);
+}
+
+[data-accent="amber"] {
+  --accent: #f2b84b;
+  --accent-ink: #1a1102;
+  --accent-soft: rgb(242 184 75 / 14%);
+}
+
+[data-accent="silver"] {
+  --accent: #c4d1d6;
+  --accent-ink: #0b1114;
+  --accent-soft: rgb(196 209 214 / 14%);
+}
+
+[data-accent="red"] {
+  --accent: #ff6b81;
+  --accent-ink: #1c0408;
+  --accent-soft: rgb(255 107 129 / 14%);
+}
+
+[data-accent="blue"] {
+  --accent: #66aaff;
+  --accent-ink: #041021;
+  --accent-soft: rgb(102 170 255 / 14%);
 }

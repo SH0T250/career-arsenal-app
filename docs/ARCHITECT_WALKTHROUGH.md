@@ -652,7 +652,36 @@ CI runs both. The `check` job installs Chromium after the Node checks, with its 
 
 ## PR 3b. Settings and accents
 
-Not started. This section will be written when that pull request is built.
+### What this adds
+
+The Settings page (`#settings`) and six War Room accent colors: Mint (default `#2ee59d`), Ice (`#66d9f7`), Amber (`#f2b84b`), Silver (`#c4d1d6`), Red (`#ff6b81`), and Blue (`#66aaff`). The chosen accent applies across the app right away, saves in the browser, and loads before the first paint so there is no flash of the default color on reload.
+
+### What was built
+
+1. **Five new accent blocks** (`arsenal/public/css/tokens.css`). Each accent is one `[data-accent="<name>"]` block that sets `--accent`, `--accent-ink`, and `--accent-soft`. Mint remains on `:root` and `[data-accent="mint"]` as the default. Every accent meets at least 4.5 to 1 WCAG contrast on all three War Room grounds (`#0a0f11`, `#11181b`, `#172125`), and every accent ink meets at least 4.5 to 1 on its accent.
+2. **Settings model** (`arsenal/public/js/settings-model.js`). Pure JavaScript with `// @ts-check` and no DOM dependency, so Node tests import it directly. It owns the storage key (`career-arsenal.settings`), the 512 character length cap, the frozen list of six accents, and safe `parseSettings`, `serializeSettings`, `loadSettings`, `saveSettings`, and `clearSettings` helpers. Missing, unreadable, oversized, malformed, prototype-polluted, or unknown values always fall back to Mint, and throwing `localStorage` calls never crash the page.
+3. **Pre-paint loader** (`arsenal/public/js/boot.js`). A small external classic script loaded synchronously in `<head>` before `app.js`. Because it is an external same-origin file, it runs under the strict `default-src 'self'` Content Security Policy with no inline script and no CSP change. It reads and validates the saved accent before the body renders and sets `data-accent` on `<html>`, preventing a flash of Mint when another accent is saved.
+4. **Menu and icon** (`arsenal/public/js/nav.js`, `arsenal/public/js/icons.js`). Settings is added to the typed nav registry and gets a line icon in the rail and bottom dock. The menu still shows only pages that exist: Overview and Settings.
+5. **Settings page** (`arsenal/public/js/pages/settings.js`, `arsenal/public/css/settings.css`). Uses a native `<fieldset>`, `<legend>`, and six `<input type="radio" name="accent">` controls inside labels for full keyboard and screen-reader support, a visible 2 px focus ring, a non-color checkmark indicator on the selected card plus Windows High Contrast (`forced-colors`) styling, a 44 px "Reset to default" button, and a polite live status region. It reads the active accent from `<html>` so a session-only choice after a failed storage write stays active across routes. Each swatch dot carries its own `data-accent` attribute so `var(--accent)` resolves to that accent's color with zero inline styles and zero hex colors outside `tokens.css`.
+6. **Shell sync** (`arsenal/public/js/app.js`). Wires `settings` into the typed page map, syncs the saved accent on startup, and listens for `localStorage` `storage` events so changes in another tab update the radio selection in place without dropping keyboard focus.
+
+### Why each choice beats the alternatives
+
+- **Browser localStorage instead of SQLite or a server file.** The SQLite database is a rebuildable index, not the owner's source of truth, and storing a display color on disk would require a new write endpoint for no gain. The trade-off is that switching between `localhost` and `127.0.0.1`, or changing the port, starts from Mint.
+- **External synchronous `boot.js` instead of an inline `<script>`.** An inline script in `<head>` would force loosening the CSP or adding hashes to every response. A tiny same-origin script in `<head>` is fast on loopback, blocks first paint cleanly, and keeps the strict CSP untouched.
+- **Swatch `data-accent` attributes instead of inline styles.** Setting `style="background: ..."` from JavaScript would violate `style-src 'self'` and duplicate color values. Reusing `[data-accent="..."]` from `tokens.css` keeps one source of truth for every color.
+- **Native radio inputs instead of custom ARIA buttons.** Native radios give arrow-key navigation, checked state, and screen-reader group announcements for free.
+
+### How it is tested
+
+- `tests/settings-model.test.ts`: accent list, exact validation, round-trip serialization, junk JSON, unknown accents, case mismatches, prototype keys, the 512 character cap, throwing or missing storage, and direct execution of `boot.js` in `node:vm` against the same valid and invalid input matrix.
+- `tests/design-tokens.test.ts`, `tests/a11y-shell.test.ts`, `tests/router.test.ts`, `tests/shell-static.test.ts`, `tests/server-shell.test.ts`: updated for all six accents (every contrast ratio >= 4.5 to 1), `settings.css` token purity, Overview and Settings routes, `boot.js` pre-paint placement, and HTTP serving of every new file with security headers.
+- `e2e/settings.spec.ts` and `e2e/shell.spec.ts`: Playwright tests in headless Chromium covering switching all six accents, reload persistence, Reset to default, invalid stored data falling back to Mint, `boot.js` applying the saved accent when `app.js` is blocked (paired with the static `<head>` placement check), throwing storage keeping a session-only choice across routes, two-tab sync preserving keyboard focus, Tab and ArrowRight keyboard selection with focus ring, and desktop two-column plus mobile touch layouts with no overflow, and zero console, page, or CSP errors.
+
+### How to explain it in an interview
+
+- "We kept the strict Content Security Policy untouched by using a tiny external synchronous `boot.js` in `<head>` to apply saved `localStorage` preferences before first paint, and static plus Playwright tests verify `boot.js` sits synchronously in `<head>` and applies the saved accent even if `app.js` never runs."
+- "Every accent color is verified in CI against all three dark surfaces and its own foreground ink with the WCAG contrast formula, and swatches reuse `data-accent` CSS custom properties so there are zero inline styles."
 
 ## PR 4. Live updates
 

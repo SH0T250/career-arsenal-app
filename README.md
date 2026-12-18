@@ -46,7 +46,7 @@ Real resumes, trackers, and `.env` files stay out of git. See `.env.example` and
 npm start
 ```
 
-Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. Today it shows the War Room shell with an empty Overview page. The other dashboard pages arrive in later releases.
+Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. Today it shows the War Room shell with an empty Overview page and a Settings page for picking one of six accent colors. The other dashboard pages arrive in later releases.
 
 ### Browser tests
 

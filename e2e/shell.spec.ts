@@ -165,7 +165,7 @@ test.describe("the recorders in this suite really record", () => {
     }));
     expect(before.changes).toBe(0);
     await page.evaluate(() => {
-      window.location.hash = "#settings";
+      window.location.hash = "#profile";
     });
     await expect.poll(() => page.evaluate(() => window.__hashChanges)).toBe(1);
     // Setting a new hash adds one history entry. The router then fixes the address in place.
@@ -203,7 +203,9 @@ test.describe("mobile 390x844", () => {
     expect(box?.width).toBe(390);
     expect(box?.height).toBe(64);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
-    await expect(page.locator(".rail-link")).toBeVisible();
+    await expect(page.locator(".rail-link")).toHaveCount(2);
+    await expect(page.locator(".rail-link").first()).toBeVisible();
+    await expect(page.locator(".rail-link").nth(1)).toBeVisible();
   });
 });
 
@@ -232,11 +234,14 @@ test.describe("the 900 px breakpoint", () => {
 test.describe("motion", () => {
   /** Every computed transition duration on the rail link, in seconds. One per property. */
   const durations = (page: Page): Promise<number[]> =>
-    page.locator(".rail-link").evaluate((link) =>
-      getComputedStyle(link)
-        .transitionDuration.split(",")
-        .map((part) => Number.parseFloat(part)),
-    );
+    page
+      .locator(".rail-link")
+      .first()
+      .evaluate((link) =>
+        getComputedStyle(link)
+          .transitionDuration.split(",")
+          .map((part) => Number.parseFloat(part)),
+      );
 
   test("every transition runs at 150 ms by default", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -258,27 +263,39 @@ test.describe("motion", () => {
     for (const seconds of all) expect(seconds).toBeLessThan(0.001);
     const properties = await page
       .locator(".rail-link")
+      .first()
       .evaluate((link) => getComputedStyle(link).transitionProperty.split(",").length);
     expect(properties).toBe(2);
   });
 });
 
-test("lists only Overview and sends unknown hashes back to it", async ({ page }) => {
+test("lists only Overview and Settings and sends unknown hashes back to Overview", async ({
+  page,
+}) => {
   await page.goto("/");
   const links = page.locator("nav.rail a");
-  await expect(links).toHaveCount(1);
-  await expect(links).toHaveText("Overview");
-  await expect(links).toHaveAttribute("href", "#overview");
+  await expect(links).toHaveCount(2);
+  await expect(links.nth(0)).toHaveText("Overview");
+  await expect(links.nth(0)).toHaveAttribute("href", "#overview");
+  await expect(links.nth(1)).toHaveText("Settings");
+  await expect(links.nth(1)).toHaveAttribute("href", "#settings");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.getByTestId("overview-empty")).toContainText("War Room standing by");
+
+  await links.nth(1).click();
+  await expect(page).toHaveURL(/\/#settings$/);
+  await expect(page).toHaveTitle("Settings | Career Arsenal");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(page.locator('[aria-current="page"]')).toHaveAttribute("data-page", "settings");
 
   await page.goto("/#does-not-exist");
   await expect(page).toHaveURL(/\/#overview$/);
   await expect(page.getByTestId("overview-empty")).toBeVisible();
 
   await page.evaluate(() => {
-    window.location.hash = "#settings";
+    window.location.hash = "#profile";
   });
   await expect(page).toHaveURL(/\/#overview$/);
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
