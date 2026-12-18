@@ -83,12 +83,21 @@ function canonical(path: string): string {
   }
 }
 
-/** A data root that exists must be a folder; a regular file would give an unusable database path. */
+/** A data root (or its nearest existing ancestor, following links) must be a folder, not a file. */
 function assertNotAFile(path: string): void {
-  try {
-    if (!statSync(path).isDirectory()) throw new Error(`The data root ${path} is not a folder.`);
-  } catch (error) {
-    if (!isMissing(error)) throw error;
+  let current = canonical(path);
+  for (;;) {
+    try {
+      if (!statSync(current).isDirectory()) {
+        throw new Error(`The data root ${path} is not a folder (${current} is a file).`);
+      }
+      return;
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
   }
 }
 

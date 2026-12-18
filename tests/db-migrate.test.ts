@@ -312,6 +312,44 @@ describe("migrations passed in as objects", () => {
     expect(tableNames(db)).toContain("schema_migrations");
   });
 
+  it("produces the same checksum for \r\r\n whether loaded from a file or passed as an object", () => {
+    const raw = "CREATE TABLE crlf_once (note TEXT);\r\r\n";
+    const dir = migrationDir({ "001_crlf_once.sql": raw });
+    const [fromFile] = loadMigrations(dir);
+    const asObject = make(1, "crlf_once", raw);
+    expect(fromFile?.checksum).toBe(asObject.checksum);
+    const db = memoryDb();
+    expect(migrate(db, [fromFile!]).applied).toEqual([1]);
+    expect(migrate(db, [asObject]).applied).toEqual([]);
+  });
+
+  it("still recognizes a legacy single-pass CRLF checksum in an existing ledger", async () => {
+    const { createHash } = await import("node:crypto");
+    const raw = "CREATE TABLE legacy_crlf (note TEXT);\r\r\n";
+    const legacyHash = createHash("sha256")
+      .update(raw.replace(/\r\n/g, "\n"), "utf8")
+      .digest("hex");
+    const db = memoryDb();
+    db.exec(`
+      CREATE TABLE main.schema_migrations (
+        id INTEGER PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        checksum TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE legacy_crlf (note TEXT);
+    `);
+    db.prepare(
+      "INSERT INTO main.schema_migrations (id, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+    ).run(1, "legacy_crlf", legacyHash, new Date().toISOString());
+
+    expect(migrate(db, [make(1, "legacy_crlf", raw)]).applied).toEqual([]);
+    // Editing the actual SQL still fails checksum validation.
+    expect(() =>
+      migrate(db, [make(1, "legacy_crlf", "CREATE TABLE legacy_crlf (x TEXT);\r\r\n")]),
+    ).toThrow(/changed after it was applied/);
+  });
+
   it("run in number order whatever order they are given in", () => {
     const db = memoryDb();
     const a = make(1, "a", "CREATE TABLE a (id INTEGER PRIMARY KEY);");

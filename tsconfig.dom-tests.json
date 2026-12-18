@@ -12,6 +12,7 @@
   "include": [
     "e2e/**/*.ts",
     "playwright.config.ts",
+    "tests/design-tokens.test.ts",
     "tests/router.test.ts",
     "tests/settings-model.test.ts"
   ],

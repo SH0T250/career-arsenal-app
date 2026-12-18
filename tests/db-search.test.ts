@@ -212,6 +212,37 @@ describe("search", () => {
     ).toEqual(["a", "a b"]);
   });
 
+  it("refuses NUL characters in document titles", () => {
+    expect(() =>
+      upsertDocument(db, { docType: "note", docId: "nul-title", title: "Bad\0Title", body: "ok" }),
+    ).toThrow(/title must not contain NUL/);
+  });
+
+  it("reads and writes main.search_index even if a temp table shadows search_index", () => {
+    db.exec("CREATE TEMP TABLE search_index (doc_type TEXT, doc_id TEXT, title TEXT, body TEXT);");
+    upsertDocument(db, {
+      docType: "note",
+      docId: "shadow-check",
+      title: "Shadow check",
+      body: "unique shadow token",
+    });
+    // Replace the same docId so the DELETE + INSERT replace path is exercised under shadowing.
+    upsertDocument(db, {
+      docType: "note",
+      docId: "shadow-check",
+      title: "Shadow check updated",
+      body: "replaced shadow token",
+    });
+    expect(search(db, { text: "unique" })).toEqual([]);
+    expect(search(db, { text: "replaced" }).map((r) => r.docId)).toEqual(["shadow-check"]);
+    expect(removeDocument(db, "note", "shadow-check")).toBe(true);
+    expect(search(db, { text: "replaced" })).toEqual([]);
+    const remaining = db
+      .prepare("SELECT count(*) AS n FROM main.search_index WHERE doc_id = ?")
+      .get("shadow-check") as { n: number };
+    expect(remaining.n).toBe(0);
+  });
+
   it("refuses ids that SQLite would store as another id", () => {
     for (const docId of ["a\ud800", "\udc00b", "x\ud83d"]) {
       expect(

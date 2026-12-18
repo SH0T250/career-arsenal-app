@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { accentIds } from "../arsenal/public/js/settings-model.js";
 import { customProperties, readPublic } from "./shell-paths.ts";
 
 /**
@@ -95,11 +96,20 @@ describe("War Room design tokens", () => {
     expect(Object.fromEntries(mint)).toEqual(ACCENTS.mint);
   });
 
-  it("defines all five additional accents: Ice, Amber, Silver, Red and Blue", () => {
+  it("defines every accent in settings-model.js and no extra orphan [data-accent] blocks", () => {
     for (const id of ["ice", "amber", "silver", "red", "blue"]) {
       const props = customProperties(css, `[data-accent="${id}"]`);
       expect(Object.fromEntries(props), id).toEqual(ACCENTS[id]);
     }
+    const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const cssAccents = [
+      ...new Set(
+        [
+          ...withoutComments.matchAll(/\[data-accent\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\]\s]+))\]/g),
+        ].map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
+      ),
+    ].sort();
+    expect(cssAccents).toEqual([...accentIds()].sort());
   });
 
   it("puts Outfit first in the sans stack and JetBrains Mono first in the mono stack", () => {

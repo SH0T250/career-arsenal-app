@@ -223,4 +223,55 @@ describe("logo route when docs/assets is not in place", () => {
     // A NUL byte makes realpath fail with a code that is not a missing-folder code.
     await expect(confinedBrandDir(join(base, "bad\0root"))).rejects.toThrow();
   });
+
+  it("returns false (404) instead of throwing (500) if baseDir vanishes before streaming", async () => {
+    const res = {} as ServerResponse;
+    await expect(
+      streamConfinedFile(res, join(base, "vanished-assets"), "career-arsenal-mark.svg", {
+        strict: true,
+      }),
+    ).resolves.toBe(false);
+  });
+});
+
+describe("isInsideByIdentity with mocked stat", () => {
+  it("short-circuits exact-case matches without calling stat", async () => {
+    const statFn = vi.fn();
+    const parent = join(base, "exact-parent");
+    const child = join(parent, "sub", "file.svg");
+    await expect(isInsideByIdentity(parent, parent, statFn)).resolves.toBe(true);
+    await expect(isInsideByIdentity(parent, child, statFn)).resolves.toBe(true);
+    expect(statFn).not.toHaveBeenCalled();
+  });
+
+  it("walks ancestor device and inode identity on every platform when prefix spelling differs", async () => {
+    // Keep an unnormalized segment in parent so isInside() passes while startsWith(prefix) is
+    // false on Linux, macOS and Windows alike, guaranteeing the statFn ancestor loop runs in CI.
+    const realParent = join(base, "public");
+    const parent = `${realParent}${join("a", "b").slice(1, 2)}..${join("a", "b").slice(1, 2)}public`;
+    const child = join(realParent, "nested", "file.svg");
+
+    const ancestorMatchStat = vi.fn(async (p: string) => {
+      if (p === parent || p === realParent) return { dev: 1n, ino: 42n };
+      return { dev: 1n, ino: 99n };
+    });
+    await expect(isInsideByIdentity(parent, child, ancestorMatchStat)).resolves.toBe(true);
+    // Walked from file.svg -> nested -> realParent before matching parent's inode.
+    expect(ancestorMatchStat.mock.calls.length).toBeGreaterThanOrEqual(4);
+
+    const diffDeviceStat = vi.fn(async (p: string) => ({
+      dev: p === parent ? 1n : 2n,
+      ino: 42n,
+    }));
+    await expect(isInsideByIdentity(parent, child, diffDeviceStat)).resolves.toBe(false);
+
+    const diffInodeStat = vi.fn(async (p: string) => ({
+      dev: 1n,
+      ino: p === parent ? 42n : 99n,
+    }));
+    await expect(isInsideByIdentity(parent, child, diffInodeStat)).resolves.toBe(false);
+
+    const zeroInodeStat = vi.fn(async () => ({ dev: 1n, ino: 0n }));
+    await expect(isInsideByIdentity(parent, child, zeroInodeStat)).resolves.toBe(true);
+  });
 });

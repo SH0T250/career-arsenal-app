@@ -34,7 +34,11 @@ export const searchDocumentSchema = z.object({
   docType: docTypeSchema,
   /** Stable id within its type, for example a path relative to the data root. */
   docId: docIdSchema,
-  title: z.string().max(1000),
+  // SQLite cuts text at a NUL byte on readback, so refuse NUL in titles like docId.
+  title: z
+    .string()
+    .max(1000)
+    .refine((title) => !title.includes("\0"), "title must not contain NUL"),
   body: z.string().max(5_000_000),
 });
 
@@ -104,8 +108,9 @@ function inSavepoint<T>(db: Database, work: () => T): T {
       try {
         db.exec("ROLLBACK TO search_write; RELEASE search_write;");
       } catch {
-        // The first error is the one worth reporting. But if the savepoint was our own
-        // transaction and could not be undone, do not leave the connection holding it.
+        // The first error is the one worth reporting. If this ran inside a caller's own
+        // transaction and ROLLBACK TO failed, the caller must roll back rather than commit.
+        // If the savepoint was our own transaction, do not leave the connection holding it.
         if (!hadTransaction && db.isTransaction) {
           try {
             db.exec("ROLLBACK;");

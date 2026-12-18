@@ -50,12 +50,24 @@ export function isInside(parent: string, child: string): boolean {
  * must already be real paths. When the file system reports no file numbers (zero),
  * the string check is all there is.
  */
-export async function isInsideByIdentity(parent: string, child: string): Promise<boolean> {
+export type StatIdentity = (
+  path: string,
+  options: { bigint: true },
+) => Promise<{ dev: bigint; ino: bigint }>;
+
+export async function isInsideByIdentity(
+  parent: string,
+  child: string,
+  statFn: StatIdentity = stat,
+): Promise<boolean> {
   if (!isInside(parent, child)) return false;
-  const parentStat = await stat(parent, { bigint: true });
+  // Exact-case match on real paths means child is already under parent without walking stats.
+  const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
+  if (child === parent || child.startsWith(prefix)) return true;
+  const parentStat = await statFn(parent, { bigint: true });
   let current = child;
   for (;;) {
-    const here = await stat(current, { bigint: true });
+    const here = await statFn(current, { bigint: true });
     if (parentStat.ino === 0n || here.ino === 0n) return true;
     if (here.dev === parentStat.dev && here.ino === parentStat.ino) return true;
     const above = dirname(current);
@@ -74,7 +86,15 @@ export async function confinedRealPath(
   relPath: string,
   options: StrictOption = {},
 ): Promise<string | null> {
-  const realBase = await realpath(baseDir);
+  let realBase: string;
+  try {
+    realBase = await realpath(baseDir);
+  } catch (error) {
+    // Strict callers (like the logo route) already resolved baseDir once; if it vanishes
+    // between lookups, answer null (404) instead of 500. Non-strict staticDir errors still throw.
+    if (options.strict && isMissingError(error)) return null;
+    throw error;
+  }
   const candidate = resolve(realBase, relPath);
   if (!isInside(realBase, candidate)) return null;
   let real: string;

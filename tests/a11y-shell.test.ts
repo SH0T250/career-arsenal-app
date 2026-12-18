@@ -154,8 +154,10 @@ describe("design shell accessibility", () => {
     }
   });
 
-  it("includes forced-colors styling and a 44 px minimum touch target for Reset", () => {
+  it("includes forced-colors styling for settings and nav, swatch color-adjust, and a 44 px Reset target", () => {
     expect(settingsCss).toContain("@media (forced-colors: active)");
+    expect(settingsCss).toContain("forced-color-adjust: none");
+    expect(shellCss).toContain("@media (forced-colors: active)");
     expect(settingsCss).toMatch(/\.settings-reset\s*\{[^}]*min-height:\s*44px/);
   });
 

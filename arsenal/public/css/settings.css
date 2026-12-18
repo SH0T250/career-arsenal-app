@@ -93,6 +93,7 @@
   border: 2px solid var(--ground);
   border-radius: var(--radius-pill);
   background: var(--accent);
+  forced-color-adjust: none;
 }
 
 .accent-meta {

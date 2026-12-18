@@ -118,9 +118,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.18.0
-      - name: Run the server tests on that Node
+      - name: Run the server and database tests on that Node
         if: runner.os == 'Linux'
-        run: npx vitest run tests/server-
+        run: npx vitest run tests/server- tests/db-
 
   engine:
     name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
