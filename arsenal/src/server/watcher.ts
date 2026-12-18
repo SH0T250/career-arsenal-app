@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { systemCode } from "./app.ts";
 
 /** Default debounce window for collapsing rapid filesystem bursts into one refresh. */
@@ -51,6 +51,8 @@ interface DirIdentity {
 interface WatchedEntry {
   watcher: FSWatcher;
   identity: DirIdentity;
+  /** Directory name as spelled on disk, used to notice case-only renames. */
+  diskName: string;
 }
 
 function dirIdentity(path: string): DirIdentity | null {
@@ -144,33 +146,69 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     return parts.sort().join("\n");
   };
 
-  /**
-   * True when an event naming a subdirectory can be skipped: the subdirectory
-   * was already watched before the event and reconciling it changed nothing in
-   * the watched tree. On Windows and macOS, listing a non-empty directory makes
-   * the parent watcher report a change for that subdirectory, so the watcher
-   * hears its own startup scan. A real content change inside the subdirectory
-   * is reported by the subdirectory's own watcher, and a create, delete, or
-   * replace changes the signature.
-   */
-  const isUnchangedWatchedSubdir = (
-    childPath: string,
-    wasWatched: boolean,
-    before: string,
-  ): boolean =>
-    wasWatched &&
-    watchers.has(childPath) &&
-    dirIdentity(childPath) !== null &&
-    subtreeSignature(childPath) === before;
+  /** Finds the watched entry for a path, matching case-insensitively where the filesystem does. */
+  const findWatchedKey = (path: string): string | undefined => {
+    if (watchers.has(path)) return path;
+    if (!CASE_INSENSITIVE_FS) return undefined;
+    const wanted = path.toLowerCase();
+    for (const key of watchers.keys()) {
+      if (key !== "root" && key.toLowerCase() === wanted) return key;
+    }
+    return undefined;
+  };
 
-  const watchTree = (dirPath: string, depth: number): void => {
-    if (closed || depth > MAX_WATCH_DEPTH) return;
+  /**
+   * Checks an event that names a subdirectory. Returns true when the event can
+   * be skipped: the subdirectory was already watched before the event, its
+   * name on disk kept the same spelling, reconciling it completed, and the
+   * watched tree under it did not change.
+   *
+   * On Windows, listing a non-empty directory makes the parent watcher report
+   * a change for that subdirectory, so the watcher hears its own startup scan.
+   * A real content change inside the subdirectory is reported by the
+   * subdirectory's own watcher, and a create, delete, or replace changes the
+   * signature. A case-only rename (output to OUTPUT) keeps the same identity,
+   * so the spelling recorded from the event or the parent listing is compared
+   * as well. A failed rescan is never treated as "no change".
+   */
+  const reconcileNamedSubdir = (
+    childPath: string,
+    depth: number,
+    reportedName: string | null,
+  ): boolean => {
+    const keyBefore = findWatchedKey(childPath);
+    const wasWatched = keyBefore !== undefined;
+    const diskNameBefore = keyBefore === undefined ? undefined : watchers.get(keyBefore)?.diskName;
+    const before = subtreeSignature(keyBefore ?? childPath);
+    const scanned = watchTree(childPath, depth);
+    if (!wasWatched || !scanned) return false;
+    const keyAfter = findWatchedKey(childPath);
+    if (keyAfter === undefined) return false;
+    const entry = watchers.get(keyAfter);
+    if (entry === undefined) return false;
+    if (reportedName !== null && CASE_INSENSITIVE_FS) {
+      if (diskNameBefore !== undefined && reportedName !== diskNameBefore) {
+        entry.diskName = reportedName;
+        return false;
+      }
+      entry.diskName = reportedName;
+    }
+    return subtreeSignature(keyAfter) === before;
+  };
+
+  /** Returns false when a directory could not be watched or listed, so callers do not assume "no change". */
+  const watchTree = (dirPath: string, depth: number): boolean => {
+    if (closed) return true;
+    if (depth > MAX_WATCH_DEPTH) return true;
     const id = dirIdentity(dirPath);
-    const existing = watchers.get(dirPath);
+    // Look up case-insensitively so a case-only rename keeps the existing watcher
+    // instead of adding a second one under the new spelling.
+    const existingKey = findWatchedKey(dirPath) ?? dirPath;
+    const existing = watchers.get(existingKey);
 
     if (id === null) {
-      if (existing) dropSubtree(dirPath);
-      return;
+      if (existing) dropSubtree(existingKey);
+      return true;
     }
 
     const identityMatches =
@@ -179,13 +217,13 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
       existing.identity.ino === id.ino;
 
     if (!identityMatches) {
-      if (existing) dropSubtree(dirPath);
+      if (existing) dropSubtree(existingKey);
       if (watchers.size >= MAX_WATCHERS) {
         if (!capLogged) {
           capLogged = true;
           console.error("Workspace watcher limit reached.");
         }
-        return;
+        return false;
       }
       try {
         const watcher = watch(dirPath, { persistent: false }, (_eventType, filename) => {
@@ -194,10 +232,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
           if (name !== null && hasHiddenSegment(name)) return;
           if (name !== null) {
             const childPath = join(dirPath, name);
-            const wasWatched = watchers.has(childPath);
-            const before = subtreeSignature(childPath);
-            watchTree(childPath, depth + 1);
-            if (isUnchangedWatchedSubdir(childPath, wasWatched, before)) return;
+            if (reconcileNamedSubdir(childPath, depth + 1, basename(name))) return;
           } else {
             watchTree(dirPath, depth);
           }
@@ -208,10 +243,10 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
           const code = systemCode(error);
           console.error(`Workspace watcher stopped${code ? ` (${code})` : ""}.`);
         });
-        watchers.set(dirPath, { watcher, identity: id });
+        watchers.set(dirPath, { watcher, identity: id, diskName: basename(dirPath) });
       } catch {
         // Unreadable or vanished directory: skip safely without crashing.
-        return;
+        return false;
       }
     }
 
@@ -219,31 +254,60 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     try {
       entries = readdirSync(dirPath, { withFileTypes: true });
     } catch {
-      return;
+      return false;
     }
+    let complete = true;
     const liveChildDirs = new Set<string>();
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
       const childPath = join(dirPath, entry.name);
       liveChildDirs.add(childPath);
-      watchTree(childPath, depth + 1);
+      if (!watchTree(childPath, depth + 1)) complete = false;
+      const childKey = findWatchedKey(childPath);
+      const childEntry = childKey === undefined ? undefined : watchers.get(childKey);
+      if (childEntry !== undefined) childEntry.diskName = entry.name;
     }
 
     // Prune any child watchers for subdirectories that no longer exist.
+    const liveNames = CASE_INSENSITIVE_FS
+      ? new Set([...liveChildDirs].map((child) => child.toLowerCase()))
+      : liveChildDirs;
     for (const key of [...watchers.keys()]) {
       if (key === dirPath || !key.startsWith(dirPath + sep)) continue;
       const rest = key.slice(dirPath.length + sep.length);
       const topChild = rest.split(sep, 1)[0];
-      if (topChild && !liveChildDirs.has(join(dirPath, topChild))) {
+      if (!topChild) continue;
+      const childPath = join(dirPath, topChild);
+      const lookup = CASE_INSENSITIVE_FS ? childPath.toLowerCase() : childPath;
+      if (!liveNames.has(lookup)) {
         dropWatcher(key);
       }
     }
+    return complete;
   };
 
   const reconcileAllTopDirs = (): void => {
     for (const dir of WATCHED_DIRS) {
       watchTree(join(root, dir), 1);
+    }
+    recordTopDirNames();
+  };
+
+  /** Records how each watched top-level folder is spelled on disk. */
+  const recordTopDirNames = (): void => {
+    let names: string[];
+    try {
+      names = readdirSync(root);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const matchedDir = WATCHED_DIR_MAP.get(normalizeName(name));
+      if (matchedDir === undefined) continue;
+      const key = findWatchedKey(join(root, matchedDir));
+      const entry = key === undefined ? undefined : watchers.get(key);
+      if (entry !== undefined) entry.diskName = name;
     }
   };
 
@@ -263,11 +327,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         const normalized = normalizeName(name);
         const matchedDir = WATCHED_DIR_MAP.get(normalized);
         if (matchedDir !== undefined) {
-          const dirPath = join(root, matchedDir);
-          const wasWatched = watchers.has(dirPath);
-          const before = subtreeSignature(dirPath);
-          watchTree(dirPath, 1);
-          if (!isUnchangedWatchedSubdir(dirPath, wasWatched, before)) schedule();
+          if (!reconcileNamedSubdir(join(root, matchedDir), 1, name)) schedule();
           return;
         }
         if (WATCHED_FILE_SET.has(normalized)) {
@@ -279,7 +339,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         const code = systemCode(error);
         console.error(`Workspace root watcher stopped${code ? ` (${code})` : ""}.`);
       });
-      watchers.set("root", { watcher: rootWatcher, identity: rootId });
+      watchers.set("root", { watcher: rootWatcher, identity: rootId, diskName: basename(root) });
     } catch {
       // Unreadable root: skip safely instead of crashing startup.
     }

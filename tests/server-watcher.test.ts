@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -86,6 +87,8 @@ describe("createWorkspaceWatcher", () => {
     const hidden = join(root, "output", ".tmp");
     mkdirSync(nested, { recursive: true });
     mkdirSync(hidden, { recursive: true });
+    // Let setup events settle so a late delivery cannot land after startup.
+    await new Promise((r) => setTimeout(r, 250));
 
     let calls = 0;
     const watcher = createWorkspaceWatcher({
@@ -114,6 +117,8 @@ describe("createWorkspaceWatcher", () => {
     mkdirSync(nested, { recursive: true });
     writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
     writeFileSync(join(root, "output", "top.txt"), "top");
+    // Let setup events settle so a late delivery cannot land after startup.
+    await new Promise((r) => setTimeout(r, 250));
 
     let calls = 0;
     const watcher = createWorkspaceWatcher({
@@ -136,9 +141,14 @@ describe("createWorkspaceWatcher", () => {
 
       const deeper = join(nested, "v2");
       mkdirSync(deeper);
-      await waitFor(() => watcher.watchedCount === 4);
+      await waitFor(() => watcher.watchedCount === 4 && calls > afterEdit);
+      // Let the folder-creation refresh finish, then snapshot the count so the
+      // next assertion can only be satisfied by the file write itself.
+      await new Promise((r) => setTimeout(r, 250));
+      const afterCreate = calls;
+
       writeFileSync(join(deeper, "new.pdf"), "pdf-bytes");
-      await waitFor(() => calls > afterEdit);
+      await waitFor(() => calls > afterCreate);
 
       const beforeRemove = calls;
       rmSync(deeper, { recursive: true, force: true });
@@ -147,6 +157,74 @@ describe("createWorkspaceWatcher", () => {
       watcher.close();
     }
   });
+
+  it.runIf(process.platform === "win32")(
+    "refreshes when a watched subfolder is renamed with different letter casing",
+    async () => {
+      const root = tempDir();
+      const nested = join(root, "output", "acme");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+      // Let setup events settle so a late delivery cannot land after startup.
+      await new Promise((r) => setTimeout(r, 250));
+
+      let calls = 0;
+      const watcher = createWorkspaceWatcher({
+        dataRoot: root,
+        debounceMs: 60,
+        onChange: () => {
+          calls += 1;
+        },
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        expect(calls).toBe(0);
+
+        // Node's renameSync fails with EPERM while the folder is watched, so use cmd rename.
+        // Windows refuses to rename a folder that is itself watched, so rename the subfolder.
+        execFileSync("cmd", ["/c", "rename", nested, "ACME"]);
+        await waitFor(() => calls >= 1);
+        expect(watcher.watchedCount).toBe(3);
+
+        await new Promise((r) => setTimeout(r, 250));
+        const beforeWrite = calls;
+        writeFileSync(join(root, "output", "ACME", "later.pdf"), "pdf-bytes");
+        await waitFor(() => calls > beforeWrite);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
+    "refreshes when a watched folder can no longer be listed",
+    async () => {
+      const root = tempDir();
+      const nested = join(root, "output", "acme");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+      await new Promise((r) => setTimeout(r, 250));
+
+      let calls = 0;
+      const watcher = createWorkspaceWatcher({
+        dataRoot: root,
+        debounceMs: 60,
+        onChange: () => {
+          calls += 1;
+        },
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        expect(calls).toBe(0);
+
+        chmodSync(nested, 0o000);
+        await waitFor(() => calls >= 1);
+      } finally {
+        chmodSync(nested, 0o755);
+        watcher.close();
+      }
+    },
+  );
 
   it("picks up a watched folder created after startup", async () => {
     const root = tempDir();
