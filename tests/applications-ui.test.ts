@@ -9,6 +9,7 @@ import {
   isReportTruncated,
   isValidDetailResponse,
   isValidListResponse,
+  isValidStatesResponse,
   parseReportBlocks,
   safeDisplaySegment,
   safeExternalUrl,
@@ -307,5 +308,18 @@ describe("selected-row contrast rules and states validation", () => {
     };
     expect(isValidListResponse(base)).toBe(true);
     expect(isValidListResponse({ ...base, states: [null] })).toBe(false);
+  });
+});
+
+describe("states endpoint validation", () => {
+  it("rejects null entries inside the states response", () => {
+    expect(
+      isValidStatesResponse({
+        ok: true,
+        states: [{ id: "applied", label: "Applied", terminal: false }],
+      }),
+    ).toBe(true);
+    expect(isValidStatesResponse({ ok: true, states: [null] })).toBe(false);
+    expect(isValidStatesResponse({ ok: false, states: [] })).toBe(false);
   });
 });

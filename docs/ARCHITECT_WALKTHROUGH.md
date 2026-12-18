@@ -767,11 +767,19 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 
 #### Review fixes (Round 4)
 
-- **Paging across tracker changes:** The page remembers the `syncedAt` stamp of the snapshot that produced the visible rows. If **Show more** gets a page from a newer sync, a page with overlapping ids, or no new rows while more matches remain, it rebuilds the expanded window from offset 0 instead of appending, so a row inserted between pages is never skipped. Multi-page background refreshes reload once from offset 0 if `syncedAt` changes mid-fetch.
+- **Paging across tracker changes:** The page remembers the `syncedAt` stamp of the snapshot that produced the visible rows. If **Show more** gets a page from a newer sync, a page with overlapping ids, or no new rows while more matches remain, it rebuilds the expanded window from offset 0 instead of appending, so a row inserted between pages is not skipped. Multi-page refreshes reload from offset 0 if `syncedAt`, `total`, or `matched` changes mid-fetch.
 - **Mobile Tab order:** Below 720 px, where the table becomes stacked cards and the header is visually hidden, the header sort buttons get `tabindex="-1"`, so keyboard users never land on invisible controls. They return to the Tab order when the window widens.
-- **Focus:** Loading, empty, and error screens keep focus inside the list or detail panel, including after list or detail **Retry**, and fall back to the state card, detail title, or panel close button. **Show more** only restores focus if focus was still on it (or dropped to the page) when the response arrived, so it never pulls focus back from wherever the user moved.
-- **Search debounce:** Changing status, age, sort, direction, or clearing filters cancels the pending 180 ms search debounce and applies the trimmed search text, so an old timer never resets a paged list. Typing only leading or trailing spaces does not reload the list.
-- **Announcements:** The result count live region reports "Showing N of M" while the list is paged and includes the **Show more** error text.
+- **Focus:** Loading, empty, and error screens keep focus inside the list or detail panel, including after list or detail **Retry**, and fall back to the state card, detail title, panel close button, or page heading. **Show more** only restores focus if focus was still on it (or dropped to the page) when the response arrived, so it never pulls focus back from wherever the user moved.
+- **Search debounce:** Changing status, age, sort, direction, or clearing filters cancels the pending 180 ms search debounce and applies the trimmed search text, so an old timer never resets a paged list. Typing only leading or trailing spaces does not reload the list, unless a different search is still loading.
+- **Announcements:** The result count live region reports "Showing N of M" while the list is paged. The **Show more** error is announced by its own status message.
+
+#### Review fixes (Round 5)
+
+- **Snapshot retries:** A multi-page fetch that sees `syncedAt`, `total`, or `matched` change, or gets a repeated page, reloads from offset 0, with at most 2 retries. If every attempt drifted, the fetch fails and the previous consistent list stays on screen instead of committing a mixed list. The `Last 7 days` and `Last 30 days` cutoffs are computed per request, so a `matched` change across midnight is also treated as drift.
+- **Show more rebuilds:** A rebuild from offset 0 also updates `trackerFound`, `issues`, and `states`, so a removed tracker shows the missing-tracker message. On the last page, focus moves to the first row whose id was not visible before, even when a rebuild reordered rows.
+- **Search input:** The trimmed text is compared with the applied search and with any foreground list request still in flight. If the text returns to the applied search and no different request is pending, the debounce timer is canceled and paged rows stay. If a different search is still loading, a corrective search is always scheduled, so clearing the box while an earlier search loads cannot leave stale results.
+- **Focus:** If a focused status chip disappears after a refresh, focus moves to the **All** chip. If **Clear filters** disables itself while focused, focus moves to the search box.
+- **Validation:** The `/api/applications/states` response also rejects `null` entries.
 
 ## PR 6. Overview
 

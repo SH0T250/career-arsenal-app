@@ -19,6 +19,7 @@ import {
   isReportTruncated,
   isValidDetailResponse,
   isValidListResponse,
+  isValidStatesResponse,
   parseReportBlocks,
   safeDisplaySegment,
   safeExternalUrl,
@@ -227,6 +228,9 @@ export function mountApplications(doc, options = {}) {
 
   let foregroundListInFlight = false;
   let backgroundListInFlight = false;
+  /** Query key of the foreground list request currently in flight, if any. */
+  /** @type {string | null} */
+  let foregroundRequestKey = null;
   let pendingBackgroundListRefresh = false;
 
   /** @type {string | null} */
@@ -579,6 +583,11 @@ export function mountApplications(doc, options = {}) {
 
     chipsNav.replaceChildren(fragment);
     restoreFocusKey(chipsNav, focusKey);
+    // A focused status chip can disappear after a refresh; fall back to All.
+    if (focusKey !== null && focusWasLost()) {
+      const all = chipsNav.querySelector('[data-status-chip="all"]');
+      if (all instanceof HTMLElement) all.focus({ preventScroll: true });
+    }
   }
 
   function renderCount() {
@@ -605,9 +614,6 @@ export function mountApplications(doc, options = {}) {
       items.length < matched
     ) {
       nextText += `. Showing ${items.length} of ${matched}`;
-    }
-    if (moreError !== null) {
-      nextText += `. ${moreError}`;
     }
     if (countText.textContent !== nextText) {
       countText.textContent = nextText;
@@ -639,10 +645,13 @@ export function mountApplications(doc, options = {}) {
       clearTimeout(searchTimer);
       searchTimer = null;
     }
+    const clearHadFocus = doc.activeElement === clearButton;
     filters = createDefaultFilters();
     searchInput.value = "";
     updateToolbarControls();
     renderStatusChips();
+    // Clearing disables this button, which drops focus to <body>.
+    if (clearHadFocus && clearButton.disabled) searchInput.focus({ preventScroll: true });
     void loadList({ background: false });
   }
 
@@ -1189,7 +1198,7 @@ export function mountApplications(doc, options = {}) {
       /** @type {ApplicationsStatesResponse} */
       const payload = await response.json();
       if (destroyed || !statesGuard.isCurrent(seq)) return;
-      if (payload && payload.ok === true && Array.isArray(payload.states)) {
+      if (isValidStatesResponse(payload)) {
         states = payload.states;
         renderStatusChips();
       }
@@ -1209,12 +1218,14 @@ export function mountApplications(doc, options = {}) {
    */
   async function fetchListRange(activeFilters, targetCount, signal) {
     // Pages are separate HTTP requests, so a sync between them can shift rows.
-    // If syncedAt changes mid-fetch, reload from offset 0 once.
-    let result = await fetchListRangeOnce(activeFilters, targetCount, signal);
-    if (result !== null && result.drifted) {
-      result = await fetchListRangeOnce(activeFilters, targetCount, signal);
+    // If a snapshot changes mid-fetch, reload from offset 0, at most 2 retries.
+    // If every attempt drifted, return null so a mixed list is never committed.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const result = await fetchListRangeOnce(activeFilters, targetCount, signal);
+      if (result === null) return null;
+      if (!result.drifted) return result.payload;
     }
-    return result === null ? null : result.payload;
+    return null;
   }
 
   /**
@@ -1243,7 +1254,13 @@ export function mountApplications(doc, options = {}) {
       const raw = await response.json();
       if (!isValidListResponse(raw)) return null;
       if (firstPayload === null) firstPayload = raw;
-      else if (raw.syncedAt !== firstPayload.syncedAt) drifted = true;
+      else if (
+        raw.syncedAt !== firstPayload.syncedAt ||
+        raw.total !== firstPayload.total ||
+        raw.matched !== firstPayload.matched
+      ) {
+        drifted = true;
+      }
       let added = 0;
       for (const item of raw.items) {
         if (!seen.has(item.id)) {
@@ -1288,6 +1305,7 @@ export function mountApplications(doc, options = {}) {
     const requestFilters =
       opts.background && searchTimer !== null ? { ...appliedFilters } : { ...filters };
     const requestQueryKey = buildApplicationsQueryString(requestFilters, 0, DEFAULT_LIMIT);
+    if (!opts.background) foregroundRequestKey = requestQueryKey;
     const targetCount = opts.background ? Math.max(DEFAULT_LIMIT, items.length) : DEFAULT_LIMIT;
 
     if (!opts.background) {
@@ -1370,6 +1388,7 @@ export function mountApplications(doc, options = {}) {
       if (listGuard.isCurrent(seq)) backgroundListInFlight = false;
       if (!opts.background && listGuard.isCurrent(seq)) {
         foregroundListInFlight = false;
+        foregroundRequestKey = null;
         listLoading = false;
         listReloading = false;
         syncBusyState();
@@ -1404,7 +1423,7 @@ export function mountApplications(doc, options = {}) {
       pendingBackgroundListRefresh = true;
     }
     const hadFocus = moreBtnBefore !== null && doc.activeElement === moreBtnBefore;
-    const previousCount = items.length;
+    const previousIds = new Set(items.map((item) => item.id));
     // Page with the filters that produced the visible rows, never a newer
     // search that is still waiting on its debounce.
     const requestFilters = { ...appliedFilters };
@@ -1454,6 +1473,11 @@ export function mountApplications(doc, options = {}) {
         matched = rebuilt.matched;
         total = rebuilt.total;
         summary = rebuilt.summary;
+        trackerFound = rebuilt.trackerFound;
+        issues = rebuilt.issues;
+        if (Array.isArray(rebuilt.states) && rebuilt.states.length > 0) {
+          states = rebuilt.states;
+        }
         loadedSyncedAt = rebuilt.syncedAt;
         syncedAt = rebuilt.syncedAt;
         lastListSnapshot = null;
@@ -1492,7 +1516,8 @@ export function mountApplications(doc, options = {}) {
               btn.focus({ preventScroll: true });
             } else if (!failed) {
               // Last page removes the button, so move focus to the first newly added row.
-              const firstNew = items[previousCount];
+              // Works for plain appends and for rebuilds after an insertion.
+              const firstNew = items.find((item) => !previousIds.has(item.id));
               const link =
                 firstNew === undefined
                   ? null
@@ -1675,14 +1700,19 @@ export function mountApplications(doc, options = {}) {
 
   searchInput.addEventListener("input", () => {
     const nextQ = searchInput.value.trim();
-    // Trailing or leading whitespace alone does not change the query.
-    if (nextQ === filters.q.trim()) {
-      if (searchTimer !== null && nextQ === appliedFilters.q.trim()) cancelSearchTimer();
-      return;
-    }
     filters = { ...filters, q: nextQ };
     updateToolbarControls();
     cancelSearchTimer();
+    // The trimmed text matches what is shown. Skip reloading only if no
+    // different foreground request is in flight that could still commit.
+    if (nextQ === appliedFilters.q.trim()) {
+      const desiredKey = buildApplicationsQueryString(filters, 0, DEFAULT_LIMIT);
+      const conflicting =
+        foregroundListInFlight &&
+        foregroundRequestKey !== null &&
+        foregroundRequestKey !== desiredKey;
+      if (!conflicting) return;
+    }
     searchTimer = setTimeout(() => {
       searchTimer = null;
       void loadList({ background: false });

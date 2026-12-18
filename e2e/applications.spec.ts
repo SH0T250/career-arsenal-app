@@ -943,20 +943,132 @@ test("a sort change during the search debounce does not reset a paged list later
   const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const moreGate = deferred();
+    let holdMore = false;
+    let moreHeld = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (holdMore && url.searchParams.get("offset") === "50") {
+        holdMore = false;
+        moreHeld = true;
+        await moreGate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
     await page.goto(`${env.url}/#applications`);
     await expect(page.locator("tr.apps-row")).toHaveCount(50);
+
+    // Type a search, then change direction before the 180 ms debounce fires.
     await page.getByTestId("apps-search").fill("Company");
     await page.getByTestId("apps-sort-dir").click();
     await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    await expect(page.locator("tr.apps-row").first()).toContainText("Company 028");
+
+    // Hold Show more, then let the debounce window elapse while it is pending.
+    holdMore = true;
+    await page.getByTestId("apps-show-more").click();
+    await expect.poll(() => moreHeld).toBe(true);
+    await page.clock.runFor(400);
+    moreGate.resolve();
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await page.clock.runFor(400);
+    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+    await expect(page.locator("tr.apps-row").first()).toContainText("Company 028");
+  } finally {
+    await env.close();
+  }
+});
+
+test("whitespace edits never strand stale search results or reset paging", async ({ page }) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(120) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const gate = deferred();
+    let holdSearch = false;
+    let held = false;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (holdSearch && url.searchParams.get("q") === "Role 7") {
+        holdSearch = false;
+        held = true;
+        await gate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    const search = page.getByTestId("apps-search");
+
+    // Start a search for "Role 7" and hold its response.
+    holdSearch = true;
+    await search.fill("Role 7");
+    await page.clock.runFor(250);
+    await expect.poll(() => held).toBe(true);
+
+    // Clear the box and type a space while that search is still in flight.
+    await search.fill("");
+    await search.fill(" ");
+    await page.clock.runFor(250);
+    gate.resolve();
+    await expect(page.locator("tr.apps-row")).toHaveCount(50);
+    await expect(search).toHaveValue(" ");
+
+    // Typing and deleting a character within 180 ms keeps the paged list.
     await page.getByTestId("apps-show-more").click();
     await expect(page.locator("tr.apps-row")).toHaveCount(100);
-    await page.waitForTimeout(400);
+    await search.fill(" x");
+    await search.fill(" ");
+    await page.clock.runFor(400);
     await expect(page.locator("tr.apps-row")).toHaveCount(100);
+  } finally {
+    await env.close();
+  }
+});
 
-    // Trailing whitespace alone does not reset pagination.
-    await page.getByTestId("apps-search").fill("Company ");
-    await page.waitForTimeout(400);
-    await expect(page.locator("tr.apps-row")).toHaveCount(100);
+test("a multi-page refresh that drifts on every attempt keeps the previous list", async ({
+  page,
+}) => {
+  const env = await startWorkspaceServer({ customTracker: trackerWithRows(230) });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${env.url}/#applications`);
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    const showMoreBtn = page.getByTestId("apps-show-more");
+    for (const expected of [100, 150, 200, 230]) {
+      await showMoreBtn.click();
+      await expect(page.locator("tr.apps-row")).toHaveCount(expected);
+    }
+
+    let drift = false;
+    let laterPages = 0;
+    let refreshDone = 0;
+    await page.route("**/api/applications?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (drift && url.searchParams.has("offset")) {
+        laterPages += 1;
+        const real = await route.fetch();
+        const body = (await real.json()) as { syncedAt: string | null };
+        body.syncedAt = `drift-${laterPages}`;
+        await route.fulfill({ response: real, json: body });
+        return;
+      }
+      await route.continue();
+    });
+    page.on("requestfinished", (req) => {
+      const url = new URL(req.url());
+      if (drift && url.pathname === "/api/applications") refreshDone += 1;
+    });
+    drift = true;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    // Three attempts, each reading the first page plus at least one later page.
+    await expect.poll(() => laterPages, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+    await page.waitForLoadState("networkidle");
+    expect(refreshDone).toBeGreaterThan(0);
+    await expect(page.locator("tr.apps-row")).toHaveCount(230);
   } finally {
     await env.close();
   }
