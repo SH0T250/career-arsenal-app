@@ -693,7 +693,22 @@ A small housekeeping pull request that closes the non-blocking follow-ups docume
 
 ## PR 4. Live updates
 
-Not started. This section will be written when that pull request is built.
+This pull request builds the real-time local backbone so changes to workspace files on disk automatically notify the open War Room browser tab without a page reload, and wires the local SQLite database into server startup and shutdown ahead of PR 5 (Applications).
+
+### What this adds
+
+1. **Workspace SQLite startup (`arsenal/src/db/workspace.ts`):** One shared helper `openWorkspaceDatabase({ dataRoot, engineDir })` resolves the database location, enforces `keepOutOf: engineDir` so the index never lands inside `engine/`, runs all pending migrations, and closes cleanly on server shutdown. This closes the last deferred follow-up from PR #7.
+2. **Plugin-install data-root refusal (`arsenal/src/server/config.ts`):** Now that the server actively uses `dataRoot`, `resolveDataRoot` refuses explicit roots (`CAREER_OPS_ROOT`, `CAREER_OPS_DATA_DIR`, or `.career-ops-data`) that point inside a Claude Code plugin install copy (`cache/`, `marketplaces/`, or `synced/`), matching `engine/path-resolver.mjs`.
+3. **Debounced workspace file watchers (`arsenal/src/server/watcher.ts`):** Uses Node's built-in `fs.watch` (zero new npm packages) to watch workspace folders (`data/`, `reports/`, `output/`, `modes/`, plus tracked root files `cv.md` and `CLAUDE.md`). Missing folders are skipped safely, hidden folders like `.arsenal/` are ignored so SQLite writes never trigger refresh loops, and rapid bursts (such as 50 writes at once) collapse into one debounced refresh after 200 ms.
+4. **Local-only live event stream and status endpoint (`arsenal/src/server/events.ts`, `arsenal/src/server/routes.ts`):**
+   - `GET /api/events` streams Server-Sent Events (`text/event-stream; charset=utf-8`, `Cache-Control: no-store`, all security headers, loopback-only `Host` check), enforces a 16-client connection cap (`503` when full), sends unref'd `: ping` keep-alives, emits `ready` and `refresh` events, removes closed clients immediately, and drains every open stream on `server.close()` so Ctrl+C and tests exit immediately.
+   - `GET /api/status` returns a Zod-validated JSON summary (`{ ok, live, dbReady, watchedCount, lastChangeAt }`) with `Cache-Control: no-store` and zero leaked filesystem paths.
+5. **Top-bar live status chip and Refresh button (`arsenal/public/js/live.js`, `index.html`, `shell.css`, `app.js`):** Connects to `/api/events` with capped exponential backoff reconnect, updates the top-bar chip between `Live (local)` and `Reconnecting`, dispatches a `career-arsenal:refresh` custom event on `window` on disk changes or manual clicks, and adds an accessible 44 px Refresh button that wraps cleanly at 320 px with 32 px text while keeping the strict Content-Security-Policy untouched.
+
+### How to explain it in an interview
+
+- "We used standard Server-Sent Events over Node's built-in `http` and `fs.watch` with zero external packages, capping concurrent connections at 16, debouncing filesystem bursts to 200 ms, ignoring `.arsenal/` so SQLite WAL writes never loop, and draining open streams on `server.close()` so graceful shutdown stays under a second."
+- "The browser client keeps the strict `default-src 'self'` CSP intact, uses capped exponential backoff if the local server restarts, and avoids stealing keyboard focus when a background refresh arrives while the user is interacting inside a form."
 
 ## PR 5. Applications and selected role
 

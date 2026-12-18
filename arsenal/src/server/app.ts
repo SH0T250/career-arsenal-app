@@ -254,21 +254,36 @@ export interface RunningServer {
 
 /** Listens on 127.0.0.1 only. Port 0 picks a free port (used by tests). */
 export function startServer(
-  options: ServerOptions & { port: number; graceMs?: number },
+  options: ServerOptions & {
+    port: number;
+    graceMs?: number;
+    onClose?: () => Promise<void> | void;
+  },
 ): Promise<RunningServer> {
   const server = createAppServer(options);
   let closed: Promise<void> | undefined;
   const close = (): Promise<void> =>
-    (closed ??= new Promise((resolve, reject) => {
-      const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
-      timer.unref();
-      server.close((error) => {
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve();
+    (closed ??= (async () => {
+      let hookError: unknown;
+      if (options.onClose) {
+        try {
+          await options.onClose();
+        } catch (error) {
+          hookError = error;
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => server.closeAllConnections(), options.graceMs ?? 5000);
+        timer.unref();
+        server.close((error) => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        });
+        server.closeIdleConnections();
       });
-      server.closeIdleConnections();
-    }));
+      if (hookError !== undefined) throw hookError;
+    })());
   return new Promise((resolve, reject) => {
     const onStartError = (error: NodeJS.ErrnoException): void => {
       reject(error.code === "EADDRINUSE" ? new PortInUseError(options.port) : error);

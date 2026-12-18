@@ -110,11 +110,21 @@ img {
   font-size: var(--text-body);
 }
 
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin-left: auto;
+}
+
 .status-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 0 0 0 auto;
+  max-width: 100%;
+  margin: 0;
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
@@ -125,10 +135,45 @@ img {
 }
 
 .status-dot {
+  flex: 0 0 auto;
   width: 8px;
   height: 8px;
   border-radius: var(--radius-pill);
   background: var(--accent);
+}
+
+.status-chip[data-state="connecting"] .status-dot {
+  background: var(--faint);
+}
+
+.status-chip[data-state="reconnecting"] .status-dot {
+  background: var(--gold);
+}
+
+.refresh-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-small);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.refresh-button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* Icon rail on wide screens. */
@@ -316,6 +361,14 @@ img {
   .rail-link[aria-current="page"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .status-dot {
+    forced-color-adjust: none;
+  }
+
+  .refresh-button {
+    border: 1px solid ButtonText;
   }
 }
 

@@ -77,6 +77,7 @@ describe("design shell over HTTP", () => {
       "/js/app.js",
       "/js/boot.js",
       "/js/icons.js",
+      "/js/live.js",
       "/js/nav.js",
       "/js/pages/overview.js",
       "/js/pages/settings.js",

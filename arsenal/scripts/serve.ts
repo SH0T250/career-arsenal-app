@@ -1,7 +1,10 @@
+import { openWorkspaceDatabase } from "../src/db/workspace.ts";
+import { repoRootFromImport } from "../src/paths.ts";
 import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
 import { loadConfig } from "../src/server/config.ts";
+import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
-import { repoRootFromImport } from "../src/paths.ts";
+import { createWorkspaceWatcher } from "../src/server/watcher.ts";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -13,11 +16,46 @@ try {
   process.exit(1);
 }
 
+let workspaceDb;
+try {
+  workspaceDb = openWorkspaceDatabase({
+    dataRoot: config.dataRoot,
+    engineDir: config.engineDir,
+  });
+} catch (error) {
+  const code = systemCode(error);
+  console.error(`Could not open the local database${code ? ` (${code})` : ""}.`);
+  process.exit(1);
+}
+
+const liveHub = createLiveHub();
+const watcher = createWorkspaceWatcher({
+  dataRoot: config.dataRoot,
+  onChange: () => liveHub.broadcastRefresh("change"),
+});
+
+const cleanupResources = (): void => {
+  watcher.close();
+  liveHub.close();
+  workspaceDb.close();
+};
+
 const server = await startServer({
   port: config.port,
   staticDir: config.staticDir,
-  routes: appRoutes(repoRoot),
+  routes: appRoutes(repoRoot, {
+    liveHub,
+    getStatus: () => ({
+      ok: true,
+      live: true,
+      dbReady: true,
+      watchedCount: watcher.watchedCount,
+      lastChangeAt: liveHub.lastChangeAt,
+    }),
+  }),
+  onClose: cleanupResources,
 }).catch((error: unknown) => {
+  cleanupResources();
   // Our port message is plain words. Any other error prints a system code only, never a path.
   const code = systemCode(error);
   console.error(

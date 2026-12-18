@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
+import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 
 /**
@@ -11,6 +12,11 @@ import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.
 export const BRAND_MARK_PATH = "/brand/career-arsenal-mark.svg";
 
 const BRAND_MARK_FILE = "career-arsenal-mark.svg";
+
+export interface AppRoutesOptions {
+  liveHub?: LiveHub;
+  getStatus?: () => StatusResponse;
+}
 
 /** The folder that holds the logo, under the repository root. */
 export function brandAssetsDir(repoRoot: string): string {
@@ -43,7 +49,7 @@ export async function confinedBrandDir(repoRoot: string): Promise<string | null>
  * Every route the app answers besides static files. serve.ts and the tests use
  * the same list, so what the tests check is what npm start serves.
  */
-export function appRoutes(repoRoot: string): Route[] {
+export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Route[] {
   // One fixed file name, never taken from the request, through the confined-file helper.
   const serveMark = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const dir = await confinedBrandDir(repoRoot);
@@ -52,13 +58,41 @@ export function appRoutes(repoRoot: string): Route[] {
       throw new HttpError(404, "not_found", "File not found.");
     }
   };
-  return [
+  const routes: Route[] = [
     {
       method: "GET",
       path: "/api/health",
       handler: (_req, res) => sendJson(res, 200, { ok: true }),
     },
+    {
+      method: "GET",
+      path: "/api/status",
+      handler: (_req, res) => {
+        const status = statusResponseSchema.parse(
+          options.getStatus
+            ? options.getStatus()
+            : {
+                ok: true,
+                live: options.liveHub !== undefined,
+                dbReady: false,
+                watchedCount: 0,
+                lastChangeAt: options.liveHub?.lastChangeAt ?? null,
+              },
+        );
+        res.setHeader("Cache-Control", "no-store");
+        sendJson(res, 200, status);
+      },
+    },
     { method: "GET", path: BRAND_MARK_PATH, handler: serveMark },
     { method: "HEAD", path: BRAND_MARK_PATH, handler: serveMark },
   ];
+  if (options.liveHub) {
+    const liveHub = options.liveHub;
+    routes.push({
+      method: "GET",
+      path: "/api/events",
+      handler: (req, res) => liveHub.handleEvents(req, res),
+    });
+  }
+  return routes;
 }

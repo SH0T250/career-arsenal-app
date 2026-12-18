@@ -8,6 +8,7 @@
  */
 
 import { createIcon } from "./icons.js";
+import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { renderOverview } from "./pages/overview.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -39,6 +40,12 @@ const view = requireElement("view");
 const main = requireElement("main");
 const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
+const liveStatus = requireElement("live-status");
+const liveStatusLabel = requireElement("live-status-label");
+const refreshButtonEl = requireElement("refresh-button");
+if (!(refreshButtonEl instanceof HTMLButtonElement)) {
+  throw new Error("The page #refresh-button is not a button.");
+}
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -113,7 +120,19 @@ window.addEventListener("storage", (event) => {
   syncSettingsRadios(view, accent, previous !== accent);
 });
 
+window.addEventListener(LIVE_REFRESH_EVENT, () => {
+  // Re-render the active view unless the user is interacting inside #view.
+  const active = document.activeElement;
+  if (active instanceof Node && view.contains(active)) return;
+  route();
+});
+
 syncAccentFromStorage();
 buildNav();
+startLiveUpdates({
+  statusEl: liveStatus,
+  labelEl: liveStatusLabel,
+  refreshButton: refreshButtonEl,
+});
 window.addEventListener("hashchange", route);
 route();
