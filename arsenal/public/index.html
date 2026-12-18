@@ -28,7 +28,19 @@
           <span class="brand-name">Career Arsenal</span>
         </a>
         <p class="page-title" id="page-title">Overview</p>
-        <p class="status-chip"><span class="status-dot" aria-hidden="true"></span>Local only</p>
+        <div class="topbar-actions">
+          <p
+            class="status-chip"
+            id="live-status"
+            data-state="connecting"
+            role="status"
+            aria-live="polite"
+          >
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-label" id="live-status-label">Connecting</span>
+          </p>
+          <button class="refresh-button" id="refresh-button" type="button">Refresh</button>
+        </div>
       </header>
       <nav class="rail" id="rail" aria-label="Main">
         <ul class="rail-list" id="nav-list"></ul>

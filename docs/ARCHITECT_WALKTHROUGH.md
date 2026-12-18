@@ -275,7 +275,7 @@ All of it lives in `arsenal/src/server/`, plus a start script and one placeholde
 
    A relative path is resolved from `engine/`, the same as the engine does. These variable names are the engine's own names, explained in Section 0.
 
-   This is a supported subset of the engine's rule, not a full copy. The engine has two more rules. First, it refuses an explicit data root (from either variable or the marker) that points inside a Claude Code plugin install, wherever the engine itself runs from. Second, when the engine runs from a plugin install and nothing names a root, it falls back to a folder in your home directory. This app always runs from a git checkout, so the second rule cannot apply. The first rule is left out for now because PR 1 only works out `dataRoot`: the shipped server never passes it on or reads anything under it. The pull request that first reads or writes there adds the refusal. The tests cover the four steps above and the unreadable marker.
+   This is a supported subset of the engine's rule, not a full copy. The engine has two more rules. First, it refuses an explicit data root (from either variable or the marker) that points inside a Claude Code plugin install, wherever the engine itself runs from. Second, when the engine runs from a plugin install and nothing names a root, it falls back to a folder in your home directory. This app always runs from a git checkout, so the second rule cannot apply. In PR 1, that first rule was deferred because the server did not use `dataRoot` yet; PR 4 added the refusal when the server began opening SQLite and watching `dataRoot`. The tests cover the four steps above, the unreadable marker, and the plugin-install refusal.
 
 2. **Small check functions** (`security.ts`). Each one answers one yes or no question, such as "is this Host one of ours?". They take plain values and return plain values, so a test can call them without a server.
 
@@ -483,7 +483,7 @@ All of it lives in `arsenal/src/db/`.
    - `search` returns the best matches first, each with a short snippet taken from whichever of title or body matches best, and a score. A match in the title counts five times as much as one in the body. Results can be filtered by type and are capped at 100.
    - `toFtsQuery` makes typed text safe. FTS5 has its own query language where quotes, `AND`, `OR`, `NOT`, `NEAR`, `*`, `^` and `column:` all mean something. Typed text never reaches it raw: each word is wrapped in quotes, with any quote inside doubled, so every character is plain text. Every word must appear. A NUL character (an invisible "end of text" byte) makes FTS5 fail, so it is treated as a space.
 
-Nothing is wired into the server yet. The server does not open the database at startup, and there are no new endpoints or screens. The first pull request that needs stored data will open it and run the migrations at startup.
+In PR 2, nothing was wired into the server yet. PR 4 later wired `openWorkspaceDatabase` into server startup and clean post-drain shutdown.
 
 ### Why each choice beats the alternatives
 
@@ -537,7 +537,7 @@ Two independent reviews of the first version of this pull request found one bloc
 
 ### Decisions the owner should know
 
-- The database is not opened by the server yet. Wiring it in waits for the first pull request that reads data, which will also add the engine's plugin-install refusal for the data root, as PR 1 promised.
+- Done in PR 4: the server now opens and migrates the database at startup via `openWorkspaceDatabase` and enforces the engine's plugin-install refusal for explicit data roots.
 - When no data root is named, the database goes in `.arsenal/` at the repository root, not inside `engine/`.
 - Done in the cleanup PR: the CI step that runs on the oldest Node now runs both the server and database tests.
 - The roadmap headings below moved down by one number to make room for this pull request.
@@ -693,7 +693,23 @@ A small housekeeping pull request that closes the non-blocking follow-ups docume
 
 ## PR 4. Live updates
 
-Not started. This section will be written when that pull request is built.
+This pull request builds the real-time local backbone so changes to workspace files on disk automatically notify the open War Room browser tab without a page reload, and wires the local SQLite database into server startup and shutdown ahead of PR 5 (Applications).
+
+### What this adds
+
+1. **Workspace SQLite startup (`arsenal/src/db/workspace.ts`):** One shared helper `openWorkspaceDatabase({ dataRoot, engineDir })` resolves the database location, enforces `keepOutOf: engineDir` so the index never lands inside `engine/`, runs all pending migrations, and closes cleanly on server shutdown. This closes the last deferred follow-up from PR #7.
+2. **Plugin-install data-root refusal (`arsenal/src/server/config.ts`):** Now that the server actively uses `dataRoot`, `resolveDataRoot` refuses explicit roots (`CAREER_OPS_ROOT`, `CAREER_OPS_DATA_DIR`, or `.career-ops-data`) that point inside a Claude Code plugin install copy (`cache/`, `marketplaces/`, or `synced/`), matching `engine/path-resolver.mjs`.
+3. **Debounced workspace file watchers (`arsenal/src/server/watcher.ts`):** Uses Node's built-in `fs.watch` (zero new npm packages) to watch workspace folders (`data/`, `reports/`, `output/`, `modes/`, plus tracked root files `cv.md` and `CLAUDE.md`). Missing folders are skipped safely, hidden folders like `.arsenal/` are ignored so SQLite writes never trigger refresh loops, and rapid bursts (such as 50 writes at once) collapse into one debounced refresh after 200 ms.
+   - **Startup fix after CI on PR #12:** On Windows, listing the contents of a non-empty folder makes the watcher on its parent folder report a change named after that folder. This was reproduced on Windows. The watcher's own startup scan lists folders, so it could hear itself and send one refresh shortly after startup whenever a watched folder was not empty. The macOS CI job failed the same test, but the macOS cause was not reproduced locally. The watcher now skips an event that names a subfolder it was already watching when checking that subfolder adds, removes, or replaces nothing, the folder name keeps the same spelling, and the check itself succeeds. Real edits inside that subfolder are still reported by the subfolder's own watcher, and creating, deleting, replacing, or changing the letter casing of a folder still refreshes. A regression test starts the watcher on nested folders that already hold files and checks for zero refreshes before any change.
+4. **Local-only live event stream and status endpoint (`arsenal/src/server/events.ts`, `arsenal/src/server/routes.ts`):**
+   - `GET /api/events` streams Server-Sent Events (`text/event-stream; charset=utf-8`, `Cache-Control: no-store`, all security headers, loopback-only `Host` and same-origin/`Sec-Fetch-Site` checks), enforces a 16-client connection cap (`503` when full), sends unref'd `: ping` keep-alives, emits `ready` and `refresh` events, removes closed clients immediately, and drains every open stream on `server.close()` so Ctrl+C and tests exit immediately.
+   - `GET /api/status` returns a Zod-validated JSON summary (`{ ok, live, dbReady, watchedCount, lastChangeAt }`) with `Cache-Control: no-store` and zero leaked filesystem paths.
+5. **Top-bar live status chip and Refresh button (`arsenal/public/js/live.js`, `index.html`, `shell.css`, `app.js`):** Connects to `/api/events` with capped exponential backoff reconnect, updates the top-bar chip between `Live (local)` and `Reconnecting`, dispatches a `career-arsenal:refresh` custom event on `window` on disk changes or manual clicks, and adds an accessible 44 px Refresh button that wraps cleanly at 320 px with 32 px text while keeping the strict Content-Security-Policy untouched.
+
+### How to explain it in an interview
+
+- "We used standard Server-Sent Events over Node's built-in `http` and `fs.watch` with zero external packages, capping concurrent connections at 16, debouncing filesystem bursts to 200 ms, ignoring `.arsenal/` so SQLite WAL writes never loop, and draining open streams on `server.close()` so graceful shutdown finishes promptly instead of waiting for the full 5-second drain timeout."
+- "The browser client keeps the strict `default-src 'self'` CSP intact, uses capped exponential backoff if the local server restarts, and avoids stealing keyboard focus when a background refresh arrives while the user is interacting inside a form."
 
 ## PR 5. Applications and selected role
 

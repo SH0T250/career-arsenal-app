@@ -1,0 +1,359 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { createWorkspaceWatcher, hasHiddenSegment } from "../arsenal/src/server/watcher.ts";
+
+const made: string[] = [];
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "arsenal-watch-"));
+  made.push(dir);
+  return dir;
+}
+
+function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = (): void => {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error("Timed out waiting for watcher callback."));
+        return;
+      }
+      setTimeout(tick, 20);
+    };
+    tick();
+  });
+}
+
+describe("hasHiddenSegment", () => {
+  it("flags hidden files and folders at any depth across path separators", () => {
+    expect(hasHiddenSegment(".arsenal")).toBe(true);
+    expect(hasHiddenSegment(".arsenal/arsenal.db-wal")).toBe(true);
+    expect(hasHiddenSegment("nested\\.hidden\\file.md")).toBe(true);
+    expect(hasHiddenSegment("output/acme/.DS_Store")).toBe(true);
+    expect(hasHiddenSegment("output/acme/resume.pdf")).toBe(false);
+    expect(hasHiddenSegment("cv.md")).toBe(false);
+  });
+});
+
+describe("createWorkspaceWatcher", () => {
+  it("skips missing workspace folders safely without throwing", () => {
+    const missing = join(tempDir(), "does-not-exist");
+    const watcher = createWorkspaceWatcher({
+      dataRoot: missing,
+      debounceMs: 50,
+      onChange: () => undefined,
+    });
+    expect(watcher.watchedCount).toBe(0);
+    watcher.close();
+    watcher.close();
+  });
+
+  it("triggers on tracked root files (cv.md, CLAUDE.md) and ignores untracked root files", async () => {
+    const root = tempDir();
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      writeFileSync(join(root, "untracked.txt"), "ignore me");
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls).toBe(0);
+
+      writeFileSync(join(root, "cv.md"), "# Resume\n");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("watches nested subdirectories recursively and ignores hidden segments inside them", async () => {
+    const root = tempDir();
+    const nested = join(root, "output", "acme");
+    const hidden = join(root, "output", ".tmp");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(hidden, { recursive: true });
+    // Let setup events settle so a late delivery cannot land after startup.
+    await new Promise((r) => setTimeout(r, 250));
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      writeFileSync(join(hidden, "scratch.tmp"), "hidden");
+      await new Promise((r) => setTimeout(r, 180));
+      expect(calls).toBe(0);
+
+      writeFileSync(join(nested, "resume.pdf"), "pdf-bytes");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("does not refresh at startup when nested folders already hold files, but still sees later changes", async () => {
+    const root = tempDir();
+    const nested = join(root, "output", "acme");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+    writeFileSync(join(root, "output", "top.txt"), "top");
+    // Let setup events settle so a late delivery cannot land after startup.
+    await new Promise((r) => setTimeout(r, 250));
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      // Listing non-empty folders during startup can make parent watchers on
+      // Windows report a change for those folders. That must not refresh.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(calls).toBe(0);
+      expect(watcher.watchedCount).toBe(3); // root, output, output/acme
+
+      writeFileSync(join(nested, "existing.pdf"), "updated");
+      await waitFor(() => calls >= 1);
+      const afterEdit = calls;
+
+      const deeper = join(nested, "v2");
+      mkdirSync(deeper);
+      await waitFor(() => watcher.watchedCount === 4 && calls > afterEdit);
+      // Let the folder-creation refresh finish, then snapshot the count so the
+      // next assertion can only be satisfied by the file write itself.
+      await new Promise((r) => setTimeout(r, 250));
+      const afterCreate = calls;
+
+      writeFileSync(join(deeper, "new.pdf"), "pdf-bytes");
+      await waitFor(() => calls > afterCreate);
+
+      const beforeRemove = calls;
+      rmSync(deeper, { recursive: true, force: true });
+      await waitFor(() => watcher.watchedCount === 3 && calls > beforeRemove);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it.runIf(process.platform === "win32")(
+    "refreshes when a watched subfolder is renamed with different letter casing",
+    async () => {
+      const root = tempDir();
+      const nested = join(root, "output", "acme");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+      // Let setup events settle so a late delivery cannot land after startup.
+      await new Promise((r) => setTimeout(r, 250));
+
+      let calls = 0;
+      const watcher = createWorkspaceWatcher({
+        dataRoot: root,
+        debounceMs: 60,
+        onChange: () => {
+          calls += 1;
+        },
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        expect(calls).toBe(0);
+
+        // Node's renameSync fails with EPERM while the folder is watched, so use cmd rename.
+        // Windows refuses to rename a folder that is itself watched, so rename the subfolder.
+        execFileSync("cmd", ["/c", "rename", nested, "ACME"]);
+        await waitFor(() => calls >= 1);
+        expect(watcher.watchedCount).toBe(3);
+
+        await new Promise((r) => setTimeout(r, 250));
+        const beforeWrite = calls;
+        writeFileSync(join(root, "output", "ACME", "later.pdf"), "pdf-bytes");
+        await waitFor(() => calls > beforeWrite);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
+    "refreshes when a watched folder can no longer be listed",
+    async () => {
+      const root = tempDir();
+      const nested = join(root, "output", "acme");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+      await new Promise((r) => setTimeout(r, 250));
+
+      let calls = 0;
+      const watcher = createWorkspaceWatcher({
+        dataRoot: root,
+        debounceMs: 60,
+        onChange: () => {
+          calls += 1;
+        },
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        expect(calls).toBe(0);
+
+        chmodSync(nested, 0o000);
+        await waitFor(() => calls >= 1);
+      } finally {
+        chmodSync(nested, 0o755);
+        watcher.close();
+      }
+    },
+  );
+
+  it("picks up a watched folder created after startup", async () => {
+    const root = tempDir();
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      expect(watcher.watchedCount).toBe(1); // root only
+      const reportsDir = join(root, "reports");
+      mkdirSync(reportsDir);
+      await waitFor(() => watcher.watchedCount === 2 && calls >= 1);
+
+      const before = calls;
+      writeFileSync(join(reportsDir, "001.md"), "# Report\n");
+      await waitFor(() => calls > before);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("reconciles and keeps watching when a watched directory is deleted and recreated", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      rmSync(dataDir, { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 120));
+      mkdirSync(dataDir);
+      await new Promise((r) => setTimeout(r, 150));
+
+      const before = calls;
+      writeFileSync(join(dataDir, "applications.md"), "# Recreated\n");
+      await waitFor(() => calls > before);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("collapses 50 rapid writes into one debounced refresh", async () => {
+    const root = tempDir();
+    const reportsDir = join(root, "reports");
+    mkdirSync(reportsDir);
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 300,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      for (let i = 0; i < 50; i += 1) {
+        writeFileSync(join(reportsDir, "report.md"), `iteration ${i}\n`);
+      }
+      await waitFor(() => calls >= 1, 3000);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(calls).toBe(1);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("keeps firing across repeated atomic file replacements (temp + rename)", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const target = join(dataDir, "applications.md");
+    writeFileSync(target, "# v0\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      for (let i = 1; i <= 4; i += 1) {
+        const before = calls;
+        // Dot-prefixed temp file is ignored by hasHiddenSegment, so only renameSync can fire onChange.
+        const tmp = join(dataDir, `.applications.tmp-${i}`);
+        writeFileSync(tmp, `# v${i}\n`);
+        renameSync(tmp, target);
+        await waitFor(() => calls > before);
+      }
+      expect(calls).toBeGreaterThanOrEqual(4);
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("fires within maxWaitMs even during a continuous burst of writes", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 120,
+      maxWaitMs: 250,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        writeFileSync(join(dataDir, "stream.md"), `line ${i}\n`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(calls).toBeGreaterThanOrEqual(1);
+    } finally {
+      watcher.close();
+    }
+  });
+});

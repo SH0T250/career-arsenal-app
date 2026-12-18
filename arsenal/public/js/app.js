@@ -8,6 +8,7 @@
  */
 
 import { createIcon } from "./icons.js";
+import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { renderOverview } from "./pages/overview.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -39,6 +40,12 @@ const view = requireElement("view");
 const main = requireElement("main");
 const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
+const liveStatus = requireElement("live-status");
+const liveStatusLabel = requireElement("live-status-label");
+const refreshButtonEl = requireElement("refresh-button");
+if (!(refreshButtonEl instanceof HTMLButtonElement)) {
+  throw new Error("The page #refresh-button is not a button.");
+}
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -113,7 +120,34 @@ window.addEventListener("storage", (event) => {
   syncSettingsRadios(view, accent, previous !== accent);
 });
 
+let pendingRefresh = false;
+
+window.addEventListener(LIVE_REFRESH_EVENT, () => {
+  // Defer re-rendering while keyboard focus is inside #view, then replay on focusout.
+  // PR 4 pages are static; PR 5+ will update data panels in place to preserve scroll/input state.
+  const active = document.activeElement;
+  if (active instanceof Node && view.contains(active)) {
+    pendingRefresh = true;
+    return;
+  }
+  pendingRefresh = false;
+  route();
+});
+
+view.addEventListener("focusout", (event) => {
+  if (!pendingRefresh) return;
+  const next = event.relatedTarget;
+  if (next instanceof Node && view.contains(next)) return;
+  pendingRefresh = false;
+  route();
+});
+
 syncAccentFromStorage();
 buildNav();
+startLiveUpdates({
+  statusEl: liveStatus,
+  labelEl: liveStatusLabel,
+  refreshButton: refreshButtonEl,
+});
 window.addEventListener("hashchange", route);
 route();

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -95,5 +95,61 @@ describe("port setting", () => {
     expect(() => loadConfig({ PORT: "token-like-value" }, repo)).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining("token-like-value") }),
     );
+  });
+});
+
+describe("plugin install copy refusal", () => {
+  it("refuses CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR, and marker inside a Claude Code plugin copy", () => {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-plugin-"));
+    made.push(base);
+    const claudeDir = join(base, "claude-config");
+    const cacheTarget = join(claudeDir, "plugins", "cache", "demo-plugin", "1.0.0");
+    const marketTarget = join(claudeDir, "plugins", "marketplaces", "demo-plugin");
+    const syncedTarget = join(claudeDir, "plugins", "synced", "demo-plugin");
+    mkdirSync(cacheTarget, { recursive: true });
+    mkdirSync(marketTarget, { recursive: true });
+    mkdirSync(syncedTarget, { recursive: true });
+
+    const { repo } = fakeRepo();
+    expect(() =>
+      loadConfig({ CLAUDE_CONFIG_DIR: claudeDir, CAREER_OPS_ROOT: cacheTarget }, repo),
+    ).toThrow(/CAREER_OPS_ROOT points inside a Claude Code plugin install/);
+
+    expect(() =>
+      loadConfig({ CLAUDE_CONFIG_DIR: claudeDir, CAREER_OPS_DATA_DIR: marketTarget }, repo),
+    ).toThrow(/CAREER_OPS_DATA_DIR points inside a Claude Code plugin install/);
+
+    const withMarker = fakeRepo(syncedTarget);
+    expect(() => loadConfig({ CLAUDE_CONFIG_DIR: claudeDir }, withMarker.repo)).toThrow(
+      /\.career-ops-data points inside a Claude Code plugin install/,
+    );
+  });
+
+  it("refuses explicit roots inside CLAUDE_CODE_PLUGIN_CACHE_DIR without echoing the path", () => {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-plugin-cache-"));
+    made.push(base);
+    const customCache = join(base, "custom-plugins");
+    const inside = join(customCache, "cache", "secret-dir-name");
+    mkdirSync(inside, { recursive: true });
+
+    const { repo } = fakeRepo();
+    expect(() =>
+      loadConfig({ CLAUDE_CODE_PLUGIN_CACHE_DIR: customCache, CAREER_OPS_ROOT: inside }, repo),
+    ).toThrow(expect.objectContaining({ message: expect.not.stringContaining("secret-dir-name") }));
+  });
+
+  it("refuses a symlink pointing inside a Claude Code plugin copy via native realpath", () => {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-plugin-link-"));
+    made.push(base);
+    const claudeDir = join(base, "claude-config");
+    const target = join(claudeDir, "plugins", "cache", "demo-plugin");
+    const alias = join(base, "friendly-alias");
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, alias, "junction");
+
+    const { repo } = fakeRepo();
+    expect(() =>
+      loadConfig({ CLAUDE_CONFIG_DIR: claudeDir, CAREER_OPS_ROOT: join(alias, "nested") }, repo),
+    ).toThrow(/CAREER_OPS_ROOT points inside a Claude Code plugin install/);
   });
 });

@@ -218,6 +218,10 @@ const npmCli = [
 ].find((path) => path.endsWith("npm-cli.js") && existsSync(path));
 
 const serveScript = join(root, "arsenal", "scripts", "serve.ts");
+const spawnedRoots: string[] = [];
+afterAll(() => {
+  for (const dir of spawnedRoots) rmSync(dir, { recursive: true, force: true });
+});
 const BANNER = /running at http:\/\/127\.0\.0\.1:\d+/;
 /** One budget for startup and every retry, and one for an exit. */
 const START_MS = 10_000;
@@ -226,11 +230,18 @@ const REAP_MS = 5000;
 
 /** Runs node with these arguments and a port, collecting everything it prints. */
 function spawnNode(args: string[], port: number, cwd = root) {
+  const dataRoot = mkdtempSync(join(tmpdir(), "arsenal-lifecycle-"));
+  spawnedRoots.push(dataRoot);
   const child = spawn(process.execPath, args, {
     cwd,
     // Its own process group outside Windows, so reap() also ends what npm started.
     detached: process.platform !== "win32",
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PORT: String(port) },
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      PORT: String(port),
+      CAREER_OPS_ROOT: dataRoot,
+    },
   });
   let output = "";
   child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));

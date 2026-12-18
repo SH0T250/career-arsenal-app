@@ -46,7 +46,7 @@ Real resumes, trackers, and `.env` files stay out of git. See `.env.example` and
 npm start
 ```
 
-Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port. The server listens on your own computer only. Today it shows the War Room shell with an empty Overview page and a Settings page for picking one of six accent colors. The other dashboard pages arrive in later releases.
+Open `http://127.0.0.1:7777`. Press Ctrl+C to stop. Set `PORT` to use another port, or set `CAREER_OPS_ROOT` to point at a local workspace folder (such as `../demo`). The server listens on your own computer only, opens its local SQLite database at startup, watches workspace folders for live changes over `GET /api/events`, and shows a `Live (local)` status chip and `Refresh` button in the top bar alongside Overview and Settings. The other dashboard pages arrive in later releases.
 
 ### Browser tests
 

@@ -2,9 +2,10 @@ import { defineConfig, devices } from "@playwright/test";
 import { z } from "zod";
 
 /**
- * Real-browser tests. Playwright starts the app with npm start's own script on
- * 127.0.0.1 and a test port, runs Chromium headless, and stops the server when
- * the run ends. E2E_PORT picks another port if 7787 is taken.
+ * Real-browser tests. Playwright starts the app via e2e/run-e2e-server.ts on
+ * 127.0.0.1 and a test port inside a unique temporary workspace, runs Chromium
+ * headless, stops the server, and removes the temporary workspace after exit.
+ * E2E_PORT picks another port if 7787 is taken.
  */
 // A blank value means "not set", as in arsenal/src/server/config.ts.
 const blankToUndefined = (value: unknown): unknown =>
@@ -29,7 +30,7 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "node arsenal/scripts/serve.ts",
+    command: "node e2e/run-e2e-server.ts",
     url: `${baseURL}/api/health`,
     env: { PORT: String(port) },
     reuseExistingServer: false,
