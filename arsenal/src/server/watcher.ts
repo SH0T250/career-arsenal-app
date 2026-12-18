@@ -129,6 +129,40 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     }
   };
 
+  /**
+   * Snapshot of the watchers under one directory (paths plus identities).
+   * Used to tell a real structural change apart from a notification that
+   * carries no change to the watched tree.
+   */
+  const subtreeSignature = (prefixPath: string): string => {
+    const parts: string[] = [];
+    for (const [key, entry] of watchers) {
+      if (isDescendantPath(prefixPath, key)) {
+        parts.push(`${key}\0${entry.identity.dev}\0${entry.identity.ino}`);
+      }
+    }
+    return parts.sort().join("\n");
+  };
+
+  /**
+   * True when an event naming a subdirectory can be skipped: the subdirectory
+   * was already watched before the event and reconciling it changed nothing in
+   * the watched tree. On Windows and macOS, listing a non-empty directory makes
+   * the parent watcher report a change for that subdirectory, so the watcher
+   * hears its own startup scan. A real content change inside the subdirectory
+   * is reported by the subdirectory's own watcher, and a create, delete, or
+   * replace changes the signature.
+   */
+  const isUnchangedWatchedSubdir = (
+    childPath: string,
+    wasWatched: boolean,
+    before: string,
+  ): boolean =>
+    wasWatched &&
+    watchers.has(childPath) &&
+    dirIdentity(childPath) !== null &&
+    subtreeSignature(childPath) === before;
+
   const watchTree = (dirPath: string, depth: number): void => {
     if (closed || depth > MAX_WATCH_DEPTH) return;
     const id = dirIdentity(dirPath);
@@ -159,7 +193,11 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
           const name = typeof filename === "string" ? filename : null;
           if (name !== null && hasHiddenSegment(name)) return;
           if (name !== null) {
-            watchTree(join(dirPath, name), depth + 1);
+            const childPath = join(dirPath, name);
+            const wasWatched = watchers.has(childPath);
+            const before = subtreeSignature(childPath);
+            watchTree(childPath, depth + 1);
+            if (isUnchangedWatchedSubdir(childPath, wasWatched, before)) return;
           } else {
             watchTree(dirPath, depth);
           }
@@ -225,8 +263,11 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         const normalized = normalizeName(name);
         const matchedDir = WATCHED_DIR_MAP.get(normalized);
         if (matchedDir !== undefined) {
-          watchTree(join(root, matchedDir), 1);
-          schedule();
+          const dirPath = join(root, matchedDir);
+          const wasWatched = watchers.has(dirPath);
+          const before = subtreeSignature(dirPath);
+          watchTree(dirPath, 1);
+          if (!isUnchangedWatchedSubdir(dirPath, wasWatched, before)) schedule();
           return;
         }
         if (WATCHED_FILE_SET.has(normalized)) {

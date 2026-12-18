@@ -108,6 +108,46 @@ describe("createWorkspaceWatcher", () => {
     }
   });
 
+  it("does not refresh at startup when nested folders already hold files, but still sees later changes", async () => {
+    const root = tempDir();
+    const nested = join(root, "output", "acme");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "existing.pdf"), "pdf-bytes");
+    writeFileSync(join(root, "output", "top.txt"), "top");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      // Listing non-empty folders during startup can make parent watchers on
+      // Windows report a change for those folders. That must not refresh.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(calls).toBe(0);
+      expect(watcher.watchedCount).toBe(3); // root, output, output/acme
+
+      writeFileSync(join(nested, "existing.pdf"), "updated");
+      await waitFor(() => calls >= 1);
+      const afterEdit = calls;
+
+      const deeper = join(nested, "v2");
+      mkdirSync(deeper);
+      await waitFor(() => watcher.watchedCount === 4);
+      writeFileSync(join(deeper, "new.pdf"), "pdf-bytes");
+      await waitFor(() => calls > afterEdit);
+
+      const beforeRemove = calls;
+      rmSync(deeper, { recursive: true, force: true });
+      await waitFor(() => watcher.watchedCount === 3 && calls > beforeRemove);
+    } finally {
+      watcher.close();
+    }
+  });
+
   it("picks up a watched folder created after startup", async () => {
     const root = tempDir();
     let calls = 0;
