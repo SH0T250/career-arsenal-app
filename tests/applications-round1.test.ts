@@ -138,11 +138,19 @@ describe("stable application ids", () => {
       HEADER + row("3", "First Dup") + row("3", "Second Dup") + row("4", "Unique"),
     );
     const snap = readApplicationsWorkspace({ dataRoot: dir, engineDir, env: {} });
-    expect(snap.rows.map((r) => r.key)).toEqual(["3~1", "3~2", "4"]);
+    expect(snap.rows.map((r) => r.key)).toEqual([
+      expect.stringMatching(/^3~[0-9a-f]{12}$/),
+      expect.stringMatching(/^3~[0-9a-f]{12}$/),
+      "4",
+    ]);
     expect(snap.rows.map((r) => r.duplicateNum)).toEqual([true, true, false]);
     const db = memoryDb();
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    const d = queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id: "3~2" } });
+    const d = queryApplicationDetail(db, {
+      dataRoot: dir,
+      engineDir,
+      rawQuery: { id: snap.rows[1]!.key },
+    });
     expect(d?.item.company).toBe("Second Dup");
     expect(d?.item.historyAmbiguous).toBe(true);
     expect(d?.item.history).toEqual([]);
@@ -214,14 +222,13 @@ describe("report confinement", () => {
     expect(snap.rows[0]?.reportText).toBeNull();
   });
 
-  it("still reads the tracker when data/ is a link to another folder", () => {
+  it("still reads the tracker when data/ is a link to another folder inside the data root", () => {
     const dir = tempDir();
-    const real = tempDir();
-    mkdirSync(join(real, "data-real"));
-    writeFileSync(join(real, "data-real", "applications.md"), HEADER + row("1", "Linked Data Co"));
+    mkdirSync(join(dir, "data-real"));
+    writeFileSync(join(dir, "data-real", "applications.md"), HEADER + row("1", "Linked Data Co"));
     if (
       !tryLink(
-        join(real, "data-real"),
+        join(dir, "data-real"),
         join(dir, "data"),
         process.platform === "win32" ? "junction" : "dir",
       )

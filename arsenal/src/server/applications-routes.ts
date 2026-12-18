@@ -7,6 +7,7 @@ import {
   queryApplicationDetail,
   queryApplicationsList,
   queryApplicationsStates,
+  isValidStatusQuery,
 } from "../applications/query.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 
@@ -60,6 +61,10 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
       throw new HttpError(400, "bad_query", "Invalid query parameters.");
     }
     ensureOpen(options.db);
+    // The status names come from the saved state list, checked before any other read.
+    if (!isValidStatusQuery(options.db, rawQuery.status)) {
+      throw new HttpError(400, "bad_query", "Unknown status filter.");
+    }
     let payload;
     try {
       payload = queryApplicationsList(options.db, {
@@ -102,7 +107,8 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     if (Object.keys(rawQuery).length > 0) {
       throw new HttpError(400, "bad_query", "This endpoint takes no query parameters.");
     }
-    const payload = queryApplicationsStates(options.engineDir);
+    ensureOpen(options.db);
+    const payload = queryApplicationsStates(options.db);
     sendJson(res, 200, payload);
   };
 

@@ -1,8 +1,7 @@
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { toFtsQuery } from "../db/search.ts";
-import { loadCanonicalStates, type CanonicalState } from "./engine.ts";
-import { readConfinedReportByRelativePath } from "./readers.ts";
+import type { CanonicalState } from "./engine.ts";
 import {
   APPLICATION_DOC_TYPE,
   META_ISSUE_COUNT,
@@ -118,12 +117,15 @@ export const applicationsListQuerySchema = z
   })
   .strict();
 
-/** Stable id: a tracker number, or "num~k" for the k-th row sharing that number. */
-export const APPLICATION_ID_RE = /^[1-9]\d{0,8}(?:~[1-9]\d{0,5})?$/;
+/**
+ * Stable id: a tracker number (any positive safe integer, up to 16 digits), or
+ * "num~hash" for a row sharing that number, with an optional "~n" tie-breaker.
+ */
+export const APPLICATION_ID_RE = /^[1-9]\d{0,15}(?:~[0-9a-f]{12}(?:~[1-9]\d{0,5})?)?$/;
 
 export const applicationDetailQuerySchema = z
   .object({
-    id: z.string().max(17).regex(APPLICATION_ID_RE, "must be an application id"),
+    id: z.string().max(40).regex(APPLICATION_ID_RE, "must be an application id"),
   })
   .strict();
 
@@ -151,6 +153,7 @@ const appRowSchema = z.object({
   pdf_ready: z.number(),
   report_numbers: z.string(),
   report_file: z.string().nullable(),
+  report_text: z.string().nullable(),
   notes: z.string(),
   applied_date: z.string().nullable(),
   applied_date_approx: z.number(),
@@ -272,12 +275,28 @@ function buildOrderBy(
   }
 }
 
-export function queryApplicationsStates(engineDir: string): ApplicationsStatesResponse {
-  const states = loadCanonicalStates(engineDir);
+/** The state list saved with the last successful sync, never read from disk. */
+export function queryApplicationsStates(db: Database): ApplicationsStatesResponse {
+  const states = loadStoredStates(db) ?? [];
   return applicationsStatesResponseSchema.parse({
     ok: true,
     states: states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal })),
   });
+}
+
+/**
+ * Checks the status filter syntax and names before any database access, using
+ * the state list saved with the index. Returns false when the filter is invalid.
+ */
+export function isValidStatusQuery(db: Database, rawStatus: string | undefined): boolean {
+  if (rawStatus === undefined) return true;
+  try {
+    parseStatusFilter(rawStatus, loadStoredStates(db) ?? []);
+    return true;
+  } catch (error) {
+    if (error instanceof InvalidQueryError) return false;
+    throw error;
+  }
 }
 
 export function queryApplicationsList(
@@ -295,7 +314,7 @@ export function queryApplicationsList(
   const query = parsed.data;
   // Use the state list saved with the index, so a broken states.yml on disk
   // cannot turn a preserved index into a 500.
-  const states = loadStoredStates(db) ?? loadCanonicalStates(options.engineDir);
+  const states = loadStoredStates(db) ?? [];
   const labelById = new Map(states.map((s) => [s.id, s.label]));
   const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
   const statusFilter = parseStatusFilter(query.status, states);
@@ -425,7 +444,7 @@ export function queryApplicationDetail(
   const rawRow = db.prepare("SELECT * FROM main.applications WHERE id = ?").get(id);
   if (rawRow === undefined) return null;
   const row = appRowSchema.parse(rawRow);
-  const states = loadStoredStates(db) ?? loadCanonicalStates(options.engineDir);
+  const states = loadStoredStates(db) ?? [];
   const labelById = new Map(states.map((s) => [s.id, s.label]));
 
   const base = mapListItem(row, labelById);
@@ -433,10 +452,8 @@ export function queryApplicationDetail(
 
   let report: z.infer<typeof applicationReportSchema> | null = null;
   if (reportNumbers.length > 0 || row.report_file !== null) {
-    const text =
-      row.report_file !== null
-        ? readConfinedReportByRelativePath(options.dataRoot, row.report_file)
-        : null;
+    // Report text comes from the synced snapshot, never from disk.
+    const text = row.report_file !== null ? row.report_text : null;
     report = {
       numbers: reportNumbers,
       available: text !== null,

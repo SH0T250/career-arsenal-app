@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { canonical } from "../db/database.ts";
+import { canonical, DatabasePathError } from "../db/database.ts";
 import {
   engineTracker,
   isValidIsoDate,
   MAX_STATES_BYTES,
+  openForRead,
   parseCanonicalStates,
+  readBoundedFromFd,
   parseNumericScore,
   readRegularFile,
   resolveCanonicalState,
@@ -20,10 +22,10 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v2";
+export const SYNC_LOGIC_VERSION = "v3";
 
 export interface ParsedApplicationRow {
-  /** Stable public id: the tracker number, or "num~k" for the k-th duplicate. */
+  /** Stable public id: the tracker number, or "num~hash" for a row sharing its number. */
   key: string;
   num: number;
   lineNo: number;
@@ -41,7 +43,11 @@ export interface ParsedApplicationRow {
   pdfReady: boolean;
   reportNumbers: number[];
   reportFile: string | null;
+  /** The report link as written in the tracker, used to match a stored copy. */
+  reportLink: string | null;
   reportText: string | null;
+  /** True when the linked report exists but could not be read this time (keep the stored copy). */
+  reportReadFailed: boolean;
   notes: string;
   duplicateNum: boolean;
 }
@@ -92,8 +98,22 @@ function identity(path: string): Identity {
   return { dev: s.dev, ino: s.ino };
 }
 
+/**
+ * Same file or folder. A zero file number means the filesystem does not report
+ * one, so identity cannot be proven and the answer is no (fail closed).
+ */
 function sameIdentity(a: Identity, b: Identity): boolean {
-  return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+  return a.ino !== 0n && b.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+function isDanglingOrUnsafeLink(error: unknown): boolean {
+  return error instanceof DatabasePathError;
+}
+
+/** Real path equality that ignores letter case only where the filesystem does. */
+function sameRealPath(a: string, b: string): boolean {
+  if (process.platform === "win32") return a.toLowerCase() === b.toLowerCase();
+  return a === b;
 }
 
 const PARENT_PREFIX = ".." + sep;
@@ -109,12 +129,25 @@ export function isRealPathInside(realParent: string, realCandidate: string): boo
   if (rel === "" || rel === ".." || rel.startsWith(PARENT_PREFIX) || isAbsolute(rel)) {
     return false;
   }
-  const parentId = identity(realParent);
-  if (parentId.ino === 0n) return true;
+  let parentId: Identity;
+  try {
+    parentId = identity(realParent);
+  } catch (error) {
+    // A parent folder that does not exist cannot contain anything.
+    if (isMissing(error)) return false;
+    throw error;
+  }
+  if (parentId.ino === 0n) return false;
   let current = dirname(realCandidate);
   for (;;) {
-    const here = identity(current);
-    if (here.ino === 0n) return true;
+    let here: Identity;
+    try {
+      here = identity(current);
+    } catch (error) {
+      if (isMissing(error)) return false;
+      throw error;
+    }
+    if (here.ino === 0n) return false;
     if (sameIdentity(here, parentId)) return true;
     const above = dirname(current);
     if (above === current) return false;
@@ -142,13 +175,32 @@ export type TrackerPathResolution =
   { kind: "ok"; path: string; exists: boolean } | { kind: "escaped" };
 
 /**
+ * True when the real location of path is the real data root or inside it.
+ * A missing path is judged by its nearest existing parent. A dangling or
+ * unsafe link counts as outside.
+ */
+export function isReallyInsideDataRoot(dataRoot: string, path: string): boolean {
+  let realRoot: string;
+  let real: string;
+  try {
+    realRoot = canonical(dataRoot);
+    real = canonical(path);
+  } catch (error) {
+    if (isDanglingOrUnsafeLink(error)) return false;
+    throw error;
+  }
+  if (sameRealPath(real, realRoot)) return true;
+  return isRealPathInside(realRoot, real);
+}
+
+/**
  * Resolves the tracker path following engine/path-resolver.mjs precedence:
  * CAREER_OPS_TRACKER (relative to engineDir) > dataRoot/data/applications.md > dataRoot/applications.md.
  * The fallback to the root file happens only when data/applications.md is missing,
  * never when checking it fails for another reason such as a permission error.
- * A tracker is accepted when its written path is inside the data root, which
- * allows a symlinked data/ folder (a layout the engine supports). An override
- * written outside the data root is refused.
+ * A tracker is accepted when both its written path and its real location are
+ * inside the data root. A symlinked data/ folder is allowed only when it points
+ * inside the data root; a link that leads outside is refused.
  */
 export function resolveConfinedTrackerPath(options: {
   dataRoot: string;
@@ -160,11 +212,18 @@ export function resolveConfinedTrackerPath(options: {
   if (override) {
     const candidate = resolve(options.engineDir, override);
     if (!isLexicallyInside(options.dataRoot, candidate)) return { kind: "escaped" };
+    if (!isReallyInsideDataRoot(options.dataRoot, candidate)) return { kind: "escaped" };
     return { kind: "ok", path: candidate, exists: isPresent(candidate) };
   }
   const nested = join(options.dataRoot, "data", "applications.md");
-  if (isPresent(nested)) return { kind: "ok", path: nested, exists: true };
+  if (isPresent(nested)) {
+    if (!isReallyInsideDataRoot(options.dataRoot, nested)) return { kind: "escaped" };
+    return { kind: "ok", path: nested, exists: true };
+  }
   const rootFile = join(options.dataRoot, "applications.md");
+  if (isPresent(rootFile) && !isReallyInsideDataRoot(options.dataRoot, rootFile)) {
+    return { kind: "escaped" };
+  }
   return { kind: "ok", path: rootFile, exists: isPresent(rootFile) };
 }
 
@@ -173,7 +232,7 @@ export interface ReportRead {
   text: string;
 }
 
-export type ReportResult = ReportRead | { skipped: true } | null;
+export type ReportResult = ReportRead | { skipped: true } | { unreadable: true } | null;
 
 /** Decodes UTF-8, dropping an incomplete character cut by the byte cap. */
 export function decodeCapped(buf: Buffer, truncated: boolean): string {
@@ -199,7 +258,7 @@ export function decodeCapped(buf: Buffer, truncated: boolean): string {
  * the real reports folder. The file is read through a descriptor that is
  * confirmed to be a regular file and the same file that was checked.
  * Returns null when there is no valid report, { skipped: true } when the file
- * exists but cannot be read or is too large.
+ * is too large, and { unreadable: true } when it exists but cannot be read.
  */
 function readReportSegments(
   dataRoot: string,
@@ -209,13 +268,17 @@ function readReportSegments(
   const reportsDir = resolve(dataRoot, "reports");
   let realRoot: string;
   let realReports: string;
+  let reportsId: Identity;
   try {
     realRoot = canonical(dataRoot);
     realReports = canonical(reportsDir);
+    reportsId = identity(realReports);
   } catch (error) {
-    if (isMissing(error)) return null;
+    // No reports folder yet means no report is available.
+    if (isMissing(error) || isDanglingOrUnsafeLink(error)) return null;
     throw error;
   }
+  if (!statSync(realReports).isDirectory()) return null;
   if (!isRealPathInside(realRoot, realReports)) return null;
 
   const candidate = resolve(reportsDir, ...segments);
@@ -223,47 +286,59 @@ function readReportSegments(
   try {
     realFile = canonical(candidate);
   } catch (error) {
-    if (isMissing(error)) return null;
+    if (isMissing(error) || isDanglingOrUnsafeLink(error)) return null;
     throw error;
   }
   if (!isRealPathInside(realReports, realFile)) return null;
 
-  let checked: Identity;
-  try {
-    checked = identity(realFile);
-  } catch (error) {
-    if (isMissing(error)) return null;
-    throw error;
-  }
-
   let fd: number;
   try {
-    fd = openSync(realFile, "r");
+    // Open the resolved path without following a final link, so a link swapped
+    // in after the check is refused instead of followed.
+    fd = openForRead(realFile, true);
   } catch (error) {
     if (isMissing(error)) return null;
-    // One unreadable report (locked or no permission) is skipped, not fatal.
-    return { skipped: true };
+    // Exists but cannot be read now (no permission, locked, or swapped to a link).
+    return { unreadable: true };
   }
   try {
     const stats = fstatSync(fd, { bigint: true });
     if (!stats.isFile()) return null;
-    if (checked.ino !== 0n && !sameIdentity({ dev: stats.dev, ino: stats.ino }, checked)) {
+    // Confirm on the opened descriptor that this is still the checked file and
+    // that it still sits inside the same reports folder. Any swap in between
+    // changes the real path or the identity, and the read is refused.
+    let openedReal: string;
+    let openedReports: string;
+    try {
+      openedReal = realpathSync.native(realFile);
+      openedReports = canonical(reportsDir);
+    } catch (error) {
+      if (isMissing(error) || isDanglingOrUnsafeLink(error)) return null;
+      throw error;
+    }
+    if (!sameRealPath(openedReal, realFile)) return null;
+    if (!sameIdentity(identity(openedReports), reportsId)) return null;
+    if (!isRealPathInside(openedReports, openedReal)) return null;
+    const pathId = identity(openedReal);
+    const fdId = { dev: stats.dev, ino: stats.ino };
+    if (pathId.ino !== 0n && fdId.ino !== 0n) {
+      if (!sameIdentity(pathId, fdId)) return null;
+    } else if (process.platform !== "win32") {
+      // Identity cannot be proven on this filesystem.
       return null;
     }
-    if (stats.size > BigInt(MAX_TRACKER_BYTES)) return { skipped: true };
-    const limit = Math.min(Number(stats.size), maxBytes);
-    const buf = Buffer.allocUnsafe(limit);
-    let offset = 0;
-    while (offset < limit) {
-      const n = readSync(fd, buf, offset, limit - offset, offset);
-      if (n === 0) break;
-      offset += n;
+    let buf: Buffer;
+    try {
+      buf = readBoundedFromFd(fd, MAX_TRACKER_BYTES);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EFBIG") return { skipped: true };
+      throw error;
     }
-    const truncated = Number(stats.size) > offset;
-    const relFromReports = relative(realReports, realFile).split(sep).join("/");
+    const truncated = buf.length > maxBytes;
+    const relFromReports = relative(openedReports, openedReal).split(sep).join("/");
     return {
       relativePath: "reports/" + relFromReports,
-      text: decodeCapped(buf.subarray(0, offset), truncated),
+      text: decodeCapped(truncated ? buf.subarray(0, maxBytes) : buf, truncated),
     };
   } finally {
     closeSync(fd);
@@ -294,19 +369,6 @@ export function readConfinedReport(
   const segments = safeSegments(stripped);
   if (!segments || segments.length < 2 || segments[0]!.toLowerCase() !== "reports") return null;
   return readReportSegments(dataRoot, segments.slice(1), maxBytes);
-}
-
-/** Reads a stored report path (for example "reports/001-demo.md"), re-checking confinement. */
-export function readConfinedReportByRelativePath(
-  dataRoot: string,
-  relativePath: string,
-  maxBytes: number = MAX_REPORT_BYTES,
-): string | null {
-  const segments = safeSegments(relativePath);
-  if (!segments || segments.length < 2 || segments[0] !== "reports") return null;
-  const result = readReportSegments(dataRoot, segments.slice(1), maxBytes);
-  if (result === null || "skipped" in result) return null;
-  return result.text;
 }
 
 /** Parses status-log.tsv lines following engine/funnel-velocity.mjs rules. */
@@ -377,19 +439,47 @@ function pdfIsReady(cell: string): boolean {
   );
 }
 
-/** Builds stable keys: String(num), or "num~k" for the k-th row sharing a number. */
+/**
+ * Builds stable keys. A row whose tracker number is unique uses that number as
+ * text. A row that shares its number gets "num~" plus a 12 hex character hash
+ * of its own content (company, role, date, url, location, via), so deleting or
+ * reordering other rows never changes it. Rows that share both the number and
+ * that content get "~2", "~3" in file order; they are otherwise identical.
+ */
 export function assignStableKeys(
-  rows: Array<{ num: number; key: string; duplicateNum: boolean }>,
+  rows: Array<{
+    num: number;
+    key: string;
+    duplicateNum: boolean;
+    date: string;
+    company: string;
+    via: string;
+    role: string;
+    location: string;
+    url: string;
+  }>,
 ): void {
   const counts = new Map<number, number>();
   for (const row of rows) counts.set(row.num, (counts.get(row.num) ?? 0) + 1);
-  const seen = new Map<number, number>();
+  const seen = new Map<string, number>();
   for (const row of rows) {
-    const occurrence = (seen.get(row.num) ?? 0) + 1;
-    seen.set(row.num, occurrence);
     const dup = (counts.get(row.num) ?? 0) > 1;
     row.duplicateNum = dup;
-    row.key = dup ? row.num + "~" + occurrence : String(row.num);
+    if (!dup) {
+      row.key = String(row.num);
+      continue;
+    }
+    const content = [row.company, row.role, row.date, row.url, row.location, row.via]
+      .map((part) => part.trim().replace(/\s+/g, " ").toLowerCase())
+      .join("\u0000");
+    const digest = createHash("sha256")
+      .update(String(row.num) + "\u0000" + content)
+      .digest("hex")
+      .slice(0, 12);
+    const base = row.num + "~" + digest;
+    const occurrence = (seen.get(base) ?? 0) + 1;
+    seen.set(base, occurrence);
+    row.key = occurrence === 1 ? base : base + "~" + occurrence;
   }
 }
 
@@ -444,7 +534,12 @@ export function readApplicationsWorkspace(options: {
       const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
       const numCell = cells[colmap.num ?? 1] ?? "";
       // A row counts as a data row when its mapped # cell is a whole number.
-      if (!NUMBERED_CELL_RE.test(numCell)) continue;
+      // A cell that starts with a digit, minus, or plus but is not a plain
+      // whole number ("-1", "1.5", "3a") is a malformed number and an issue.
+      if (!NUMBERED_CELL_RE.test(numCell)) {
+        if (/^[-+]?\d/.test(numCell)) issueCount += 1;
+        continue;
+      }
       const parsed = engineTracker.parseTrackerRow(line, colmap);
       if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
         issueCount += 1;
@@ -456,6 +551,11 @@ export function readApplicationsWorkspace(options: {
         .filter((n) => Number.isSafeInteger(n) && n > 0);
       let reportFile: string | null = null;
       let reportText: string | null = null;
+      let reportReadFailed = false;
+      const reportLink =
+        parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
+          ? parsed.report.trim()
+          : null;
       if (parsed.report && parsed.report !== "-" && parsed.report !== "\u2014") {
         const cacheKey = parsed.report.trim();
         let report = reportCache.get(cacheKey);
@@ -463,7 +563,11 @@ export function readApplicationsWorkspace(options: {
           report = readConfinedReport(options.dataRoot, parsed.report);
           reportCache.set(cacheKey, report);
         }
-        if (report !== null && "skipped" in report) {
+        if (report !== null && "unreadable" in report) {
+          // Keep whatever was stored for this row before; sync decides.
+          reportReadFailed = true;
+          issueCount += 1;
+        } else if (report !== null && "skipped" in report) {
           issueCount += 1;
         } else if (report !== null) {
           reportFile = report.relativePath;
@@ -488,7 +592,9 @@ export function readApplicationsWorkspace(options: {
         pdfReady: pdfIsReady(parsed.pdf),
         reportNumbers,
         reportFile,
+        reportLink,
         reportText,
+        reportReadFailed,
         notes: parsed.notes,
         duplicateNum: false,
       });
@@ -497,7 +603,12 @@ export function readApplicationsWorkspace(options: {
 
     // Sibling status-log.tsv next to the active tracker file, by its real location.
     const ledgerPath = join(dirname(canonical(trackerRes.path)), "status-log.tsv");
-    if (isPresent(ledgerPath)) {
+    // The ledger must also really live inside the data root, so a link cannot
+    // bring in a file from outside the workspace.
+    if (isPresent(ledgerPath) && !isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
+      issueCount += 1;
+      hash.update("ledger:escaped\u0000");
+    } else if (isPresent(ledgerPath)) {
       const ledgerText = readRegularFile(ledgerPath, MAX_TRACKER_BYTES).toString("utf8");
       hash.update("ledger:present\u0000");
       hash.update(ledgerText);
@@ -510,17 +621,21 @@ export function readApplicationsWorkspace(options: {
     }
   }
 
-  const reports = new Map<string, string>();
-  for (const value of reportCache.values()) {
-    if (value !== null && !("skipped" in value)) reports.set(value.relativePath, value.text);
-  }
-  for (const [relPath, text] of [...reports.entries()].sort(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  )) {
-    hash.update("report:");
-    hash.update(relPath);
+  // Hash each row's own report association, so pointing a row at a different
+  // report changes the fingerprint even when the set of report files is the same.
+  for (const row of rows) {
+    hash.update("row-report:");
+    hash.update(row.key);
     hash.update("\u0000");
-    hash.update(text);
+    hash.update(row.reportLink ?? "");
+    hash.update("\u0000");
+    hash.update(
+      row.reportReadFailed
+        ? "unreadable"
+        : row.reportFile === null
+          ? "none"
+          : row.reportFile + "\u0000" + (row.reportText ?? ""),
+    );
     hash.update("\u0000");
   }
   hash.update("issues:" + issueCount);

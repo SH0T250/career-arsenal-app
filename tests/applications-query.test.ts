@@ -217,6 +217,6 @@ describe("applications query layer", () => {
     expect(
       queryApplicationDetail(db, { dataRoot: dir, engineDir, rawQuery: { id: "999" } }),
     ).toBeNull();
-    expect(queryApplicationsStates(engineDir).states.length).toBeGreaterThanOrEqual(11);
+    expect(queryApplicationsStates(db).states.length).toBeGreaterThanOrEqual(11);
   });
 });

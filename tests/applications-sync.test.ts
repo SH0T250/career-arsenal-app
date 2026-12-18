@@ -88,7 +88,7 @@ describe("resolveAppliedDate", () => {
       },
       {
         num: 1,
-        date: "2026-11-04",
+        date: "2026-11-02",
         fromState: null,
         fromId: null,
         toState: "Applied",
@@ -98,7 +98,7 @@ describe("resolveAppliedDate", () => {
         lineNo: 2,
       },
     ]);
-    expect(corrected).toEqual({ appliedDate: "2026-11-04", appliedDateApprox: false });
+    expect(corrected).toEqual({ appliedDate: "2026-11-02", appliedDateApprox: false });
 
     const retracted = resolveAppliedDate("2026-11-01", [
       {
@@ -209,7 +209,7 @@ describe("syncApplications", () => {
     const db = openMigratedMemory();
 
     syncApplications(db, { dataRoot: dir, engineDir, env: {} });
-    // Replace applications.md with a directory so readFileSync throws EISDIR.
+    // Replace applications.md with a folder, which the reader refuses because it is not a regular file.
     rmSync(join(dir, "data", "applications.md"));
     mkdirSync(join(dir, "data", "applications.md"));
 

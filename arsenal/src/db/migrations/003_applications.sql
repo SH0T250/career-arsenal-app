@@ -2,7 +2,7 @@
 -- Everything here is a rebuildable copy; the files in the data root remain the source of truth.
 
 CREATE TABLE main.applications (
-  -- Stable public id: the tracker number as text, or "num~k" for duplicates.
+  -- Stable public id: the tracker number as text, or "num~hash" for duplicates.
   id TEXT PRIMARY KEY NOT NULL,
   num INTEGER NOT NULL,
   line_no INTEGER NOT NULL,
@@ -19,6 +19,10 @@ CREATE TABLE main.applications (
   pdf_ready INTEGER NOT NULL,
   report_numbers TEXT NOT NULL,
   report_file TEXT,
+  -- Report link as written in the tracker, used to keep a stored copy on a read error.
+  report_link TEXT,
+  -- Report text as read at sync time, so detail never reads the disk.
+  report_text TEXT,
   notes TEXT NOT NULL,
   applied_date TEXT,
   applied_date_approx INTEGER NOT NULL,

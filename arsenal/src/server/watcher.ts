@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { systemCode } from "./app.ts";
 
 /** Default debounce window for collapsing rapid filesystem bursts into one refresh. */
@@ -34,6 +34,11 @@ export interface WorkspaceWatcherOptions {
   debounceMs?: number;
   maxWaitMs?: number;
   onChange: () => void;
+  /**
+   * Extra folders to watch, such as the folder holding a tracker set by
+   * CAREER_OPS_TRACKER. Only folders whose real location is inside dataRoot are watched.
+   */
+  extraDirs?: readonly string[];
 }
 
 export interface WorkspaceWatcher {
@@ -65,6 +70,38 @@ function dirIdentity(path: string): DirIdentity | null {
   }
 }
 
+/**
+ * Like dirIdentity, but follows a linked folder (symlink or junction) when its
+ * real location is inside the real data root, so a linked data/ folder is
+ * watched too. A link that leads outside the data root is not watched.
+ */
+function linkedTopDirIdentity(path: string, realRoot: string | null): DirIdentity | null {
+  const direct = dirIdentity(path);
+  if (direct !== null || realRoot === null) return direct;
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return null;
+    const real = realpathSync.native(path);
+    const stats = statSync(real, { bigint: true });
+    if (!stats.isDirectory()) return null;
+    const rel = relativePath(realRoot, real);
+    if (rel === null) return null;
+    return { dev: stats.dev, ino: stats.ino };
+  } catch {
+    return null;
+  }
+}
+
+/** Relative path when candidate is realRoot or inside it, else null. */
+function relativePath(realRoot: string, candidate: string): string | null {
+  const fold = (v: string): string =>
+    process.platform === "win32" || process.platform === "darwin" ? v.toLowerCase() : v;
+  const root = fold(realRoot);
+  const target = fold(candidate);
+  if (target === root) return "";
+  if (target.startsWith(root.endsWith(sep) ? root : root + sep)) return target.slice(root.length);
+  return null;
+}
+
 function isDescendantPath(parent: string, candidate: string): boolean {
   return candidate === parent || candidate.startsWith(parent + sep);
 }
@@ -83,6 +120,15 @@ export function hasHiddenSegment(filename: string): boolean {
  */
 export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): WorkspaceWatcher {
   const root = resolve(options.dataRoot);
+  let realRoot: string | null = null;
+  try {
+    realRoot = realpathSync.native(root);
+  } catch {
+    realRoot = null;
+  }
+  const extraDirs = [...new Set((options.extraDirs ?? []).map((dir) => resolve(dir)))].filter(
+    (dir) => dir !== root,
+  );
   const debounceMs = Math.max(0, options.debounceMs ?? DEFAULT_DEBOUNCE_MS);
   const maxWaitMs = Math.max(debounceMs, options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS);
   const watchers = new Map<string, WatchedEntry>();
@@ -200,7 +246,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   const watchTree = (dirPath: string, depth: number): boolean => {
     if (closed) return true;
     if (depth > MAX_WATCH_DEPTH) return true;
-    const id = dirIdentity(dirPath);
+    const id = depth === 1 ? linkedTopDirIdentity(dirPath, realRoot) : dirIdentity(dirPath);
     // Look up case-insensitively so a case-only rename keeps the existing watcher
     // instead of adding a second one under the new spelling.
     const existingKey = findWatchedKey(dirPath) ?? dirPath;
@@ -291,6 +337,11 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     for (const dir of WATCHED_DIRS) {
       watchTree(join(root, dir), 1);
     }
+    for (const dir of extraDirs) {
+      if (linkedTopDirIdentity(dir, realRoot) !== null || dirIdentity(dir) !== null) {
+        watchTree(dir, 1);
+      }
+    }
     recordTopDirNames();
   };
 
@@ -332,6 +383,9 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
         }
         if (WATCHED_FILE_SET.has(normalized)) {
           schedule();
+        }
+        if (extraDirs.some((dir) => dirname(dir) === root)) {
+          for (const dir of extraDirs) watchTree(dir, 1);
         }
       });
       rootWatcher.on("error", (error: unknown) => {

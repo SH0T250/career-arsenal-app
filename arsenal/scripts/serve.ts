@@ -1,3 +1,4 @@
+import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
 import { syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
@@ -7,6 +8,7 @@ import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
+import { dirname } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -59,8 +61,23 @@ const syncWorkspace = (): void => {
 
 const liveHub = createLiveHub();
 // Watch first, then build the index, so a change made during startup is not missed.
+// Also watch the folder that holds the tracker (and its sibling ledger), which
+// can be outside data/ when CAREER_OPS_TRACKER points elsewhere in the data root.
+function trackerWatchDirs(dataRoot: string, engineDir: string): string[] {
+  try {
+    const resolved = resolveConfinedTrackerPath({
+      dataRoot,
+      engineDir,
+    });
+    return resolved.kind === "ok" ? [dirname(resolved.path)] : [];
+  } catch {
+    return [];
+  }
+}
+
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
+  extraDirs: trackerWatchDirs(config.dataRoot, config.engineDir),
   onChange: () => {
     syncWorkspace();
     liveHub.broadcastRefresh();

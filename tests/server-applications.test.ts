@@ -101,8 +101,11 @@ describe("Applications HTTP API", () => {
     expect(res.status).toBe(200);
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
-    expect(res.body).not.toContain(dataRoot);
-    expect(res.body).not.toContain(repoRoot);
+    for (const secret of [dataRoot, repoRoot]) {
+      // Check the raw body and the JSON-escaped form (Windows backslashes are doubled in JSON).
+      expect(res.body).not.toContain(secret);
+      expect(res.body).not.toContain(JSON.stringify(secret).slice(1, -1));
+    }
 
     const parsed = applicationsListResponseSchema.parse(JSON.parse(res.body));
     expect(parsed.total).toBe(5);

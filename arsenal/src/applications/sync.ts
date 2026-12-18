@@ -11,6 +11,7 @@ export const META_SYNCED_AT = "applications_synced_at";
 export const META_ISSUE_COUNT = "applications_issue_count";
 export const META_TRACKER_FOUND = "applications_tracker_found";
 export const META_STATES = "applications_states";
+export const META_GENERATION = "applications_generation";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -27,6 +28,22 @@ export interface SyncApplicationsResult {
 const metaRowSchema = z.object({ value: z.string() });
 const docIdRowSchema = z.object({ doc_id: z.string() });
 const countRowSchema = z.object({ count: z.number() });
+const previousReportSchema = z.object({
+  id: z.string(),
+  report_link: z.string().nullable(),
+  report_file: z.string().nullable(),
+  report_text: z.string().nullable(),
+});
+
+function rollback(db: Database): void {
+  if (db.isTransaction) {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // Keep the original error.
+    }
+  }
+}
 
 export function getMeta(db: Database, key: string): string | null {
   const row = db.prepare("SELECT value FROM main.meta WHERE key = ?").get(key);
@@ -148,6 +165,10 @@ export function syncApplications(
     now?: () => Date;
   },
 ): SyncApplicationsResult {
+  // Hold the write lock while reading the files, so two processes can never
+  // publish snapshots out of order: a later reader always reads after an
+  // earlier publisher committed, and sees the newer files.
+  db.exec("BEGIN IMMEDIATE;");
   let snapshot;
   try {
     snapshot = readApplicationsWorkspace({
@@ -156,6 +177,7 @@ export function syncApplications(
       ...(options.env ? { env: options.env } : {}),
     });
   } catch (error) {
+    rollback(db);
     const counts = currentCounts(db);
     const code = systemCode(error);
     return {
@@ -172,6 +194,7 @@ export function syncApplications(
 
   const storedFingerprint = getMeta(db, META_FINGERPRINT);
   if (storedFingerprint === snapshot.fingerprint) {
+    db.exec("COMMIT;");
     return {
       synced: false,
       skipped: true,
@@ -191,19 +214,21 @@ export function syncApplications(
 
   const syncedAt = (options.now ? options.now() : new Date()).toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
   try {
-    // Another server process may have published this same snapshot while we read.
-    if (getMeta(db, META_FINGERPRINT) === snapshot.fingerprint) {
-      db.exec("COMMIT;");
-      return {
-        synced: false,
-        skipped: true,
-        rowCount: snapshot.rows.length,
-        eventCount: snapshot.events.length,
-        issueCount: snapshot.issueCount,
-        syncedAt: getMeta(db, META_SYNCED_AT),
-      };
+    // Keep the stored report copy for a row whose report could not be read now.
+    const previous = new Map<
+      string,
+      { link: string | null; file: string | null; text: string | null }
+    >();
+    for (const raw of db
+      .prepare("SELECT id, report_link, report_file, report_text FROM main.applications")
+      .all()) {
+      const prev = previousReportSchema.parse(raw);
+      previous.set(prev.id, {
+        link: prev.report_link,
+        file: prev.report_file,
+        text: prev.report_text,
+      });
     }
 
     const existingDocIds = z
@@ -222,9 +247,9 @@ export function syncApplications(
       INSERT INTO main.applications (
         id, num, line_no, date, company, via, role, location, url,
         score_text, score, status_raw, status_id, pdf_ready, report_numbers,
-        report_file, notes, applied_date, applied_date_approx,
+        report_file, report_link, report_text, notes, applied_date, applied_date_approx,
         duplicate_num, search_doc_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertEvent = db.prepare(`
@@ -238,6 +263,16 @@ export function syncApplications(
     for (const row of snapshot.rows) {
       const docId = row.key;
       nextDocIds.add(docId);
+
+      let reportFile = row.reportFile;
+      let reportText = row.reportText;
+      if (row.reportReadFailed) {
+        const prev = previous.get(row.key);
+        if (prev && prev.link !== null && prev.link === row.reportLink) {
+          reportFile = prev.file;
+          reportText = prev.text;
+        }
+      }
 
       const { appliedDate, appliedDateApprox } = row.duplicateNum
         ? {
@@ -262,7 +297,9 @@ export function syncApplications(
         row.statusId,
         row.pdfReady ? 1 : 0,
         JSON.stringify(row.reportNumbers),
-        row.reportFile,
+        reportFile,
+        row.reportLink,
+        reportText,
         row.notes,
         appliedDate,
         appliedDateApprox ? 1 : 0,
@@ -277,7 +314,7 @@ export function syncApplications(
         row.location,
         row.statusRaw,
         row.statusLabel ?? "",
-        row.reportText ?? "",
+        reportText ?? "",
       ].filter((part) => part.length > 0);
       const body = stripNul(bodyParts.join("\n"));
 
@@ -305,6 +342,11 @@ export function syncApplications(
     }
 
     setMeta(db, META_FINGERPRINT, snapshot.fingerprint);
+    setMeta(
+      db,
+      META_GENERATION,
+      String((Number.parseInt(getMeta(db, META_GENERATION) ?? "0", 10) || 0) + 1),
+    );
     setMeta(db, META_SYNCED_AT, syncedAt);
     setMeta(db, META_ISSUE_COUNT, String(snapshot.issueCount));
     setMeta(db, META_TRACKER_FOUND, snapshot.trackerFound ? "1" : "0");
@@ -324,13 +366,7 @@ export function syncApplications(
 
     db.exec("COMMIT;");
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec("ROLLBACK;");
-      } catch {
-        // Keep the original error.
-      }
-    }
+    rollback(db);
     throw error;
   }
 

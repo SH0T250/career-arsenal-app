@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -55,28 +55,60 @@ export function statesFilePath(engineDir: string): string {
 export const MAX_STATES_BYTES = 1024 * 1024;
 
 /**
+ * Opens a path for reading without ever blocking on a named pipe (FIFO): on
+ * Unix the open is non-blocking, and the caller then refuses anything that is
+ * not a regular file. Windows has no FIFOs opened this way.
+ */
+export function openForRead(filePath: string, noFollow = false): number {
+  let flags = constants.O_RDONLY;
+  if (process.platform !== "win32") {
+    flags |= constants.O_NONBLOCK ?? 0;
+    if (noFollow) flags |= constants.O_NOFOLLOW ?? 0;
+  }
+  return openSync(filePath, flags);
+}
+
+export function notRegularFileError(): NodeJS.ErrnoException {
+  return Object.assign(new Error("Not a regular file"), { code: "ENOTFILE" });
+}
+
+export function tooLargeError(): NodeJS.ErrnoException {
+  return Object.assign(new Error("File is over the size limit"), { code: "EFBIG" });
+}
+
+/**
+ * Reads up to maxBytes from an opened descriptor in chunks. Reads one byte past
+ * the limit so a file that grows during the read is still caught, and throws
+ * EFBIG instead of returning more than maxBytes.
+ */
+export function readBoundedFromFd(fd: number, maxBytes: number): Buffer {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  let total = 0;
+  for (;;) {
+    const want = Math.min(buf.length, maxBytes + 1 - total);
+    if (want <= 0) throw tooLargeError();
+    const n = readSync(fd, buf, 0, want, null);
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) throw tooLargeError();
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
  * Reads a regular file fully, refusing anything that is not a regular file
  * (a folder, or a FIFO that would block forever) and anything over maxBytes.
  * The type check uses the opened descriptor, so it describes the file read.
  */
 export function readRegularFile(filePath: string, maxBytes: number): Buffer {
-  const fd = openSync(filePath, "r");
+  const fd = openForRead(filePath);
   try {
     const stats = fstatSync(fd);
-    if (!stats.isFile()) {
-      throw Object.assign(new Error("Not a regular file"), { code: "ENOTFILE" });
-    }
-    if (stats.size > maxBytes) {
-      throw Object.assign(new Error("File is over the size limit"), { code: "EFBIG" });
-    }
-    const chunks: Buffer[] = [];
-    const buf = Buffer.allocUnsafe(64 * 1024);
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-    }
-    return Buffer.concat(chunks);
+    if (!stats.isFile()) throw notRegularFileError();
+    if (stats.size > maxBytes) throw tooLargeError();
+    return readBoundedFromFd(fd, maxBytes);
   } finally {
     closeSync(fd);
   }
