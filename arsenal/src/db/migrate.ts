@@ -71,9 +71,9 @@ const appliedRowSchema = z.object({
   checksum: z.string(),
 });
 
-/** Windows checkouts may use CRLF. The checksum and the executed text both use LF. */
+/** Windows checkouts may use CRLF. Idempotent LF normalization so file and object SQL match. */
 export function normalizeSql(sql: string): string {
-  return sql.replace(/\r\n/g, "\n");
+  return sql.replace(/\r+\n/g, "\n");
 }
 
 /** Line endings are normalized first, so a Windows checkout with CRLF gets the same checksum. */
@@ -319,9 +319,7 @@ export function migrate(
       // newer version of the app got there first.
       const rows = readApplied(db);
       for (const row of rows) assertMatches(row, byId.get(row.id));
-      if (rows.some((row) => row.id === migration.id)) {
-        // Applied by someone else while we waited. Nothing left to do for this step.
-      } else {
+      if (!rows.some((row) => row.id === migration.id)) {
         db.exec(normalizeSql(migration.sql));
         // Belt and braces: the pre-check should make this impossible.
         if (!db.isTransaction) {

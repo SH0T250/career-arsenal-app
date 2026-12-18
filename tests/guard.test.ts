@@ -206,6 +206,12 @@ describe("repository guard", () => {
       expect(findings.some((f) => f.path === fakeText && f.rule === "em-dash")).toBe(true);
       // The untouched shipped font is skipped.
       expect(findings.filter((f) => f.path === SHIPPED[1])).toEqual([]);
+      // Positive control: a plain tracked file with a banned phrase is still caught in the same scan.
+      writeFileSync(join(dir, "note.md"), `Bad ${phrase} ${dash}\n`);
+      execFileSync("git", ["add", "note.md"], { cwd: dir });
+      const withNote = scanRepository(dir, config);
+      expect(withNote.some((f) => f.path === "note.md" && f.rule === "banned-phrase")).toBe(true);
+      expect(withNote.some((f) => f.path === "note.md" && f.rule === "em-dash")).toBe(true);
     });
   });
 });

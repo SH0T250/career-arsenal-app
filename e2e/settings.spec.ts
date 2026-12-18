@@ -192,18 +192,28 @@ test("syncs accent changes across two tabs without dropping keyboard focus", asy
   await tab1.goto("/#settings");
   await tab2.goto("/#settings");
 
+  // Pick Amber locally in tab1 first so .settings-status holds a local confirmation message.
+  await tab1.getByTestId("accent-option-amber").click();
+  await expect(tab1.getByTestId("settings-status")).toContainText("Accent set to Amber.");
+
   const resetBtn = tab1.getByTestId("reset-accent");
   await resetBtn.focus();
   await expect(resetBtn).toBeFocused();
 
-  await tab2.getByTestId("accent-option-amber").click();
-  await expect(tab1.locator("html")).toHaveAttribute("data-accent", "amber");
-  await expect(tab1.locator('input[type="radio"][value="amber"]')).toBeChecked();
+  await tab2.getByTestId("accent-option-blue").click();
+  await expect(tab1.locator("html")).toHaveAttribute("data-accent", "blue");
+  await expect(tab1.locator('input[type="radio"][value="blue"]')).toBeChecked();
+  await expect(tab1.getByTestId("settings-status")).toContainText(
+    "Accent updated to Blue in another tab.",
+  );
   await expect(resetBtn).toBeFocused();
 
-  await tab2.getByTestId("reset-accent").click();
+  await tab2.evaluate(() => window.localStorage.clear());
   await expect(tab1.locator("html")).toHaveAttribute("data-accent", "mint");
   await expect(tab1.locator('input[type="radio"][value="mint"]')).toBeChecked();
+  await expect(tab1.getByTestId("settings-status")).toContainText(
+    "Accent updated to Mint in another tab.",
+  );
   await expect(resetBtn).toBeFocused();
 
   await tab2.close();

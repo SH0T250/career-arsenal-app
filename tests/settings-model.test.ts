@@ -206,4 +206,41 @@ describe("boot.js execution parity with settings-model.js", () => {
     expect(runBootScript("throw-getter")).toBe("mint");
     expect(runBootScript(throwingStorage())).toBe("mint");
   });
+
+  it("declares the exact same VALID_ACCENTS list in boot.js as settings-model.js (two-way parity)", () => {
+    const bootSource = readPublic("js/boot.js");
+    const match = /VALID_ACCENTS\s*=\s*\[([^\]]+)\]/.exec(bootSource);
+    expect(match).not.toBeNull();
+    const bootIds = [...(match?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    expect(bootIds).toEqual(accentIds());
+  });
+
+  it("rejects an inherited accent property on Object.prototype in both boot.js and parseSettings", () => {
+    const bootSource = readPublic("js/boot.js");
+    let applied: string | null = null;
+    const sandbox = {
+      window: { localStorage: fakeStorage({ [STORAGE_KEY]: "{}" }) },
+      document: {
+        documentElement: {
+          setAttribute(name: string, value: string) {
+            if (name === "data-accent") applied = value;
+          },
+        },
+      },
+    };
+    // Pollute only the isolated vm sandbox's Object.prototype, never Node's global Object.prototype.
+    runInNewContext(`Object.prototype.accent = "red";\n${bootSource}`, sandbox, {
+      filename: "boot-proto.js",
+    });
+    expect(applied).toBe("mint");
+
+    // Exercise parseSettings's own-property check in an isolated vm context too.
+    const modelSource = readPublic("js/settings-model.js").replace(/^export /gm, "");
+    const parsedAccent = runInNewContext(
+      `Object.prototype.accent = "red";\n${modelSource}\nparseSettings("{}").accent;`,
+      {},
+      { filename: "model-proto.js" },
+    );
+    expect(parsedAccent).toBe("mint");
+  });
 });

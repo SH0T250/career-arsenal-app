@@ -71,10 +71,21 @@ function createCheckIcon(doc) {
  * @param {ParentNode} root
  * @param {AccentId} accent
  */
-export function syncSettingsRadios(root, accent) {
+/**
+ * @param {ParentNode} root
+ * @param {AccentId} accent
+ * @param {boolean} [fromRemote=false]
+ */
+export function syncSettingsRadios(root, accent, fromRemote = false) {
   for (const radio of root.querySelectorAll('input.accent-radio[name="accent"]')) {
     if (radio instanceof HTMLInputElement) {
       radio.checked = radio.value === accent;
+    }
+  }
+  if (fromRemote) {
+    const status = root.querySelector('[data-testid="settings-status"]');
+    if (status) {
+      status.textContent = `Accent updated to ${labelFor(accent)} in another tab.`;
     }
   }
 }

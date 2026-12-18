@@ -223,4 +223,49 @@ describe("logo route when docs/assets is not in place", () => {
     // A NUL byte makes realpath fail with a code that is not a missing-folder code.
     await expect(confinedBrandDir(join(base, "bad\0root"))).rejects.toThrow();
   });
+
+  it("returns false (404) instead of throwing (500) if baseDir vanishes before streaming", async () => {
+    const res = {} as ServerResponse;
+    await expect(
+      streamConfinedFile(res, join(base, "vanished-assets"), "career-arsenal-mark.svg", {
+        strict: true,
+      }),
+    ).resolves.toBe(false);
+  });
+});
+
+describe("isInsideByIdentity with mocked stat", () => {
+  it("short-circuits exact-case matches without calling stat", async () => {
+    const statFn = vi.fn();
+    const parent = join(base, "exact-parent");
+    const child = join(parent, "sub", "file.svg");
+    await expect(isInsideByIdentity(parent, parent, statFn)).resolves.toBe(true);
+    await expect(isInsideByIdentity(parent, child, statFn)).resolves.toBe(true);
+    expect(statFn).not.toHaveBeenCalled();
+  });
+
+  it("checks device and inode identity when spelling differs only by case or symlink walk", async () => {
+    // On case-insensitive platforms, path.relative treats parent/child with differing case as inside.
+    // Simulate a case-sensitive folder where "Public" and "public" have different inodes.
+    const parent = join(base, "public");
+    const sameInodeStat = vi.fn(async () => ({ dev: 1n, ino: 42n }));
+    const zeroInodeStat = vi.fn(async () => ({ dev: 1n, ino: 0n }));
+    const diffInodeStat = vi.fn(async (p: string) => ({
+      dev: 1n,
+      ino: p === parent ? 42n : 99n,
+    }));
+
+    // Force the stat walk by testing a child path that passes isInside on Windows or
+    // by testing an explicit non-matching stat map when case differs on Windows.
+    const childDiffCase = join(base, "PUBLIC", "file.svg");
+    if (process.platform === "win32") {
+      await expect(isInsideByIdentity(parent, childDiffCase, sameInodeStat)).resolves.toBe(true);
+      await expect(isInsideByIdentity(parent, childDiffCase, zeroInodeStat)).resolves.toBe(true);
+      await expect(isInsideByIdentity(parent, childDiffCase, diffInodeStat)).resolves.toBe(false);
+    } else {
+      // On POSIX, path.relative is already case-sensitive, so PUBLIC is rejected before stat.
+      await expect(isInsideByIdentity(parent, childDiffCase, diffInodeStat)).resolves.toBe(false);
+      expect(diffInodeStat).not.toHaveBeenCalled();
+    }
+  });
 });

@@ -683,6 +683,14 @@ The Settings page (`#settings`) and six War Room accent colors: Mint (default `#
 - "We kept the strict Content Security Policy untouched by using a tiny external synchronous `boot.js` in `<head>` to apply saved `localStorage` preferences before first paint, and static plus Playwright tests verify `boot.js` sits synchronously in `<head>` and applies the saved accent even if `app.js` never runs."
 - "Every accent color is verified in CI against all three dark surfaces and its own foreground ink with the WCAG contrast formula, and swatches reuse `data-accent` CSS custom properties so there are zero inline styles."
 
+## Cleanup PR. Follow-ups from PRs 2, 3a, and 3b
+
+A small housekeeping pull request that closes the non-blocking follow-ups documented across PRs #7, #9, and #10 before starting PR 4:
+
+- **SQLite foundation (PR #7):** CI now runs `tests/db-` alongside `tests/server-` on the oldest supported Node (22.18.0); `assertNotAFile` walks up to the nearest existing ancestor so paths under a regular file (like `file.txt/sub`) fail cleanly; search document titles refuse NUL characters like document ids; file-loaded migrations normalize line endings once (matching object-passed migrations on `\r\r\n`); temp-table shadowing tests now cover `search_index`; and small code/comment cleanups in `migrate.ts` and `search.ts`.
+- **War Room shell (PR #9):** Fixed README instructions for refreshing Windows CRLF checkouts; added an exact-case short-circuit and mocked-stat unit test to `isInsideByIdentity`; handled a vanished `baseDir` in `confinedRealPath` as 404 instead of 500; let the header wrap cleanly at 320 px with 32 px zoomed text; and added positive controls for the guard skip and Playwright console/page error listeners.
+- **Settings and accents (PR #10):** Cross-tab `storage` sync now updates `.settings-status` instead of leaving stale local text; added two-way accent-list parity checks between `boot.js`, `tokens.css`, and `settings-model.js`; added `forced-color-adjust: none` on swatches and a forced-colors border on the active nav link; and tested inherited prototype properties in isolated `node:vm` sandboxes.
+
 ## PR 4. Live updates
 
 Not started. This section will be written when that pull request is built.

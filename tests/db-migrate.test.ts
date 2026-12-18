@@ -312,6 +312,17 @@ describe("migrations passed in as objects", () => {
     expect(tableNames(db)).toContain("schema_migrations");
   });
 
+  it("produces the same checksum for \r\r\n whether loaded from a file or passed as an object", () => {
+    const raw = "CREATE TABLE crlf_once (note TEXT);\r\r\n";
+    const dir = migrationDir({ "001_crlf_once.sql": raw });
+    const [fromFile] = loadMigrations(dir);
+    const asObject = make(1, "crlf_once", raw);
+    expect(fromFile?.checksum).toBe(asObject.checksum);
+    const db = memoryDb();
+    expect(migrate(db, [fromFile!]).applied).toEqual([1]);
+    expect(migrate(db, [asObject]).applied).toEqual([]);
+  });
+
   it("run in number order whatever order they are given in", () => {
     const db = memoryDb();
     const a = make(1, "a", "CREATE TABLE a (id INTEGER PRIMARY KEY);");

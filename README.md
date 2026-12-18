@@ -57,7 +57,7 @@ npm run test:e2e
 
 The first line downloads Chromium. Run it again after a Playwright upgrade, because each version wants its own build. On a fresh Linux machine, use `npx playwright install --with-deps chromium` to add the system libraries too. `npm run test:e2e` starts the app on `127.0.0.1`, runs the real-browser tests in headless Chromium, and stops the app. `npm run check` does not need a browser.
 
-If you cloned before the `.gitattributes` file was added (it keeps line endings as LF), run `git add --renormalize .` after pulling, or clone again. Otherwise a Windows checkout can keep CRLF line endings and `npm run format:check` may fail.
+If you cloned before the `.gitattributes` file was added (it keeps line endings as LF), run `git rm --cached -r . && git reset --hard` on a clean working tree after pulling, or clone again. Otherwise a Windows checkout can keep CRLF line endings and `npm run format:check` may fail.
 
 ---
 

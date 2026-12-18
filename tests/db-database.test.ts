@@ -174,11 +174,13 @@ describe("databasePath", () => {
     const file = join(repo, "not-a-folder");
     writeFileSync(file, "x");
     expect(() => databasePath({ dataRoot: file, engineDir })).toThrow(/not a folder/);
+    expect(() => databasePath({ dataRoot: join(file, "sub"), engineDir })).toThrow(/not a folder/);
     expect(databasePath({ dataRoot: join(repo, "missing"), engineDir })).toBe(
       join(repo, "missing", ".arsenal", "arsenal.db"),
     );
   });
 
+  // Guards Linux and macOS path resolution (Windows handles symlinks and .. differently).
   it("opens the same cleaned path it checked, so .. after a link cannot differ", (ctx) => {
     const repo = tempDir();
     const engineDir = join(repo, "engine");
