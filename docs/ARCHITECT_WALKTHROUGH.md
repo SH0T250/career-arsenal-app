@@ -713,7 +713,31 @@ This pull request builds the real-time local backbone so changes to workspace fi
 
 ## PR 5. Applications and selected role
 
-Not started. This section will be written when that pull request is built.
+PR 5 is split into two pull requests so each half stays focused and easy to review: **PR 5a** builds the SQLite index, file-first sync, and read-only HTTP API; **PR 5b** adds the War Room Applications page, selected role panel, and in-place live refresh.
+
+### PR 5a. Applications SQLite index, file-first sync, and read-only API
+
+#### What this adds
+
+1. **Migration `003_applications.sql`:** Adds `main.applications` and `main.status_events` tables (both `STRICT`) with indexes on tracker number, canonical status, applied date, and score. Migrations `001` and `002` stay untouched. Everything in these tables is a rebuildable copy of the files on disk; deleting `.arsenal/arsenal.db` never loses data.
+2. **Engine-backed readers (`arsenal/src/applications/engine.ts`, `readers.ts`):** Reuses `engine/tracker-parse.mjs` read-only for header-aware column mapping and parses `engine/templates/states.yml` with `yaml` and Zod so our status normalization matches the engine (including aliases, bold cells, dated cells, and Turkish dotted I folding). Resolves `CAREER_OPS_TRACKER`, `data/applications.md`, root `applications.md`, sibling `status-log.tsv`, and linked report files strictly inside the data root using link-aware path canonicalization. Any link or override escaping the data root or `reports/` is refused rather than read. Oversized reports are capped at 200 KB.
+3. **File-first sync (`arsenal/src/applications/sync.ts`):** Computes a SHA-256 content fingerprint over the tracker, ledger, states file, and linked reports. Unchanged files skip all SQLite writes. When files change, one `BEGIN IMMEDIATE` transaction replaces the tables, updates FTS5 search documents (`doc_type = "application"`), removes stale FTS entries for deleted rows, and records the applied date (from the last surviving `Applied` move in `status-log.tsv`, or the tracker date marked approximate). If a read fails mid-write, the last good index stays intact.
+4. **Startup, watcher, and read-only API (`query.ts`, `applications-routes.ts`, `routes.ts`, `serve.ts`, `watcher.ts`):**
+   - Runs an initial sync on startup before accepting HTTP traffic, and syncs on every watcher change before broadcasting SSE `refresh` so browsers never refetch stale data. Adds root-level `applications.md` and `status-log.tsv` to `WATCHED_FILES`.
+   - `GET /api/applications`: Zod-validated query parameters (`q`, `status`, `age`, `sort`, `dir`, `limit`, `offset`, rejecting unknown or duplicate params with `400 bad_query`), FTS5 search, portfolio summary counts, and paginated items.
+   - `GET /api/applications/detail?id=`: Returns full notes, sanitized `http:`/`https:` posting URL (stripping unsafe schemes), confined report text, and status history.
+   - `GET /api/applications/states`: Returns the canonical state list from `states.yml`.
+   - All endpoints enforce loopback `Host` checks, `Cache-Control: no-store`, security headers, zero leaked filesystem paths, and read-only discipline (write methods return `404`).
+
+#### How to explain it in an interview
+
+- "Plain markdown and TSV files remain the source of truth so the user owns their data and CLI tools keep working. SQLite is a derived index rebuilt inside one transaction whenever a SHA-256 content fingerprint changes, and a failed read leaves the last good index untouched."
+- "Every path read from user files, including markdown report links and `CAREER_OPS_TRACKER`, passes through symlink-aware canonicalization so a crafted link cannot read outside the workspace."
+- "Query parameters and responses are validated with Zod at the HTTP boundary, duplicate or unknown parameters fail closed with 400, and FTS5 user input is quoted word-by-word so search operators can never inject queries."
+
+### PR 5b. Applications page and selected role panel
+
+Not started. This section will be written when PR 5b is built.
 
 ## PR 6. Overview
 

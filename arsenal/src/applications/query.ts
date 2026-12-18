@@ -1,0 +1,467 @@
+import { z } from "zod";
+import type { Database } from "../db/database.ts";
+import { toFtsQuery } from "../db/search.ts";
+import { loadCanonicalStates, type CanonicalState } from "./engine.ts";
+import { readConfinedReportByRelativePath } from "./readers.ts";
+import {
+  APPLICATION_DOC_TYPE,
+  META_ISSUE_COUNT,
+  META_SYNCED_AT,
+  META_TRACKER_FOUND,
+} from "./sync.ts";
+
+export const AGE_FILTERS = ["all", "7d", "30d"] as const;
+export const SORT_FIELDS = ["date", "score", "company", "status", "num"] as const;
+export const SORT_DIRS = ["asc", "desc"] as const;
+
+export const stateSummarySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  terminal: z.boolean(),
+});
+
+export const applicationListItemSchema = z.object({
+  id: z.number().int().positive(),
+  num: z.number().int().positive(),
+  date: z.string(),
+  appliedDate: z.string().nullable(),
+  appliedDateApprox: z.boolean(),
+  company: z.string(),
+  role: z.string(),
+  via: z.string(),
+  location: z.string(),
+  score: z.number().nullable(),
+  scoreText: z.string(),
+  statusId: z.string().nullable(),
+  statusLabel: z.string(),
+  statusRaw: z.string(),
+  pdf: z.string(),
+  hasReport: z.boolean(),
+  duplicateNum: z.boolean(),
+});
+
+export const applicationsSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  byStatus: z.record(z.string(), z.number().int().nonnegative()),
+  active: z.number().int().nonnegative(),
+  interviewing: z.number().int().nonnegative(),
+  offers: z.number().int().nonnegative(),
+});
+
+export const applicationsListResponseSchema = z.object({
+  ok: z.literal(true),
+  trackerFound: z.boolean(),
+  syncedAt: z.string().nullable(),
+  issues: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  matched: z.number().int().nonnegative(),
+  summary: applicationsSummarySchema,
+  states: z.array(stateSummarySchema),
+  items: z.array(applicationListItemSchema),
+});
+
+export const statusHistoryItemSchema = z.object({
+  date: z.string(),
+  from: z.string().nullable(),
+  to: z.string(),
+  source: z.string(),
+  note: z.string(),
+});
+
+export const applicationReportSchema = z.object({
+  numbers: z.array(z.number().int().positive()),
+  available: z.boolean(),
+  text: z.string().nullable(),
+});
+
+export const applicationDetailItemSchema = applicationListItemSchema.extend({
+  notes: z.string(),
+  url: z.string().nullable(),
+  report: applicationReportSchema.nullable(),
+  history: z.array(statusHistoryItemSchema),
+});
+
+export const applicationDetailResponseSchema = z.object({
+  ok: z.literal(true),
+  item: applicationDetailItemSchema,
+});
+
+export const applicationsStatesResponseSchema = z.object({
+  ok: z.literal(true),
+  states: z.array(stateSummarySchema),
+});
+
+export type ApplicationsListResponse = z.infer<typeof applicationsListResponseSchema>;
+export type ApplicationDetailResponse = z.infer<typeof applicationDetailResponseSchema>;
+export type ApplicationsStatesResponse = z.infer<typeof applicationsStatesResponseSchema>;
+
+const positiveIntString = (min: number, max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,7}$/, "must be a whole number")
+    .transform((v) => Number.parseInt(v, 10))
+    .pipe(z.number().int().min(min).max(max));
+
+export const applicationsListQuerySchema = z
+  .object({
+    q: z.string().max(200).optional(),
+    status: z.string().max(200).optional(),
+    age: z.enum(AGE_FILTERS).default("all"),
+    sort: z.enum(SORT_FIELDS).default("date"),
+    dir: z.enum(SORT_DIRS).default("desc"),
+    limit: positiveIntString(1, 200).default(50),
+    offset: positiveIntString(0, 1_000_000).default(0),
+  })
+  .strict();
+
+export const applicationDetailQuerySchema = z
+  .object({
+    id: positiveIntString(1, 1_000_000_000),
+  })
+  .strict();
+
+export type ApplicationsListQuery = z.infer<typeof applicationsListQuerySchema>;
+
+const metaRowSchema = z.object({ value: z.string() });
+const countRowSchema = z.object({ count: z.number() });
+const statusCountRowSchema = z.object({
+  status_id: z.string().nullable(),
+  count: z.number(),
+});
+
+const appRowSchema = z.object({
+  id: z.number(),
+  num: z.number(),
+  date: z.string(),
+  company: z.string(),
+  via: z.string(),
+  role: z.string(),
+  location: z.string(),
+  url: z.string(),
+  score_text: z.string(),
+  score: z.number().nullable(),
+  status_raw: z.string(),
+  status_id: z.string().nullable(),
+  pdf: z.string(),
+  report_numbers: z.string(),
+  report_file: z.string().nullable(),
+  notes: z.string(),
+  applied_date: z.string().nullable(),
+  applied_date_approx: z.number(),
+  duplicate_num: z.number(),
+});
+
+const eventRowSchema = z.object({
+  date: z.string(),
+  from_state: z.string().nullable(),
+  to_state: z.string(),
+  source: z.string(),
+  note: z.string(),
+});
+
+function getMeta(db: Database, key: string): string | null {
+  const row = db.prepare("SELECT value FROM main.meta WHERE key = ?").get(key);
+  if (row === undefined) return null;
+  return metaRowSchema.parse(row).value;
+}
+
+/** Returns url only when it is a valid http or https URL; otherwise null. */
+export function safeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function cutoffIsoDate(now: Date, days: number): string {
+  const utc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days);
+  return new Date(utc).toISOString().slice(0, 10);
+}
+
+/** Parses and validates the comma-separated status filter against canonical state ids + "other". */
+export function parseStatusFilter(
+  rawStatus: string | undefined,
+  states: readonly CanonicalState[],
+): { ids: string[]; includeOther: boolean } | null {
+  if (rawStatus === undefined || rawStatus.trim() === "") return null;
+  const allowed = new Set(states.map((s) => s.id));
+  const ids: string[] = [];
+  let includeOther = false;
+  for (const part of rawStatus.split(",")) {
+    const token = part.trim().toLowerCase();
+    if (!token) continue;
+    if (token === "other") {
+      includeOther = true;
+    } else if (allowed.has(token)) {
+      if (!ids.includes(token)) ids.push(token);
+    } else {
+      throw new InvalidQueryError(`Unknown status filter: ${token}.`);
+    }
+  }
+  return ids.length > 0 || includeOther ? { ids, includeOther } : null;
+}
+
+export class InvalidQueryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidQueryError";
+  }
+}
+
+function mapListItem(
+  row: z.infer<typeof appRowSchema>,
+  labelById: ReadonlyMap<string, string>,
+): z.infer<typeof applicationListItemSchema> {
+  const statusLabel =
+    row.status_id !== null
+      ? (labelById.get(row.status_id) ?? row.status_id)
+      : row.status_raw || "Other";
+  return {
+    id: row.id,
+    num: row.num,
+    date: row.date,
+    appliedDate: row.applied_date,
+    appliedDateApprox: row.applied_date_approx === 1,
+    company: row.company,
+    role: row.role,
+    via: row.via,
+    location: row.location,
+    score: row.score,
+    scoreText: row.score_text,
+    statusId: row.status_id,
+    statusLabel,
+    statusRaw: row.status_raw,
+    pdf: row.pdf,
+    hasReport: row.report_file !== null,
+    duplicateNum: row.duplicate_num === 1,
+  };
+}
+
+function buildOrderBy(
+  sort: ApplicationsListQuery["sort"],
+  dir: ApplicationsListQuery["dir"],
+  states: readonly CanonicalState[],
+): string {
+  const dirSql = dir === "asc" ? "ASC" : "DESC";
+  switch (sort) {
+    case "date":
+      return `a.applied_date IS NULL ASC, COALESCE(a.applied_date, a.date) ${dirSql}, a.num ${dirSql}, a.id ASC`;
+    case "score":
+      return `a.score IS NULL ASC, a.score ${dirSql}, a.num DESC, a.id ASC`;
+    case "company":
+      return `LOWER(a.company) ${dirSql}, LOWER(a.role) ASC, a.id ASC`;
+    case "num":
+      return `a.num ${dirSql}, a.id ASC`;
+    case "status": {
+      const cases = states
+        .map((state, index) => `WHEN '${state.id.replaceAll("'", "''")}' THEN ${index}`)
+        .join(" ");
+      return `CASE a.status_id ${cases} ELSE 999 END ${dirSql}, a.id ASC`;
+    }
+  }
+}
+
+export function queryApplicationsStates(engineDir: string): ApplicationsStatesResponse {
+  const states = loadCanonicalStates(engineDir);
+  return applicationsStatesResponseSchema.parse({
+    ok: true,
+    states: states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal })),
+  });
+}
+
+export function queryApplicationsList(
+  db: Database,
+  options: {
+    engineDir: string;
+    rawQuery: Record<string, string>;
+    now?: () => Date;
+  },
+): ApplicationsListResponse {
+  const parsed = applicationsListQuerySchema.safeParse(options.rawQuery);
+  if (!parsed.success) {
+    throw new InvalidQueryError("Invalid query parameters.");
+  }
+  const query = parsed.data;
+  const states = loadCanonicalStates(options.engineDir);
+  const labelById = new Map(states.map((s) => [s.id, s.label]));
+  const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
+  const statusFilter = parseStatusFilter(query.status, states);
+
+  // Portfolio-wide summary counts (unfiltered).
+  const statusRows = z
+    .array(statusCountRowSchema)
+    .parse(
+      db
+        .prepare("SELECT status_id, COUNT(*) AS count FROM main.applications GROUP BY status_id")
+        .all(),
+    );
+  const byStatus: Record<string, number> = {};
+  let total = 0;
+  let active = 0;
+  let interviewing = 0;
+  let offers = 0;
+  for (const row of statusRows) {
+    const key = row.status_id ?? "other";
+    byStatus[key] = row.count;
+    total += row.count;
+    if (row.status_id !== null && !terminalIds.has(row.status_id)) {
+      active += row.count;
+    }
+    if (row.status_id === "interview") interviewing += row.count;
+    if (row.status_id === "offer") offers += row.count;
+  }
+
+  const syncedAt = getMeta(db, META_SYNCED_AT);
+  const issues = Number.parseInt(getMeta(db, META_ISSUE_COUNT) ?? "0", 10) || 0;
+  const trackerFound = getMeta(db, META_TRACKER_FOUND) === "1";
+
+  const stateList = states.map((s) => ({ id: s.id, label: s.label, terminal: s.terminal }));
+
+  // Build WHERE clause.
+  const joins: string[] = [];
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+
+  const trimmedQ = query.q?.trim() ?? "";
+  if (trimmedQ.length > 0) {
+    const fts = toFtsQuery(trimmedQ);
+    if (fts === null) {
+      return applicationsListResponseSchema.parse({
+        ok: true,
+        trackerFound,
+        syncedAt,
+        issues,
+        total,
+        matched: 0,
+        summary: { total, byStatus, active, interviewing, offers },
+        states: stateList,
+        items: [],
+      });
+    }
+    joins.push(
+      "JOIN main.search_docs AS sd ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id",
+      "JOIN main.search_index AS si ON si.rowid = sd.id",
+    );
+    params.push(APPLICATION_DOC_TYPE);
+    conditions.push("si.search_index MATCH ?");
+    params.push(fts);
+  }
+
+  if (statusFilter !== null) {
+    const statusParts: string[] = [];
+    if (statusFilter.ids.length > 0) {
+      const placeholders = statusFilter.ids.map(() => "?").join(", ");
+      statusParts.push(`a.status_id IN (${placeholders})`);
+      params.push(...statusFilter.ids);
+    }
+    if (statusFilter.includeOther) {
+      statusParts.push("a.status_id IS NULL");
+    }
+    conditions.push(`(${statusParts.join(" OR ")})`);
+  }
+
+  if (query.age !== "all") {
+    const days = query.age === "7d" ? 7 : 30;
+    const cutoff = cutoffIsoDate(options.now ? options.now() : new Date(), days);
+    conditions.push("a.applied_date IS NOT NULL AND a.applied_date >= ?");
+    params.push(cutoff);
+  }
+
+  const fromSql = `FROM main.applications AS a ${joins.join(" ")}`;
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const matched = countRowSchema.parse(
+    db.prepare(`SELECT COUNT(*) AS count ${fromSql} ${whereSql}`).get(...params),
+  ).count;
+
+  const orderBy = buildOrderBy(query.sort, query.dir, states);
+  const rows = z
+    .array(appRowSchema)
+    .parse(
+      db
+        .prepare(`SELECT a.* ${fromSql} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+        .all(...params, query.limit, query.offset),
+    );
+
+  return applicationsListResponseSchema.parse({
+    ok: true,
+    trackerFound,
+    syncedAt,
+    issues,
+    total,
+    matched,
+    summary: { total, byStatus, active, interviewing, offers },
+    states: stateList,
+    items: rows.map((row) => mapListItem(row, labelById)),
+  });
+}
+
+export function queryApplicationDetail(
+  db: Database,
+  options: {
+    dataRoot: string;
+    engineDir: string;
+    rawQuery: Record<string, string>;
+  },
+): ApplicationDetailResponse | null {
+  const parsed = applicationDetailQuerySchema.safeParse(options.rawQuery);
+  if (!parsed.success) {
+    throw new InvalidQueryError("Invalid application id.");
+  }
+  const { id } = parsed.data;
+  const rawRow = db.prepare("SELECT * FROM main.applications WHERE id = ?").get(id);
+  if (rawRow === undefined) return null;
+  const row = appRowSchema.parse(rawRow);
+  const states = loadCanonicalStates(options.engineDir);
+  const labelById = new Map(states.map((s) => [s.id, s.label]));
+
+  const base = mapListItem(row, labelById);
+  const reportNumbers = z.array(z.number().int().positive()).parse(JSON.parse(row.report_numbers));
+
+  let report: z.infer<typeof applicationReportSchema> | null = null;
+  if (reportNumbers.length > 0 || row.report_file !== null) {
+    const text =
+      row.report_file !== null
+        ? readConfinedReportByRelativePath(options.dataRoot, row.report_file)
+        : null;
+    report = {
+      numbers: reportNumbers,
+      available: text !== null,
+      text,
+    };
+  }
+
+  const eventRows = z
+    .array(eventRowSchema)
+    .parse(
+      db
+        .prepare(
+          "SELECT date, from_state, to_state, source, note FROM main.status_events WHERE num = ? ORDER BY line_no ASC",
+        )
+        .all(row.num),
+    );
+
+  return applicationDetailResponseSchema.parse({
+    ok: true,
+    item: {
+      ...base,
+      notes: row.notes,
+      url: safeHttpUrl(row.url),
+      report,
+      history: eventRows.map((event) => ({
+        date: event.date,
+        from: event.from_state,
+        to: event.to_state,
+        source: event.source,
+        note: event.note,
+      })),
+    },
+  });
+}

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
+import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 
@@ -16,6 +17,7 @@ const BRAND_MARK_FILE = "career-arsenal-mark.svg";
 export interface AppRoutesOptions {
   liveHub?: LiveHub;
   getStatus?: () => StatusResponse;
+  applications?: ApplicationsRoutesOptions;
 }
 
 /** The folder that holds the logo, under the repository root. */
@@ -93,6 +95,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
       path: "/api/events",
       handler: (req, res) => liveHub.handleEvents(req, res),
     });
+  }
+  if (options.applications) {
+    routes.push(...applicationsRoutes(options.applications));
   }
   return routes;
 }

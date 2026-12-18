@@ -356,4 +356,26 @@ describe("createWorkspaceWatcher", () => {
       watcher.close();
     }
   });
+
+  it("triggers a refresh when root-level applications.md is edited", async () => {
+    const root = tempDir();
+    writeFileSync(join(root, "applications.md"), "# initial\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      writeFileSync(join(root, "applications.md"), "# updated\n");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBeGreaterThanOrEqual(1);
+    } finally {
+      watcher.close();
+    }
+  });
 });

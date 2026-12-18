@@ -16,7 +16,7 @@ const MAX_WATCHERS = 256;
 export const WATCHED_DIRS = ["data", "reports", "output", "modes"] as const;
 
 /** Root-level workspace files watched when present. */
-export const WATCHED_FILES = ["cv.md", "CLAUDE.md"] as const;
+export const WATCHED_FILES = ["cv.md", "CLAUDE.md", "applications.md", "status-log.tsv"] as const;
 
 const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
 

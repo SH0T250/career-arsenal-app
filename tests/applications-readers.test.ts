@@ -1,0 +1,239 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  loadCanonicalStates,
+  parseNumericScore,
+  resolveCanonicalState,
+} from "../arsenal/src/applications/engine.ts";
+import {
+  MAX_REPORT_BYTES,
+  parseStatusLogText,
+  readApplicationsWorkspace,
+  readConfinedReport,
+  resolveConfinedTrackerPath,
+} from "../arsenal/src/applications/readers.ts";
+import { repoRootFromImport } from "../arsenal/src/paths.ts";
+
+const repoRoot = repoRootFromImport(import.meta.url);
+const engineDir = resolve(repoRoot, "engine");
+const demoDir = resolve(repoRoot, "demo");
+
+const created: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  created.push(dir);
+  return dir;
+}
+
+function trySymlink(target: string, linkPath: string): boolean {
+  try {
+    symlinkSync(target, linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+afterEach(() => {
+  while (created.length > 0) {
+    const dir = created.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("applications engine helpers", () => {
+  it("loads the 11 canonical states from engine/templates/states.yml", () => {
+    const states = loadCanonicalStates(engineDir);
+    expect(states.length).toBeGreaterThanOrEqual(11);
+    expect(states.map((s) => s.id)).toEqual(
+      expect.arrayContaining([
+        "evaluated",
+        "applied",
+        "interview",
+        "offer",
+        "rejected",
+        "skip",
+        "hired",
+      ]),
+    );
+  });
+
+  it("normalizes labels, ids, aliases, bold, dated cells, and Turkish dotted I", () => {
+    const states = loadCanonicalStates(engineDir);
+    expect(resolveCanonicalState("Applied", states)?.id).toBe("applied");
+    expect(resolveCanonicalState("**Interview**", states)?.id).toBe("interview");
+    expect(resolveCanonicalState("Applied 2026-11-03", states)?.id).toBe("applied");
+    expect(resolveCanonicalState("2026-11-03 Applied", states)?.id).toBe("applied");
+    expect(resolveCanonicalState("entrevista", states)?.id).toBe("interview");
+    expect(resolveCanonicalState("TEKL\u0130F", states)?.id).toBe("offer");
+    expect(resolveCanonicalState("CustomMysteryStatus", states)).toBeNull();
+  });
+
+  it("parses numeric scores and returns null for sentinels", () => {
+    expect(parseNumericScore("4.4/5")).toBe(4.4);
+    expect(parseNumericScore("**4,1/5**")).toBe(4.1);
+    expect(parseNumericScore("5/5")).toBe(5);
+    expect(parseNumericScore("-")).toBeNull();
+    expect(parseNumericScore("\u2014")).toBeNull();
+    expect(parseNumericScore("N/A")).toBeNull();
+    expect(parseNumericScore("DUP")).toBeNull();
+    expect(parseNumericScore("")).toBeNull();
+  });
+});
+
+describe("applications readers", () => {
+  it("reads the committed demo workspace with 5 rows, 4 ledger events, and 1 report", () => {
+    const snap = readApplicationsWorkspace({ dataRoot: demoDir, engineDir, env: {} });
+    expect(snap.trackerFound).toBe(true);
+    expect(snap.issueCount).toBe(0);
+    expect(snap.rows).toHaveLength(5);
+    expect(snap.events).toHaveLength(4);
+
+    const first = snap.rows[0]!;
+    expect(first.num).toBe(1);
+    expect(first.company).toBe("Northwind Labs");
+    expect(first.via).toBe("Direct");
+    expect(first.role).toBe("Platform Engineer");
+    expect(first.score).toBe(4.4);
+    expect(first.statusId).toBe("applied");
+    expect(first.reportNumbers).toEqual([1]);
+    expect(first.reportFile).toBe("reports/001-northwind-labs-2026-11-03.md");
+    expect(first.reportText).toContain("Northwind Labs");
+  });
+
+  it("handles reordered aliased headers, CRLF, missing trailing pipes, duplicates, and bad rows", () => {
+    const root = tempDir("arsenal-readers-");
+    mkdirSync(join(root, "data"), { recursive: true });
+    const table = [
+      "| # | Empresa | Puesto | Ort | URL | Fecha | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|---|",
+      "| 1 | Acme Co | Platform Eng | Remote | [link](https://example.com/1) | 2026-11-01 | 4.5/5 | **Applied** | no | - | First note",
+      "| 1 | Acme Co | SRE | Austin | https://example.com/2 | 2026-11-02 | N/A | CustomStage | no | - | Dup num |",
+      "| 2 | Broken Row Missing Columns |",
+    ].join("\r\n");
+    writeFileSync(join(root, "data", "applications.md"), table);
+
+    const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+    expect(snap.trackerFound).toBe(true);
+    expect(snap.rows).toHaveLength(2);
+    expect(snap.issueCount).toBe(1);
+    expect(snap.rows[0]?.company).toBe("Acme Co");
+    expect(snap.rows[0]?.location).toBe("Remote");
+    expect(snap.rows[0]?.url).toBe("https://example.com/1");
+    expect(snap.rows[0]?.duplicateNum).toBe(true);
+    expect(snap.rows[1]?.score).toBeNull();
+    expect(snap.rows[1]?.statusId).toBeNull();
+    expect(snap.rows[1]?.duplicateNum).toBe(true);
+  });
+
+  it("returns zero rows and zero issues when no tracker file exists", () => {
+    const root = tempDir("arsenal-empty-");
+    const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+    expect(snap.trackerFound).toBe(false);
+    expect(snap.rows).toEqual([]);
+    expect(snap.events).toEqual([]);
+    expect(snap.issueCount).toBe(0);
+  });
+
+  it("falls back to root-level applications.md when data/applications.md is absent", () => {
+    const root = tempDir("arsenal-root-tracker-");
+    writeFileSync(
+      join(root, "applications.md"),
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n" +
+        "|---|---|---|---|---|---|---|---|---|\n" +
+        "| 7 | 2026-12-01 | Root Co | Builder | 4.0/5 | Applied | no | - | Root layout |\n",
+    );
+    const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+    expect(snap.trackerFound).toBe(true);
+    expect(snap.rows).toHaveLength(1);
+    expect(snap.rows[0]?.company).toBe("Root Co");
+  });
+
+  it("refuses CAREER_OPS_TRACKER pointing outside dataRoot", () => {
+    const root = tempDir("arsenal-confined-");
+    const outside = tempDir("arsenal-outside-");
+    const secretFile = join(outside, "applications.md");
+    writeFileSync(
+      secretFile,
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n" +
+        "|---|---|---|---|---|---|---|---|---|\n" +
+        "| 1 | 2026-12-01 | Secret Corp | Spy | 5/5 | Applied | no | - | Secret |\n",
+    );
+
+    const res = resolveConfinedTrackerPath({
+      dataRoot: root,
+      engineDir,
+      env: { CAREER_OPS_TRACKER: secretFile },
+    });
+    expect(res.kind).toBe("escaped");
+
+    const snap = readApplicationsWorkspace({
+      dataRoot: root,
+      engineDir,
+      env: { CAREER_OPS_TRACKER: secretFile },
+    });
+    expect(snap.trackerFound).toBe(false);
+    expect(snap.rows).toEqual([]);
+    expect(snap.issueCount).toBe(1);
+  });
+
+  it("refuses report links that escape reports/ or use URLs/backslashes/symlinks", () => {
+    const root = tempDir("arsenal-reports-");
+    const outside = tempDir("arsenal-outside-rep-");
+    mkdirSync(join(root, "reports"), { recursive: true });
+    writeFileSync(join(root, "secret.md"), "top secret");
+    writeFileSync(join(outside, "leak.md"), "outside secret");
+    writeFileSync(join(root, "reports", "ok.md"), "safe report");
+
+    expect(readConfinedReport(root, "[1](../secret.md)")).toBeNull();
+    expect(readConfinedReport(root, "[1](reports/../../secret.md)")).toBeNull();
+    expect(readConfinedReport(root, "[1](https://example.com/reports/ok.md)")).toBeNull();
+    expect(readConfinedReport(root, "[1](reports\\ok.md)")).toBeNull();
+    expect(readConfinedReport(root, "[1](C:reports/ok.md)")).toBeNull();
+
+    const good = readConfinedReport(root, "[1](../reports/ok.md)");
+    expect(good).toEqual({ relativePath: "reports/ok.md", text: "safe report" });
+
+    const linkPath = join(root, "reports", "escape.md");
+    if (trySymlink(join(outside, "leak.md"), linkPath)) {
+      expect(readConfinedReport(root, "[1](../reports/escape.md)")).toBeNull();
+    }
+  });
+
+  it("caps oversized report reads at MAX_REPORT_BYTES", () => {
+    const root = tempDir("arsenal-big-rep-");
+    mkdirSync(join(root, "reports"), { recursive: true });
+    writeFileSync(join(root, "reports", "big.md"), "A".repeat(MAX_REPORT_BYTES + 10_000));
+    const res = readConfinedReport(root, "[1](../reports/big.md)");
+    expect(res).not.toBeNull();
+    expect(Buffer.byteLength(res!.text, "utf8")).toBe(MAX_REPORT_BYTES);
+  });
+
+  it("parses status-log.tsv lines and skips malformed lines", () => {
+    const states = loadCanonicalStates(engineDir);
+    const tsv = [
+      "# comment line",
+      "1\t2026-11-03\t-\tApplied\tset-status\tSubmitted",
+      "1\t2026-11-10\tApplied\t-\tset-status\tRetracted",
+      "bad\t2026-11-10\t-\tApplied\tset-status\tBad num",
+      "2\t2026-02-31\t-\tApplied\tset-status\tImpossible date",
+      "2\t2026-11-12\t-\tUnknownState\tset-status\tUnknown to",
+      "too\tfew",
+    ].join("\r\n");
+    const parsed = parseStatusLogText(tsv, states);
+    expect(parsed.events).toHaveLength(2);
+    expect(parsed.events[0]).toMatchObject({
+      num: 1,
+      date: "2026-11-03",
+      fromState: null,
+      toState: "Applied",
+      source: "set-status",
+      note: "Submitted",
+    });
+    expect(parsed.events[1]?.toState).toBe("-");
+    expect(parsed.issueCount).toBe(4);
+  });
+});

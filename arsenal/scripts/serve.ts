@@ -1,3 +1,4 @@
+import { syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
@@ -38,10 +39,29 @@ try {
   process.exit(1);
 }
 
+const syncWorkspace = (): void => {
+  if (!workspaceDb.db.isOpen) return;
+  try {
+    syncApplications(workspaceDb.db, {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+    });
+  } catch (error) {
+    const code = systemCode(error);
+    console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
+  }
+};
+
+// Initial index build before accepting HTTP traffic.
+syncWorkspace();
+
 const liveHub = createLiveHub();
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
-  onChange: () => liveHub.broadcastRefresh(),
+  onChange: () => {
+    syncWorkspace();
+    liveHub.broadcastRefresh();
+  },
 });
 
 const server = await startServer({
@@ -49,6 +69,12 @@ const server = await startServer({
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    applications: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+      syncIfChanged: syncWorkspace,
+    },
     getStatus: () => ({
       ok: true,
       live: !liveHub.closed && watcher.watchedCount > 0,
