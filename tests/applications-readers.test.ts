@@ -209,7 +209,9 @@ describe("applications readers", () => {
     writeFileSync(join(root, "reports", "big.md"), "A".repeat(MAX_REPORT_BYTES + 10_000));
     const res = readConfinedReport(root, "[1](../reports/big.md)");
     expect(res).not.toBeNull();
-    expect(Buffer.byteLength(res!.text, "utf8")).toBe(MAX_REPORT_BYTES);
+    expect(res !== null && "text" in res ? Buffer.byteLength(res.text, "utf8") : -1).toBe(
+      MAX_REPORT_BYTES,
+    );
   });
 
   it("parses status-log.tsv lines and skips malformed lines", () => {

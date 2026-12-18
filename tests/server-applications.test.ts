@@ -68,7 +68,6 @@ async function startTestApp(options: { seedDemo?: boolean; watch?: boolean } = {
         db: wsDb.db,
         dataRoot,
         engineDir,
-        syncIfChanged: syncNow,
       },
     }),
     onBeforeClose: () => {

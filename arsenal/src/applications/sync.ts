@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { removeDocument, upsertDocument } from "../db/search.ts";
-import { isValidIsoDate } from "./engine.ts";
+import { canonicalStateSchema, isValidIsoDate, type CanonicalState } from "./engine.ts";
 import { readApplicationsWorkspace, type ParsedStatusEvent } from "./readers.ts";
 
 export const APPLICATION_DOC_TYPE = "application";
@@ -10,6 +10,7 @@ export const META_FINGERPRINT = "applications_fingerprint";
 export const META_SYNCED_AT = "applications_synced_at";
 export const META_ISSUE_COUNT = "applications_issue_count";
 export const META_TRACKER_FOUND = "applications_tracker_found";
+export const META_STATES = "applications_states";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -18,14 +19,16 @@ export interface SyncApplicationsResult {
   eventCount: number;
   issueCount: number;
   syncedAt: string | null;
-  error?: string;
+  error?: "read_failed";
+  /** System error code such as EACCES, never a path or message. */
+  errorCode?: string;
 }
 
 const metaRowSchema = z.object({ value: z.string() });
 const docIdRowSchema = z.object({ doc_id: z.string() });
 const countRowSchema = z.object({ count: z.number() });
 
-function getMeta(db: Database, key: string): string | null {
+export function getMeta(db: Database, key: string): string | null {
   const row = db.prepare("SELECT value FROM main.meta WHERE key = ?").get(key);
   if (row === undefined) return null;
   return metaRowSchema.parse(row).value;
@@ -38,14 +41,44 @@ function setMeta(db: Database, key: string, value: string): void {
   ).run(key, value);
 }
 
+const storedStatesSchema = z.array(canonicalStateSchema).min(1);
+
+/** The state list saved with the last successful sync, or null before any sync. */
+export function loadStoredStates(db: Database): CanonicalState[] | null {
+  const raw = getMeta(db, META_STATES);
+  if (raw === null) return null;
+  try {
+    return storedStatesSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function systemCode(error: unknown): string | undefined {
+  try {
+    const code = Reflect.get(Object(error), "code");
+    return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface AppliedDateResult {
+  appliedDate: string | null;
+  appliedDateApprox: boolean;
+}
+
 /**
- * Replays status_events for one tracker# following engine/funnel-velocity.mjs
- * foldObservations rules, then returns the last surviving move into Applied.
+ * Replays one tracker number's ledger lines in file order like
+ * engine/funnel-velocity.mjs replayObservations (retractions pop the latest,
+ * corrections replace the latest same-state line), then sorts the survivors by
+ * date with a stable sort like foldObservations, and returns the latest move
+ * into Applied.
  */
 export function resolveAppliedDate(
   rowDate: string,
   rowEvents: readonly ParsedStatusEvent[],
-): { appliedDate: string | null; appliedDateApprox: boolean } {
+): AppliedDateResult {
   const surviving: ParsedStatusEvent[] = [];
   for (const event of rowEvents) {
     if (event.toState === "-") {
@@ -55,7 +88,7 @@ export function resolveAppliedDate(
     if (event.source === "correction") {
       let replaced = false;
       for (let i = surviving.length - 1; i >= 0; i -= 1) {
-        if (surviving[i]?.toState.toLowerCase() === event.toState.toLowerCase()) {
+        if (surviving[i]?.toState === event.toState) {
           surviving[i] = event;
           replaced = true;
           break;
@@ -67,9 +100,16 @@ export function resolveAppliedDate(
     surviving.push(event);
   }
 
-  for (let i = surviving.length - 1; i >= 0; i -= 1) {
-    const candidate = surviving[i];
-    if (candidate && candidate.toState.toLowerCase() === "applied") {
+  const byDate = surviving
+    .map((event, index) => ({ event, index }))
+    .sort((a, b) =>
+      a.event.date < b.event.date ? -1 : a.event.date > b.event.date ? 1 : a.index - b.index,
+    )
+    .map((entry) => entry.event);
+
+  for (let i = byDate.length - 1; i >= 0; i -= 1) {
+    const candidate = byDate[i];
+    if (candidate && candidate.toId === "applied") {
       return { appliedDate: candidate.date, appliedDateApprox: false };
     }
   }
@@ -81,7 +121,17 @@ export function resolveAppliedDate(
 }
 
 function stripNul(text: string): string {
-  return text.includes("\0") ? text.replaceAll("\0", "") : text;
+  return text.includes("\u0000") ? text.replaceAll("\u0000", "") : text;
+}
+
+function currentCounts(db: Database): { rows: number; events: number } {
+  return {
+    rows: countRowSchema.parse(db.prepare("SELECT COUNT(*) AS count FROM main.applications").get())
+      .count,
+    events: countRowSchema.parse(
+      db.prepare("SELECT COUNT(*) AS count FROM main.status_events").get(),
+    ).count,
+  };
 }
 
 /**
@@ -105,22 +155,18 @@ export function syncApplications(
       engineDir: options.engineDir,
       ...(options.env ? { env: options.env } : {}),
     });
-  } catch {
-    const existingCount = countRowSchema.parse(
-      db.prepare("SELECT COUNT(*) AS count FROM main.applications").get(),
-    ).count;
-    const existingEvents = countRowSchema.parse(
-      db.prepare("SELECT COUNT(*) AS count FROM main.status_events").get(),
-    ).count;
-    const existingIssues = Number.parseInt(getMeta(db, META_ISSUE_COUNT) ?? "0", 10) || 0;
+  } catch (error) {
+    const counts = currentCounts(db);
+    const code = systemCode(error);
     return {
       synced: false,
       skipped: false,
-      rowCount: existingCount,
-      eventCount: existingEvents,
-      issueCount: existingIssues,
+      rowCount: counts.rows,
+      eventCount: counts.events,
+      issueCount: Number.parseInt(getMeta(db, META_ISSUE_COUNT) ?? "0", 10) || 0,
       syncedAt: getMeta(db, META_SYNCED_AT),
       error: "read_failed",
+      ...(code ? { errorCode: code } : {}),
     };
   }
 
@@ -147,6 +193,19 @@ export function syncApplications(
 
   db.exec("BEGIN IMMEDIATE;");
   try {
+    // Another server process may have published this same snapshot while we read.
+    if (getMeta(db, META_FINGERPRINT) === snapshot.fingerprint) {
+      db.exec("COMMIT;");
+      return {
+        synced: false,
+        skipped: true,
+        rowCount: snapshot.rows.length,
+        eventCount: snapshot.events.length,
+        issueCount: snapshot.issueCount,
+        syncedAt: getMeta(db, META_SYNCED_AT),
+      };
+    }
+
     const existingDocIds = z
       .array(docIdRowSchema)
       .parse(
@@ -162,7 +221,7 @@ export function syncApplications(
     const insertApp = db.prepare(`
       INSERT INTO main.applications (
         id, num, line_no, date, company, via, role, location, url,
-        score_text, score, status_raw, status_id, pdf, report_numbers,
+        score_text, score, status_raw, status_id, pdf_ready, report_numbers,
         report_file, notes, applied_date, applied_date_approx,
         duplicate_num, search_doc_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -176,19 +235,19 @@ export function syncApplications(
 
     const nextDocIds = new Set<string>();
 
-    for (let i = 0; i < snapshot.rows.length; i += 1) {
-      const row = snapshot.rows[i]!;
-      const id = i + 1;
-      const docId = String(id);
+    for (const row of snapshot.rows) {
+      const docId = row.key;
       nextDocIds.add(docId);
 
-      const { appliedDate, appliedDateApprox } = resolveAppliedDate(
-        row.date,
-        eventsByNum.get(row.num) ?? [],
-      );
+      const { appliedDate, appliedDateApprox } = row.duplicateNum
+        ? {
+            appliedDate: isValidIsoDate(row.date) ? row.date.trim() : null,
+            appliedDateApprox: true,
+          }
+        : resolveAppliedDate(row.date, eventsByNum.get(row.num) ?? []);
 
       insertApp.run(
-        id,
+        row.key,
         row.num,
         row.lineNo,
         row.date,
@@ -201,7 +260,7 @@ export function syncApplications(
         row.score,
         row.statusRaw,
         row.statusId,
-        row.pdf,
+        row.pdfReady ? 1 : 0,
         JSON.stringify(row.reportNumbers),
         row.reportFile,
         row.notes,
@@ -222,12 +281,7 @@ export function syncApplications(
       ].filter((part) => part.length > 0);
       const body = stripNul(bodyParts.join("\n"));
 
-      upsertDocument(db, {
-        docType: APPLICATION_DOC_TYPE,
-        docId,
-        title,
-        body,
-      });
+      upsertDocument(db, { docType: APPLICATION_DOC_TYPE, docId, title, body });
     }
 
     for (let i = 0; i < snapshot.events.length; i += 1) {
@@ -254,6 +308,19 @@ export function syncApplications(
     setMeta(db, META_SYNCED_AT, syncedAt);
     setMeta(db, META_ISSUE_COUNT, String(snapshot.issueCount));
     setMeta(db, META_TRACKER_FOUND, snapshot.trackerFound ? "1" : "0");
+    setMeta(
+      db,
+      META_STATES,
+      JSON.stringify(
+        snapshot.states.map((s) => ({
+          id: s.id,
+          label: s.label,
+          aliases: s.aliases,
+          description: s.description,
+          terminal: s.terminal,
+        })),
+      ),
+    );
 
     db.exec("COMMIT;");
   } catch (error) {

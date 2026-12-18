@@ -2,7 +2,8 @@
 -- Everything here is a rebuildable copy; the files in the data root remain the source of truth.
 
 CREATE TABLE main.applications (
-  id INTEGER PRIMARY KEY,
+  -- Stable public id: the tracker number as text, or "num~k" for duplicates.
+  id TEXT PRIMARY KEY NOT NULL,
   num INTEGER NOT NULL,
   line_no INTEGER NOT NULL,
   date TEXT NOT NULL,
@@ -15,7 +16,7 @@ CREATE TABLE main.applications (
   score REAL,
   status_raw TEXT NOT NULL,
   status_id TEXT,
-  pdf TEXT NOT NULL,
+  pdf_ready INTEGER NOT NULL,
   report_numbers TEXT NOT NULL,
   report_file TEXT,
   notes TEXT NOT NULL,

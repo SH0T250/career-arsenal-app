@@ -8,6 +8,8 @@ import {
   META_ISSUE_COUNT,
   META_SYNCED_AT,
   META_TRACKER_FOUND,
+  getMeta,
+  loadStoredStates,
 } from "./sync.ts";
 
 export const AGE_FILTERS = ["all", "7d", "30d"] as const;
@@ -21,7 +23,7 @@ export const stateSummarySchema = z.object({
 });
 
 export const applicationListItemSchema = z.object({
-  id: z.number().int().positive(),
+  id: z.string().min(1),
   num: z.number().int().positive(),
   date: z.string(),
   appliedDate: z.string().nullable(),
@@ -35,7 +37,7 @@ export const applicationListItemSchema = z.object({
   statusId: z.string().nullable(),
   statusLabel: z.string(),
   statusRaw: z.string(),
-  pdf: z.string(),
+  pdfReady: z.boolean(),
   hasReport: z.boolean(),
   duplicateNum: z.boolean(),
 });
@@ -79,6 +81,8 @@ export const applicationDetailItemSchema = applicationListItemSchema.extend({
   url: z.string().nullable(),
   report: applicationReportSchema.nullable(),
   history: z.array(statusHistoryItemSchema),
+  /** True when the tracker number is shared, so the ledger cannot be tied to one row. */
+  historyAmbiguous: z.boolean(),
 });
 
 export const applicationDetailResponseSchema = z.object({
@@ -114,15 +118,17 @@ export const applicationsListQuerySchema = z
   })
   .strict();
 
+/** Stable id: a tracker number, or "num~k" for the k-th row sharing that number. */
+export const APPLICATION_ID_RE = /^[1-9]\d{0,8}(?:~[1-9]\d{0,5})?$/;
+
 export const applicationDetailQuerySchema = z
   .object({
-    id: positiveIntString(1, 1_000_000_000),
+    id: z.string().max(17).regex(APPLICATION_ID_RE, "must be an application id"),
   })
   .strict();
 
 export type ApplicationsListQuery = z.infer<typeof applicationsListQuerySchema>;
 
-const metaRowSchema = z.object({ value: z.string() });
 const countRowSchema = z.object({ count: z.number() });
 const statusCountRowSchema = z.object({
   status_id: z.string().nullable(),
@@ -130,7 +136,7 @@ const statusCountRowSchema = z.object({
 });
 
 const appRowSchema = z.object({
-  id: z.number(),
+  id: z.string(),
   num: z.number(),
   date: z.string(),
   company: z.string(),
@@ -142,7 +148,7 @@ const appRowSchema = z.object({
   score: z.number().nullable(),
   status_raw: z.string(),
   status_id: z.string().nullable(),
-  pdf: z.string(),
+  pdf_ready: z.number(),
   report_numbers: z.string(),
   report_file: z.string().nullable(),
   notes: z.string(),
@@ -159,12 +165,6 @@ const eventRowSchema = z.object({
   note: z.string(),
 });
 
-function getMeta(db: Database, key: string): string | null {
-  const row = db.prepare("SELECT value FROM main.meta WHERE key = ?").get(key);
-  if (row === undefined) return null;
-  return metaRowSchema.parse(row).value;
-}
-
 /** Returns url only when it is a valid http or https URL; otherwise null. */
 export function safeHttpUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -172,6 +172,9 @@ export function safeHttpUrl(raw: string): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      // Never hand credentials from a stored link to the browser.
+      parsed.username = "";
+      parsed.password = "";
       return parsed.href;
     }
     return null;
@@ -202,7 +205,7 @@ export function parseStatusFilter(
     } else if (allowed.has(token)) {
       if (!ids.includes(token)) ids.push(token);
     } else {
-      throw new InvalidQueryError(`Unknown status filter: ${token}.`);
+      throw new InvalidQueryError("Unknown status filter.");
     }
   }
   return ids.length > 0 || includeOther ? { ids, includeOther } : null;
@@ -238,7 +241,7 @@ function mapListItem(
     statusId: row.status_id,
     statusLabel,
     statusRaw: row.status_raw,
-    pdf: row.pdf,
+    pdfReady: row.pdf_ready === 1,
     hasReport: row.report_file !== null,
     duplicateNum: row.duplicate_num === 1,
   };
@@ -263,7 +266,8 @@ function buildOrderBy(
       const cases = states
         .map((state, index) => `WHEN '${state.id.replaceAll("'", "''")}' THEN ${index}`)
         .join(" ");
-      return `CASE a.status_id ${cases} ELSE 999 END ${dirSql}, a.id ASC`;
+      // Unknown statuses ("other") always sort last, in either direction.
+      return `a.status_id IS NULL ASC, CASE a.status_id ${cases} ELSE 999 END ${dirSql}, a.id ASC`;
     }
   }
 }
@@ -289,7 +293,9 @@ export function queryApplicationsList(
     throw new InvalidQueryError("Invalid query parameters.");
   }
   const query = parsed.data;
-  const states = loadCanonicalStates(options.engineDir);
+  // Use the state list saved with the index, so a broken states.yml on disk
+  // cannot turn a preserved index into a 500.
+  const states = loadStoredStates(db) ?? loadCanonicalStates(options.engineDir);
   const labelById = new Map(states.map((s) => [s.id, s.label]));
   const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
   const statusFilter = parseStatusFilter(query.status, states);
@@ -419,7 +425,7 @@ export function queryApplicationDetail(
   const rawRow = db.prepare("SELECT * FROM main.applications WHERE id = ?").get(id);
   if (rawRow === undefined) return null;
   const row = appRowSchema.parse(rawRow);
-  const states = loadCanonicalStates(options.engineDir);
+  const states = loadStoredStates(db) ?? loadCanonicalStates(options.engineDir);
   const labelById = new Map(states.map((s) => [s.id, s.label]));
 
   const base = mapListItem(row, labelById);
@@ -438,15 +444,18 @@ export function queryApplicationDetail(
     };
   }
 
-  const eventRows = z
-    .array(eventRowSchema)
-    .parse(
-      db
-        .prepare(
-          "SELECT date, from_state, to_state, source, note FROM main.status_events WHERE num = ? ORDER BY line_no ASC",
-        )
-        .all(row.num),
-    );
+  const duplicate = row.duplicate_num === 1;
+  const eventRows = duplicate
+    ? []
+    : z
+        .array(eventRowSchema)
+        .parse(
+          db
+            .prepare(
+              "SELECT date, from_state, to_state, source, note FROM main.status_events WHERE num = ? ORDER BY line_no ASC",
+            )
+            .all(row.num),
+        );
 
   return applicationDetailResponseSchema.parse({
     ok: true,
@@ -455,6 +464,7 @@ export function queryApplicationDetail(
       notes: row.notes,
       url: safeHttpUrl(row.url),
       report,
+      historyAmbiguous: duplicate,
       history: eventRows.map((event) => ({
         date: event.date,
         from: event.from_state,

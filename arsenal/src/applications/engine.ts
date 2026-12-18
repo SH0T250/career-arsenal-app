@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -24,13 +24,14 @@ export interface RawTrackerRow {
 export interface EngineTrackerParser {
   resolveColumns(lines: readonly string[]): Record<string, number>;
   parseTrackerRow(line: string, colmap?: Record<string, number>): RawTrackerRow | null;
-  looksLikeScoreCell(value: string): boolean;
-  parseScore(value: string): number;
+  splitTrackerCells(line: string): string[];
+  isSeparatorRow(line: string): boolean;
+  isHeaderRow(line: string): boolean;
   firstLinkTarget(value: string): string | null;
   extractTrackerReportNumbers(reportCell: string, notesCell?: string): number[];
 }
 
-export const engineTracker = trackerParse as EngineTrackerParser;
+export const engineTracker = trackerParse as unknown as EngineTrackerParser;
 
 export const canonicalStateSchema = z.object({
   id: z.string().min(1),
@@ -50,14 +51,50 @@ export function statesFilePath(engineDir: string): string {
   return resolve(engineDir, "templates", "states.yml");
 }
 
-/** Loads the engine's canonical state list from engine/templates/states.yml. */
-export function loadCanonicalStates(engineDir: string): CanonicalState[] {
-  const text = readFileSync(statesFilePath(engineDir), "utf8");
+/** Largest states.yml read. The shipped file is a few KB. */
+export const MAX_STATES_BYTES = 1024 * 1024;
+
+/**
+ * Reads a regular file fully, refusing anything that is not a regular file
+ * (a folder, or a FIFO that would block forever) and anything over maxBytes.
+ * The type check uses the opened descriptor, so it describes the file read.
+ */
+export function readRegularFile(filePath: string, maxBytes: number): Buffer {
+  const fd = openSync(filePath, "r");
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) {
+      throw Object.assign(new Error("Not a regular file"), { code: "ENOTFILE" });
+    }
+    if (stats.size > maxBytes) {
+      throw Object.assign(new Error("File is over the size limit"), { code: "EFBIG" });
+    }
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Parses states.yml text (already read) into the canonical state list. */
+export function parseCanonicalStates(text: string): CanonicalState[] {
   const parsed: unknown = parseYaml(text);
   return statesFileSchema.parse(parsed).states.map((state) => ({
     ...state,
     id: state.id.toLowerCase(),
   }));
+}
+
+/** Loads the engine's canonical state list from engine/templates/states.yml. */
+export function loadCanonicalStates(engineDir: string): CanonicalState[] {
+  const text = readRegularFile(statesFilePath(engineDir), MAX_STATES_BYTES).toString("utf8");
+  return parseCanonicalStates(text);
 }
 
 /**
@@ -87,12 +124,7 @@ export function stripStatusDecoration(input: string): string {
     .trim();
 }
 
-/** Resolves a status cell (with optional bold/dates/aliases) to its canonical state, or null. */
-export function resolveCanonicalState(
-  input: string,
-  states: readonly CanonicalState[],
-): CanonicalState | null {
-  const clean = foldStatusInput(stripStatusDecoration(input));
+function matchState(clean: string, states: readonly CanonicalState[]): CanonicalState | null {
   if (!clean) return null;
   for (const state of states) {
     if (state.label.toLowerCase() === clean) return state;
@@ -100,6 +132,28 @@ export function resolveCanonicalState(
     if (state.aliases.some((alias) => alias.toLowerCase() === clean)) return state;
   }
   return null;
+}
+
+/**
+ * Resolves a tracker Status cell (with optional bold, dates and aliases) to its
+ * canonical state, or null. Mirrors resolveCanonicalStateId in tracker-utils.mjs.
+ */
+export function resolveCanonicalState(
+  input: string,
+  states: readonly CanonicalState[],
+): CanonicalState | null {
+  return matchState(foldStatusInput(stripStatusDecoration(input)), states);
+}
+
+/**
+ * Resolves a ledger state cell. Like the engine's ledger parser, it does not
+ * strip dates, so a dated cell is unknown here exactly as it is in the engine.
+ */
+export function resolveLedgerState(
+  input: string,
+  states: readonly CanonicalState[],
+): CanonicalState | null {
+  return matchState(foldStatusInput(input), states);
 }
 
 const NUMERIC_SCORE_RE = /^(\d+(?:[.,]\d+)?)\s*\/\s*5$/;

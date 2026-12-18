@@ -42,20 +42,23 @@ try {
 const syncWorkspace = (): void => {
   if (!workspaceDb.db.isOpen) return;
   try {
-    syncApplications(workspaceDb.db, {
+    const result = syncApplications(workspaceDb.db, {
       dataRoot: config.dataRoot,
       engineDir: config.engineDir,
     });
+    if (result.error === "read_failed") {
+      console.error(
+        `Applications index sync could not read the workspace${result.errorCode ? ` (${result.errorCode})` : ""}; keeping the last good index.`,
+      );
+    }
   } catch (error) {
     const code = systemCode(error);
     console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
   }
 };
 
-// Initial index build before accepting HTTP traffic.
-syncWorkspace();
-
 const liveHub = createLiveHub();
+// Watch first, then build the index, so a change made during startup is not missed.
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
   onChange: () => {
@@ -63,6 +66,9 @@ const watcher = createWorkspaceWatcher({
     liveHub.broadcastRefresh();
   },
 });
+
+// Initial index build before accepting HTTP traffic.
+syncWorkspace();
 
 const server = await startServer({
   port: config.port,
@@ -73,7 +79,6 @@ const server = await startServer({
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
       engineDir: config.engineDir,
-      syncIfChanged: syncWorkspace,
     },
     getStatus: () => ({
       ok: true,
