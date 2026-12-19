@@ -48,3 +48,8 @@ declare module "../../../*/lib/dir-lock.mjs" {
     },
   ): Promise<DirLockHandle>;
 }
+
+declare module "../../../*/path-resolver.mjs" {
+  export function canonicalizeTrackerPath(path: string): string;
+  export function storedSpelling(path: string): string;
+}

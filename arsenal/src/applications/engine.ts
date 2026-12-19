@@ -5,6 +5,7 @@ import { z } from "zod";
 // The engine is plain JavaScript with zero third-party deps here.
 import * as trackerParse from "../../../engine/tracker-parse.mjs";
 import * as dirLock from "../../../engine/lib/dir-lock.mjs";
+import * as pathResolver from "../../../engine/path-resolver.mjs";
 
 export interface RawTrackerRow {
   num: number;
@@ -55,6 +56,13 @@ export interface EngineDirLock {
 }
 
 export const engineDirLock = dirLock as unknown as EngineDirLock;
+
+export interface EnginePathResolver {
+  canonicalizeTrackerPath(path: string): string;
+  storedSpelling(path: string): string;
+}
+
+export const enginePathResolver = pathResolver as unknown as EnginePathResolver;
 
 /**
  * Returns trailing annotation text after a YYYY-MM-DD date inside a Status cell

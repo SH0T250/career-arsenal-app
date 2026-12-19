@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { request } from "node:http";
+import { request, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -105,18 +105,21 @@ describe("PATCH /api/applications/detail", () => {
     expect(badOrigin.status).toBe(403);
     expect(JSON.parse(badOrigin.body).error.code).toBe("origin_not_allowed");
 
-    const crossSite = await rawRequest(server.port, {
-      method: "PATCH",
-      path: "/api/applications/detail",
-      headers: {
+    for (const fetchSite of [undefined, "none", "cross-site"]) {
+      const headers: OutgoingHttpHeaders = {
         ...writeHeaders(server.port),
         "content-type": "application/json",
-        "sec-fetch-site": "cross-site",
-      },
-      body,
-    });
-    expect(crossSite.status).toBe(403);
-    expect(JSON.parse(crossSite.body).error.code).toBe("origin_not_allowed");
+      };
+      if (fetchSite !== undefined) headers["sec-fetch-site"] = fetchSite;
+      const res = await rawRequest(server.port, {
+        method: "PATCH",
+        path: "/api/applications/detail",
+        headers,
+        body,
+      });
+      expect(res.status).toBe(403);
+      expect(JSON.parse(res.body).error.code).toBe("origin_not_allowed");
+    }
 
     const noDash = await rawRequest(server.port, {
       method: "PATCH",
@@ -135,6 +138,7 @@ describe("PATCH /api/applications/detail", () => {
       path: "/api/applications/detail",
       headers: {
         ...writeHeaders(server.port),
+        "sec-fetch-site": "same-origin",
         "content-type": "text/plain",
       },
       body,
@@ -147,6 +151,7 @@ describe("PATCH /api/applications/detail", () => {
     const { server } = await startWritableServer();
     const jsonHeaders = {
       ...writeHeaders(server.port),
+      "sec-fetch-site": "same-origin",
       "content-type": "application/json; charset=utf-8",
     };
 
@@ -270,6 +275,7 @@ describe("PATCH /api/applications/detail", () => {
     const { server } = await startWritableServer();
     const jsonHeaders = {
       ...writeHeaders(server.port),
+      "sec-fetch-site": "same-origin",
       "content-type": "application/json",
     };
 

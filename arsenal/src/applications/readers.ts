@@ -640,9 +640,25 @@ export function assignStableKeys(
 
 const NUMBERED_CELL_RE = /^\d+$/;
 
-/** Resolves the sibling status-log.tsv path in the folder the tracker path names. */
+/**
+ * Resolves the sibling status-log.tsv path in the folder the tracker path
+ * names, shared by both readers.ts and writer.ts so reads and writes always
+ * target the exact same ledger (matching tests/applications-round4.test.ts).
+ */
 export function resolveStatusLogPath(trackerPath: string): string {
   return join(dirname(resolve(trackerPath)), "status-log.tsv");
+}
+
+/**
+ * Bounded 24-hex revision token bound to a row's stable content identity
+ * (alias) plus its current raw Status and Notes cells. Used for optimistic
+ * concurrency without echoing arbitrarily large baseline text in HTTP payloads.
+ */
+export function computeRowRevision(alias: string, statusRaw: string, notes: string): string {
+  return createHash("sha256")
+    .update(alias + "\u0000" + statusRaw.trim() + "\u0000" + notes.trim())
+    .digest("hex")
+    .slice(0, 24);
 }
 
 export interface ExtractedTrackerRow {

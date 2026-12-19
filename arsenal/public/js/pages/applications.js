@@ -259,9 +259,16 @@ export function mountApplications(doc, options = {}) {
 
   /** @type {string | null} */
   let editItemId = null;
+  /** @type {string | null} */
+  let editRowKey = null;
+  /** @type {string | null} */
+  let editBaselineRevision = null;
   let editBaselineStatusRaw = "";
   let editBaselineStatusId = "";
   let editBaselineNotes = "";
+  /** @type {ApplicationDetailItem | null} */
+  let pendingDiskDetail = null;
+  let reloadingLatest = false;
   let draftStatus = "";
   let draftNotes = "";
   let editSaving = false;
@@ -989,8 +996,13 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /** Stable row identity (survives duplicate->unique id transitions). */
+  function stableRowKey(/** @type {ApplicationDetailItem} */ item) {
+    return typeof item.rowKey === "string" && item.rowKey.length > 0 ? item.rowKey : item.id;
+  }
+
   function isEditDirty() {
-    if (detailItem === null || editItemId !== detailItem.id) return false;
+    if (detailItem === null || editRowKey !== stableRowKey(detailItem)) return false;
     const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
     const notesDirty = draftNotes !== editBaselineNotes;
     return statusDirty || notesDirty;
@@ -998,9 +1010,13 @@ export function mountApplications(doc, options = {}) {
 
   function clearEditState() {
     editItemId = null;
+    editRowKey = null;
+    editBaselineRevision = null;
     editBaselineStatusRaw = "";
     editBaselineStatusId = "";
     editBaselineNotes = "";
+    pendingDiskDetail = null;
+    reloadingLatest = false;
     draftStatus = "";
     draftNotes = "";
     editSaving = false;
@@ -1022,28 +1038,42 @@ export function mountApplications(doc, options = {}) {
    * @param {boolean} [force]
    */
   function syncDraftFromDetail(item, force = false) {
-    if (editItemId !== item.id || force) {
+    const key = stableRowKey(item);
+    const rev = typeof item.revision === "string" ? item.revision : null;
+    if (editRowKey !== key || force) {
       editItemId = item.id;
+      editRowKey = key;
+      editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
       editBaselineStatusId = item.statusId ?? "";
       editBaselineNotes = item.notes;
       draftStatus = item.statusId ?? "";
       draftNotes = item.notes;
+      pendingDiskDetail = null;
       editError = null;
       editExternalConflict = false;
       if (!force) editFeedback = null;
       return;
     }
+    // Same logical row (even if id changed from num~hash to num).
+    editItemId = item.id;
     if (!isEditDirty()) {
+      editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
       editBaselineStatusId = item.statusId ?? "";
       editBaselineNotes = item.notes;
       draftStatus = item.statusId ?? "";
       draftNotes = item.notes;
+      pendingDiskDetail = null;
       editExternalConflict = false;
       return;
     }
-    if (item.statusRaw !== editBaselineStatusRaw || item.notes !== editBaselineNotes) {
+    const changed =
+      (rev !== null && editBaselineRevision !== null && rev !== editBaselineRevision) ||
+      item.statusRaw !== editBaselineStatusRaw ||
+      item.notes !== editBaselineNotes;
+    if (changed) {
+      pendingDiskDetail = item;
       editExternalConflict = true;
     }
   }
@@ -1115,7 +1145,7 @@ export function mountApplications(doc, options = {}) {
   }
 
   async function saveDetailEdits() {
-    if (editSaving || detailItem === null || editItemId !== detailItem.id) return;
+    if (editSaving || detailItem === null || editRowKey !== stableRowKey(detailItem)) return;
     if (!isEditDirty()) return;
     const targetId = detailItem.id;
     const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
@@ -1126,13 +1156,20 @@ export function mountApplications(doc, options = {}) {
       return;
     }
     /** @type {Record<string, string>} */
-    const body = {
-      id: targetId,
-      expectedStatus: editBaselineStatusRaw,
-      expectedNotes: editBaselineNotes,
-    };
+    const body = { id: targetId };
+    if (editBaselineRevision !== null) {
+      body.expectedRevision = editBaselineRevision;
+    } else {
+      body.expectedStatus = editBaselineStatusRaw;
+      body.expectedNotes = editBaselineNotes;
+    }
     if (statusChanged) body.status = draftStatus;
     if (notesChanged) body.notes = draftNotes;
+
+    // Cancel any in-flight detail GET so an older response cannot overwrite this save.
+    detailGuard.cancel();
+    foregroundDetailInFlight = false;
+    pendingBackgroundDetailRefresh = false;
 
     const seq = (editSaveSeq += 1);
     editSaving = true;
@@ -1195,6 +1232,8 @@ export function mountApplications(doc, options = {}) {
         return;
       }
 
+      detailGuard.cancel();
+      foregroundDetailInFlight = false;
       detailItem = payload.item;
       canonicalSelectedId = payload.item.id;
       lastDetailSnapshot = JSON.stringify(payload.item);
@@ -1203,12 +1242,76 @@ export function mountApplications(doc, options = {}) {
       syncDraftFromDetail(payload.item, true);
       syncRowSelection();
       renderDetail();
+      // Keep keyboard focus inside the editor instead of dropping to body when Save becomes disabled.
+      if (
+        activeEditRefs !== null &&
+        (doc.activeElement === null || doc.activeElement === doc.body)
+      ) {
+        activeEditRefs.textarea.focus({ preventScroll: true });
+      }
       announceEditStatus("Saved changes to applications.md.");
       void loadList({ background: true });
     } catch {
       if (destroyed || seq !== editSaveSeq) return;
       editSaving = false;
       editError = "Could not reach the local War Room server.";
+      syncEditControls();
+    }
+  }
+
+  /** Fetches fresh detail without discarding the user's draft until the GET succeeds. */
+  async function reloadLatestDetail() {
+    if (reloadingLatest || selectedId === null) return;
+    reloadingLatest = true;
+    editError = null;
+    syncEditControls();
+    const id = selectedId;
+    const { seq, signal } = detailGuard.next();
+    try {
+      const response = await fetchFn(
+        `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+        {
+          signal,
+          headers: { Accept: "application/json" },
+        },
+      );
+      if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (response.status === 404 || response.status === 400) {
+        editError = "This application no longer exists on disk. Your draft is still shown above.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      if (!response.ok) {
+        editError = "Could not load the latest values from disk. Your draft is preserved.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      const payload = await response.json();
+      if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (!isValidDetailResponse(payload)) {
+        editError =
+          "The local server returned unexpected application data. Your draft is preserved.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      detailItem = payload.item;
+      canonicalSelectedId = payload.item.id;
+      lastDetailSnapshot = JSON.stringify(payload.item);
+      reloadingLatest = false;
+      editFeedback = null;
+      syncDraftFromDetail(payload.item, true);
+      syncRowSelection();
+      renderDetail();
+      if (activeEditRefs !== null) {
+        activeEditRefs.textarea.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
+      editError = "Could not reach the local War Room server. Your draft is preserved.";
+      reloadingLatest = false;
       syncEditControls();
     }
   }
@@ -1364,7 +1467,7 @@ export function mountApplications(doc, options = {}) {
     addMeta("PDF", item.pdfReady ? "Ready" : "Not generated");
     panel.append(dl);
 
-    if (editItemId !== item.id) {
+    if (editRowKey !== stableRowKey(item)) {
       syncDraftFromDetail(item, true);
     }
 
@@ -1395,9 +1498,7 @@ export function mountApplications(doc, options = {}) {
     reloadDraftBtn.textContent = "Load latest";
     reloadDraftBtn.setAttribute("data-testid", "apps-edit-reload");
     reloadDraftBtn.addEventListener("click", () => {
-      if (selectedId === null) return;
-      editFeedback = null;
-      void loadDetail(selectedId, { background: false });
+      void reloadLatestDetail();
     });
     conflictBox.append(conflictText, reloadDraftBtn);
     editForm.append(conflictBox);
@@ -1475,11 +1576,13 @@ export function mountApplications(doc, options = {}) {
       if (detailItem === null) return;
       editError = null;
       editFeedback = null;
-      draftStatus = editBaselineStatusId;
-      draftNotes = editBaselineNotes;
-      statusSelect.value = draftStatus;
-      notesTextarea.value = draftNotes;
-      syncEditControls();
+      const latest = pendingDiskDetail ?? detailItem;
+      detailItem = latest;
+      syncDraftFromDetail(latest, true);
+      renderDetail();
+      if (activeEditRefs !== null) {
+        activeEditRefs.textarea.focus({ preventScroll: true });
+      }
     });
 
     const statusBox = el(doc, "span", "apps-edit-status-msg", "");

@@ -11,8 +11,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
+import { computeRowRevision } from "../arsenal/src/applications/readers.ts";
 import {
   ApplicationWriteError,
+  computeTrackerLockDir,
   createWriteQueue,
   MAX_NOTES_LENGTH,
   sanitizeTrackerCell,
@@ -482,5 +484,131 @@ describe("updateApplicationFile", () => {
     } finally {
       wsDb.close();
     }
+  });
+
+  it("clears Notes on a row without a closing pipe without dropping the row from the index", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes",
+      "|---|------|---------|------|-------|--------|-----|--------|------",
+      "| 1 | 2026-11-03 | Northwind Labs | Engineer | 4.4/5 | Applied | no | - | Existing note",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    const queue = createWriteQueue();
+    try {
+      syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
+      const updated = await updateApplication({
+        db: wsDb.db,
+        dataRoot,
+        engineDir,
+        env: {},
+        queue,
+        input: { id: "1", notes: "" },
+      });
+      expect(updated.item.id).toBe("1");
+      expect(updated.item.notes).toBe("");
+      expect(readFileSync(trackerPath, "utf8")).toContain("| Applied | no | - | |");
+    } finally {
+      wsDb.close();
+    }
+  });
+
+  it("rejects stale expectedRevision even when another posting reuses the same tracker number with identical status and notes", async () => {
+    const original = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Original Co | Engineer | 4.0/5 | Applied | no | - | Same note |",
+      "",
+    ].join("\n");
+    const replaced = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Different Co | Engineer | 4.0/5 | Applied | no | - | Same note |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: original });
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
+      const row = wsDb.db
+        .prepare("SELECT alias, status_raw, notes FROM main.applications WHERE id = '1'")
+        .get() as { alias: string; status_raw: string; notes: string };
+      const oldRevision = computeRowRevision(row.alias, row.status_raw, row.notes);
+
+      // External edit replaces #1 with a different company keeping the same status & notes.
+      writeFileSync(trackerPath, replaced, "utf8");
+
+      await expect(
+        updateApplicationFile({
+          dataRoot,
+          engineDir,
+          env: {},
+          input: { id: "1", status: "Offer", expectedRevision: oldRevision },
+        }),
+      ).rejects.toMatchObject({ status: 409, code: "conflict" });
+    } finally {
+      wsDb.close();
+    }
+  });
+
+  it("preserves legacy annotation text after a status date on combined status + notes edits too", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 5 | 2026-11-01 | Cedar Labs | Architect | 4.3/5 | Applied 2026-11-01 via referral | no | - | Old note |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      now: () => new Date(2026, 11, 19, 12, 0, 0),
+      input: { id: "5", status: "Interview", notes: "Scheduled panel" },
+    });
+
+    const disk = readFileSync(trackerPath, "utf8");
+    expect(disk).toContain(
+      "| Interview | no | - | Applied 2026-11-01 via referral; Scheduled panel |",
+    );
+  });
+
+  it("appends a newline before new ledger entry when status-log.tsv ends with a lone CR and rejects invalid UTF-8", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({
+      seedDemo: true,
+      ledger: "1\t2026-11-03\t-\tApplied\tset-status\tFirst\r",
+    });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      now: () => new Date(2026, 11, 19, 12, 0, 0),
+      input: { id: "1", status: "Responded" },
+    });
+    expect(readFileSync(ledgerPath, "utf8")).toBe(
+      "1\t2026-11-03\t-\tApplied\tset-status\tFirst\r\n1\t2026-12-19\tApplied\tResponded\tweb\t\n",
+    );
+
+    // Invalid UTF-8 bytes in tracker are rejected cleanly before mutating anything.
+    writeFileSync(trackerPath, Buffer.from([0xff, 0xfe, 0x00]));
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Offer" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "invalid_encoding" });
+  });
+
+  it("computes deterministic cross-process tracker lock dir under tmpdir", () => {
+    const { trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const lockA = computeTrackerLockDir(trackerPath, {});
+    const lockB = computeTrackerLockDir(trackerPath, {});
+    expect(lockA).toBe(lockB);
+    expect(lockA.endsWith(".lock")).toBe(true);
   });
 });

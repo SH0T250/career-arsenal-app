@@ -72,7 +72,7 @@ function isJsonContentType(header: string | undefined): boolean {
 
 function assertSameSiteFetch(req: IncomingMessage): void {
   const fetchSite = req.headers["sec-fetch-site"];
-  if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
+  if (fetchSite !== "same-origin") {
     throw new HttpError(403, "origin_not_allowed", "Writes must come from this page.");
   }
 }

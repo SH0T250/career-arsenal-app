@@ -1,3 +1,4 @@
+import { computeRowRevision } from "./readers.ts";
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { toFtsQuery } from "../db/search.ts";
@@ -76,6 +77,8 @@ export const applicationReportSchema = z.object({
 });
 
 export const applicationDetailItemSchema = applicationListItemSchema.extend({
+  rowKey: z.string().min(1),
+  revision: z.string().regex(/^[0-9a-f]{24}$/),
   notes: z.string(),
   url: z.string().nullable(),
   report: applicationReportSchema.nullable(),
@@ -139,6 +142,7 @@ const statusCountRowSchema = z.object({
 
 const appRowSchema = z.object({
   id: z.string(),
+  alias: z.string(),
   num: z.number(),
   date: z.string(),
   company: z.string(),
@@ -550,6 +554,8 @@ export function queryApplicationDetail(
       ok: true,
       item: {
         ...base,
+        rowKey: row.alias,
+        revision: computeRowRevision(row.alias, row.status_raw, row.notes),
         notes: row.notes,
         url: safeHttpUrl(row.url),
         report,

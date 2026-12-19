@@ -18,6 +18,7 @@ import type { Database } from "../db/database.ts";
 import type { LiveHub } from "../server/events.ts";
 import {
   engineDirLock,
+  enginePathResolver,
   engineTracker,
   hasNoteEntry,
   loadCanonicalStates,
@@ -32,6 +33,7 @@ import {
   type ApplicationDetailResponse,
 } from "./query.ts";
 import {
+  computeRowRevision,
   extractTrackerTableRows,
   isInsideRealDirectory,
   isMissing,
@@ -53,9 +55,15 @@ export const MAX_NOTES_LENGTH = 2000;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 
+/** Characters forbidden inside any canonical status label written to Markdown or TSV. */
+// eslint-disable-next-line no-control-regex
+const UNSAFE_STATUS_LABEL_RE = /[\r\n\t|\x00-\x1F\x7F-\x9F]/;
+
 const BARE_NUMBER_RE = /^\d+$/;
 /** Matches an order-dependent duplicate tie-breaker like "9~abcdef123456~2". */
 const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
+
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
 export const applicationUpdateBodySchema = z
   .object({
@@ -64,6 +72,10 @@ export const applicationUpdateBodySchema = z
     notes: z
       .string()
       .max(MAX_NOTES_LENGTH, `notes must be at most ${MAX_NOTES_LENGTH} characters`)
+      .optional(),
+    expectedRevision: z
+      .string()
+      .regex(/^[0-9a-f]{24}$/, "must be a valid revision token")
       .optional(),
     expectedStatus: z.string().max(256).optional(),
     expectedNotes: z
@@ -155,6 +167,28 @@ export function resolveCanonicalStatusInput(
   return null;
 }
 
+function assertSafeStatusLabel(label: string): void {
+  if (!label || UNSAFE_STATUS_LABEL_RE.test(label)) {
+    throw new ApplicationWriteError(
+      400,
+      "invalid_status",
+      "Canonical status label contains characters that cannot be safely written.",
+    );
+  }
+}
+
+function decodeUtf8Strict(buffer: Buffer, fileLabel: string): string {
+  try {
+    return utf8Strict.decode(buffer);
+  } catch {
+    throw new ApplicationWriteError(
+      409,
+      "invalid_encoding",
+      `${fileLabel} is not valid UTF-8; refusing to modify it.`,
+    );
+  }
+}
+
 interface LineSegment {
   text: string;
   eol: string;
@@ -200,19 +234,54 @@ function sleepSync(ms: number): void {
   Atomics.wait(view, 0, 0, ms);
 }
 
-function assertNotInsideEngineDir(engineDir: string, realTargetPath: string): void {
-  let realEngine: string;
+function isSamePath(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/**
+ * Refuses writes targeting the imported engine/ directory or the protected
+ * repository brand mark (docs/assets/career-arsenal-mark.svg).
+ */
+function assertNotProtectedTarget(engineDir: string, realTargetPath: string): void {
   try {
-    realEngine = realpathSync.native(engineDir);
-  } catch {
-    return;
-  }
-  if (isInsideRealDirectory(realEngine, realTargetPath)) {
-    throw new ApplicationWriteError(
-      403,
-      "protected_path",
-      "Refusing to modify files inside the engine directory.",
-    );
+    const realEngine = realpathSync.native(engineDir);
+    if (isInsideRealDirectory(realEngine, realTargetPath)) {
+      throw new ApplicationWriteError(
+        403,
+        "protected_path",
+        "Refusing to modify files inside the engine directory.",
+      );
+    }
+    const logoCandidate = resolve(realEngine, "..", "docs", "assets", "career-arsenal-mark.svg");
+    try {
+      const realLogo = realpathSync.native(logoCandidate);
+      if (isSamePath(realTargetPath, realLogo)) {
+        throw new ApplicationWriteError(
+          403,
+          "protected_path",
+          "Refusing to modify the protected brand asset.",
+        );
+      }
+      const targetStat = statSync(realTargetPath, { bigint: true });
+      const logoStat = statSync(realLogo, { bigint: true });
+      if (
+        targetStat.ino !== 0n &&
+        logoStat.ino !== 0n &&
+        targetStat.dev === logoStat.dev &&
+        targetStat.ino === logoStat.ino
+      ) {
+        throw new ApplicationWriteError(
+          403,
+          "protected_path",
+          "Refusing to modify the protected brand asset.",
+        );
+      }
+    } catch (error) {
+      if (error instanceof ApplicationWriteError) throw error;
+      // Logo may not exist in sparse test fixtures.
+    }
+  } catch (error) {
+    if (error instanceof ApplicationWriteError) throw error;
   }
 }
 
@@ -222,10 +291,11 @@ interface VerifiedParent {
   parentIno: bigint;
 }
 
-function verifyParentUnchanged(
+function verifyParentAndTargetSafe(
   dataRoot: string,
   engineDir: string,
   expected: VerifiedParent,
+  targetName: string,
 ): void {
   const currentParentReal = realpathSync.native(expected.parentRealPath);
   if (!isReallyInsideDataRoot(dataRoot, currentParentReal)) {
@@ -235,7 +305,7 @@ function verifyParentUnchanged(
       "Target folder resolved outside the workspace.",
     );
   }
-  assertNotInsideEngineDir(engineDir, currentParentReal);
+  assertNotProtectedTarget(engineDir, currentParentReal);
   const stats = statSync(currentParentReal, { bigint: true });
   if (
     expected.parentIno !== 0n &&
@@ -248,26 +318,43 @@ function verifyParentUnchanged(
       "Target folder changed during write; refusing to replace file.",
     );
   }
+  const finalTarget = join(currentParentReal, targetName);
+  try {
+    const targetLstat = lstatSync(finalTarget);
+    if (targetLstat.isSymbolicLink() || !targetLstat.isFile()) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Target path changed to a non-regular file or symlink; refusing to replace.",
+      );
+    }
+  } catch (error) {
+    if (error instanceof ApplicationWriteError) throw error;
+    if (!isMissing(error)) throw error;
+  }
+  assertNotProtectedTarget(engineDir, finalTarget);
 }
 
 /**
- * Writes content atomically by writing + fsyncing a temp file in the verified
+ * Writes bytes atomically by writing + fsyncing a temp file in the verified
  * parent directory and renaming it into place. Preserves the target file's
- * permissions and fails closed if the parent directory changes before rename.
+ * permissions and re-verifies parent identity and target safety on every
+ * step and retry.
  */
 export function writeFileAtomicConfined(options: {
   dataRoot: string;
   engineDir: string;
   targetPath: string;
-  content: string;
+  content: string | Buffer;
   mode: number;
   parent: VerifiedParent;
 }): void {
-  verifyParentUnchanged(options.dataRoot, options.engineDir, options.parent);
   const dir = options.parent.parentRealPath;
   const targetName = basename(options.targetPath);
+  verifyParentAndTargetSafe(options.dataRoot, options.engineDir, options.parent, targetName);
   const tmpPath = join(dir, `.${targetName}.${process.pid}.${randomUUID()}.tmp`);
-  const data = Buffer.from(options.content, "utf8");
+  const data =
+    typeof options.content === "string" ? Buffer.from(options.content, "utf8") : options.content;
   let fd: number | null = null;
   let written = false;
   try {
@@ -286,10 +373,9 @@ export function writeFileAtomicConfined(options: {
     fd = null;
     written = true;
 
-    verifyParentUnchanged(options.dataRoot, options.engineDir, options.parent);
-
     const maxAttempts = process.platform === "win32" ? 4 : 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      verifyParentAndTargetSafe(options.dataRoot, options.engineDir, options.parent, targetName);
       try {
         renameSync(tmpPath, join(dir, targetName));
         return;
@@ -355,10 +441,10 @@ function resolveConfinedLedgerTarget(
           "Status ledger folder resolves outside the workspace.",
         );
       }
-      assertNotInsideEngineDir(engineDir, parentRealPath);
+      assertNotProtectedTarget(engineDir, parentRealPath);
       const pStats = statSync(parentRealPath, { bigint: true });
       const resolvedNew = join(parentRealPath, basename(ledgerPath));
-      assertNotInsideEngineDir(engineDir, resolvedNew);
+      assertNotProtectedTarget(engineDir, resolvedNew);
       return {
         realPath: resolvedNew,
         dev: null,
@@ -396,7 +482,7 @@ function resolveConfinedLedgerTarget(
     }
     throw error;
   }
-  assertNotInsideEngineDir(engineDir, details.realPath);
+  assertNotProtectedTarget(engineDir, details.realPath);
   return {
     realPath: details.realPath,
     dev: details.dev,
@@ -407,7 +493,7 @@ function resolveConfinedLedgerTarget(
       parentDev: details.parentDev,
       parentIno: details.parentIno,
     },
-    existingContent: details.buffer.toString("utf8"),
+    existingContent: decodeUtf8Strict(details.buffer, "status-log.tsv"),
   };
 }
 
@@ -416,10 +502,8 @@ function buildUpdatedLedgerContent(existingContent: string | null, newRow: strin
     return `${newRow}\n`;
   }
   const eol = existingContent.includes("\r\n") ? "\r\n" : "\n";
-  const prefix =
-    existingContent.endsWith("\n") || existingContent.endsWith("\r")
-      ? existingContent
-      : existingContent + eol;
+  // Require a terminating LF (not a lone CR, which readers strip) before appending.
+  const prefix = existingContent.endsWith("\n") ? existingContent : existingContent + eol;
   return `${prefix}${newRow}${eol}`;
 }
 
@@ -427,12 +511,20 @@ const TRACKER_LOCK_PREFIX = "CAREER_OPS_".toLowerCase().replaceAll("_", "-") + "
 
 /**
  * Computes the exact same lock directory path as engine/tracker-utils.mjs
- * trackerLockDirFor(), so browser saves and CLI commands contend on the same
- * cross-process directory lock.
+ * trackerLockDirFor(), reusing engine/path-resolver.mjs canonicalizeTrackerPath
+ * and storedSpelling so Windows SUBST drives and 8.3 %TEMP% paths match CLI
+ * tools byte-for-byte.
  */
-function computeTrackerLockDir(realTrackerPath: string, env: NodeJS.ProcessEnv): string {
-  const lockKey = createHash("sha256").update(realTrackerPath).digest("hex").slice(0, 16);
-  const tmpRoot = realpathSync.native(tmpdir());
+export function computeTrackerLockDir(
+  trackerPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const canonicalPath = enginePathResolver.canonicalizeTrackerPath(trackerPath);
+  const lockKey = createHash("sha256")
+    .update(enginePathResolver.storedSpelling(canonicalPath))
+    .digest("hex")
+    .slice(0, 16);
+  const tmpRoot = enginePathResolver.storedSpelling(realpathSync(tmpdir()));
   const fallback = join(tmpRoot, `${TRACKER_LOCK_PREFIX}${lockKey}.lock`);
   const envValue = env.CAREER_OPS_TRACKER_LOCK;
   if (!envValue || !isAbsolute(envValue)) return fallback;
@@ -440,7 +532,7 @@ function computeTrackerLockDir(realTrackerPath: string, env: NodeJS.ProcessEnv):
   const parentDir = dirname(candidate);
   let canonicalParent: string;
   try {
-    canonicalParent = realpathSync.native(parentDir);
+    canonicalParent = enginePathResolver.storedSpelling(realpathSync(parentDir));
   } catch {
     canonicalParent = resolve(parentDir);
   }
@@ -449,10 +541,6 @@ function computeTrackerLockDir(realTrackerPath: string, env: NodeJS.ProcessEnv):
   if (!insideTmp) return fallback;
   if (!basename(candidate).startsWith(TRACKER_LOCK_PREFIX)) return fallback;
   return candidate;
-}
-
-function isSamePath(a: string, b: string): boolean {
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 export interface UpdateApplicationFileOptions {
@@ -494,6 +582,7 @@ export async function updateApplicationFile(
         "Status must be one of the canonical states.",
       );
     }
+    assertSafeStatusLabel(nextCanonical.label);
   }
 
   let sanitizedInputNotes: string | null = null;
@@ -524,7 +613,7 @@ export async function updateApplicationFile(
     throw new ApplicationWriteError(404, "not_found", "Applications tracker file was not found.");
   }
 
-  // Preflight real path confinement and engine/ protection before acquiring the lock.
+  // Preflight real path confinement and protected-path checks before acquiring the lock.
   let preflightReal: string;
   try {
     preflightReal = realpathSync.native(trackerRes.path);
@@ -541,16 +630,16 @@ export async function updateApplicationFile(
       "Tracker path resolves outside the workspace.",
     );
   }
-  assertNotInsideEngineDir(options.engineDir, preflightReal);
+  assertNotProtectedTarget(options.engineDir, preflightReal);
 
-  const lockDir = computeTrackerLockDir(preflightReal, options.env ?? process.env);
+  const lockDir = computeTrackerLockDir(trackerRes.path, options.env ?? process.env);
   let lock;
   try {
     lock = await engineDirLock.acquireDirLock(lockDir, {
       timeoutMs: 10_000,
       retryMs: 50,
       staleMs: 10 * 60_000,
-      owner: { tracker: preflightReal },
+      owner: { tracker: enginePathResolver.canonicalizeTrackerPath(trackerRes.path) },
       timeoutError: () =>
         Object.assign(new Error(`Timed out waiting for tracker lock at ${lockDir}`), {
           code: "LOCK_TIMEOUT",
@@ -602,9 +691,17 @@ export async function updateApplicationFile(
       throw error;
     }
 
-    assertNotInsideEngineDir(options.engineDir, trackerDetails.realPath);
+    // Confirm the tracker still resolves to the same real file we locked.
+    if (!isSamePath(trackerDetails.realPath, preflightReal)) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Tracker target changed while acquiring lock. Retry the save.",
+      );
+    }
+    assertNotProtectedTarget(options.engineDir, trackerDetails.realPath);
 
-    const originalContent = trackerDetails.buffer.toString("utf8");
+    const originalContent = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
     const segments = splitPreservingEol(originalContent);
     const plainLines = segments.map((seg) => seg.text);
     const { colmap, rows: editableRows } = extractTrackerTableRows(plainLines);
@@ -637,10 +734,9 @@ export async function updateApplicationFile(
 
     // Reject order-dependent identical-content duplicate rows whose tie-breaker
     // (~2, ~3) could shift if rows are reordered externally.
+    const baseAlias = target.alias.split("~").slice(0, 2).join("~");
     const sameBaseAlias = editableRows.filter(
-      (row) =>
-        row.alias.split("~").slice(0, 2).join("~") ===
-        target.alias.split("~").slice(0, 2).join("~"),
+      (row) => row.alias.split("~").slice(0, 2).join("~") === baseAlias,
     );
     if (sameBaseAlias.length > 1 || TIE_BREAKER_ID_RE.test(target.alias)) {
       throw new ApplicationWriteError(
@@ -657,6 +753,16 @@ export async function updateApplicationFile(
       throw new ApplicationWriteError(409, "missing_column", "Tracker table has no Notes column.");
     }
 
+    if (options.input.expectedRevision !== undefined) {
+      const actualRevision = computeRowRevision(target.alias, target.statusRaw, target.notes);
+      if (options.input.expectedRevision !== actualRevision) {
+        throw new ApplicationWriteError(
+          409,
+          "conflict",
+          "This application was modified on disk since you loaded it. Refresh to see the latest values.",
+        );
+      }
+    }
     if (
       options.input.expectedStatus !== undefined &&
       options.input.expectedStatus.trim() !== target.statusRaw.trim()
@@ -679,6 +785,7 @@ export async function updateApplicationFile(
     }
 
     const rawLine = segments[target.lineIdx]!.text;
+    const hadClosingPipe = rawLine.trimEnd().endsWith("|");
     const parts = engineTracker.splitTrackerCells(rawLine);
     const neededLen = Math.max(colmap.status ?? 0, colmap.notes ?? 0) + 1;
     while (parts.length < neededLen) parts.push("");
@@ -686,35 +793,30 @@ export async function updateApplicationFile(
     const prevCanonical = resolveCanonicalState(target.statusRaw, states);
     let trackerChanged = false;
     let canonicalStatusChanged = false;
+    let movedAnnotation = "";
 
     if (nextCanonical !== null && colmap.status !== undefined) {
       const currentCell = (parts[colmap.status] ?? "").trim();
       if (currentCell !== nextCanonical.label) {
         replaceCellValue(parts, colmap.status, nextCanonical.label);
         trackerChanged = true;
-
-        // Preserve legacy annotation text after a status date (matching engine/set-status.mjs)
-        // when the user did not explicitly edit Notes in the same save.
-        if (
-          sanitizedInputNotes === null &&
-          colmap.notes !== undefined &&
-          statusTextAfterDate(target.statusRaw)
-        ) {
-          const kept = (parts[colmap.notes] ?? "").trim();
-          const moved = sanitizeTrackerCell(target.statusRaw);
-          if (moved && !hasNoteEntry(kept, moved)) {
-            replaceCellValue(parts, colmap.notes, prependNote(kept, moved));
-          }
+        if (colmap.notes !== undefined && statusTextAfterDate(target.statusRaw)) {
+          movedAnnotation = sanitizeTrackerCell(target.statusRaw);
         }
       }
       const prevEffective = prevCanonical?.label ?? target.statusRaw.trim();
       canonicalStatusChanged = prevEffective !== nextCanonical.label;
     }
 
-    if (sanitizedInputNotes !== null && colmap.notes !== undefined) {
+    if (colmap.notes !== undefined) {
+      let desiredNotes =
+        sanitizedInputNotes !== null ? sanitizedInputNotes : (parts[colmap.notes] ?? "").trim();
+      if (movedAnnotation && !hasNoteEntry(desiredNotes, movedAnnotation)) {
+        desiredNotes = prependNote(desiredNotes, movedAnnotation);
+      }
       const currentCell = (parts[colmap.notes] ?? "").trim();
-      if (currentCell !== sanitizedInputNotes) {
-        replaceCellValue(parts, colmap.notes, sanitizedInputNotes);
+      if (currentCell !== desiredNotes) {
+        replaceCellValue(parts, colmap.notes, desiredNotes);
         trackerChanged = true;
       }
     }
@@ -725,10 +827,13 @@ export async function updateApplicationFile(
     let updatedLedger: string | null = null;
 
     if (shouldLogStatus && nextCanonical !== null) {
+      const fromLabel = prevCanonical ? prevCanonical.label : "-";
+      if (fromLabel !== "-") assertSafeStatusLabel(fromLabel);
+      assertSafeStatusLabel(nextCanonical.label);
+
       const ledgerPath = resolveStatusLogPath(trackerRes.path);
       ledgerTarget = resolveConfinedLedgerTarget(options.dataRoot, options.engineDir, ledgerPath);
 
-      // Reject coincident tracker and ledger targets before writing either file.
       const sameFileId =
         ledgerTarget.dev !== null &&
         ledgerTarget.ino !== null &&
@@ -745,7 +850,6 @@ export async function updateApplicationFile(
       }
 
       const today = formatLocalIsoDate((options.now ?? (() => new Date()))());
-      const fromLabel = prevCanonical ? prevCanonical.label : "-";
       const ledgerRow = `${target.num}\t${today}\t${fromLabel}\t${nextCanonical.label}\tweb\t`;
       updatedLedger = buildUpdatedLedgerContent(ledgerTarget.existingContent, ledgerRow);
 
@@ -760,6 +864,12 @@ export async function updateApplicationFile(
 
     let updatedTracker: string | null = null;
     if (trackerChanged) {
+      // If a row had no closing pipe and its final cell became empty, add a closing
+      // pipe so engine/tracker-parse.mjs does not treat the prior separator as a
+      // closing pipe and drop the row as too short.
+      if (!hadClosingPipe && (parts.at(-1) ?? "").trim() === "") {
+        parts.push("");
+      }
       segments[target.lineIdx]!.text = parts.join("|");
       updatedTracker = segments.map((seg) => seg.text + seg.eol).join("");
       if (Buffer.byteLength(updatedTracker, "utf8") > MAX_TRACKER_BYTES) {
@@ -804,11 +914,12 @@ export async function updateApplicationFile(
       } catch (ledgerError) {
         if (trackerChanged) {
           try {
+            // Roll back using the exact original raw bytes.
             writeFileAtomicConfined({
               dataRoot: options.dataRoot,
               engineDir: options.engineDir,
               targetPath: trackerDetails.realPath,
-              content: originalContent,
+              content: trackerDetails.buffer,
               mode: trackerDetails.mode || 0o600,
               parent: trackerParent,
             });
@@ -830,7 +941,11 @@ export async function updateApplicationFile(
       statusLogged,
     };
   } finally {
-    lock.release();
+    try {
+      lock.release();
+    } catch {
+      // Best-effort lock cleanup; never mask an earlier error or abort sync after commit.
+    }
   }
 }
 
@@ -863,8 +978,6 @@ export async function updateApplication(
       ...(options.now ? { now: options.now } : {}),
     });
 
-    // Always reconcile SQLite (fast fingerprint check on no-op) so a file-level
-    // no-op never returns stale detail after an external disk edit.
     const syncResult = syncApplications(options.db, {
       dataRoot: options.dataRoot,
       engineDir: options.engineDir,

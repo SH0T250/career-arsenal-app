@@ -94,6 +94,8 @@ export const REPORT_BYTE_CAP = 200 * 1024;
 
 /**
  * @typedef {ApplicationListItem & {
+ *   rowKey?: string,
+ *   revision?: string,
  *   notes: string,
  *   url: string | null,
  *   report: ApplicationReport | null,
