@@ -2,9 +2,9 @@
 
 All notable changes to Career Arsenal are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-19
+## [0.1.0] - Unreleased
 
-The initial release of Career Arsenal.
+The initial release of Career Arsenal. It is prepared but not published yet. The release date is added when the `v0.1.0` tag and GitHub Release are published.
 
 ### Added
 
