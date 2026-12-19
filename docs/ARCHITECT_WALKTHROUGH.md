@@ -879,6 +879,27 @@ The front page on GitHub should show the app as it is today, and the first relea
 - **Editor refresh and focus:** A refresh queued during **Discard draft & reload** is replayed based on the route id captured when the reload started. Background refreshes only move focus when a disabled control lost it, and leave focus on the document body alone.
 - **README:** The alternate-port example keeps the disposable demo copy.
 
+#### Review fixes (Round 10)
+
+- **Void intents:** The journal now records the tracker's pre-edit hash. If the tracker rename is refused or fails, the writer removes the journal it installed. If a crash left an intent and the tracker still holds its pre-edit bytes, recovery drops that intent without appending, so later status changes are not blocked.
+- **CLI-made identical transitions:** When the committed tracker line matches but the ledger gained a row with the same number, date, from, and to from another source such as `set-status`, recovery treats the transition as already recorded and does not append a duplicate `web` row.
+- **Journal publication:** The intent journal is published with a hard link, which fails if the journal path is already occupied, so an intent that appears during a save is never replaced. The recorded identity is the staged file's own identity. Recovery reads the journal through one bounded descriptor and records that descriptor's identity. Transient errors while checking the tracker folder propagate so startup recovery is retried.
+- **Journal naming:** Save and recovery pick the journal name from both the configured and the real tracker and ledger file names, so same-folder symlinks agree on one journal.
+- **Table detection:** Logical cell counts ignore escaped pipes, and an unrelated table continues through non-blank lines without a leading pipe, including one-cell body rows, until a blank line.
+- **Editor:** Background refreshes remember which editor control had focus before controls are updated, and restore focus if disabling that control moved focus to the page body. When the same row is recognized again and no draft is pending, the identity-lost flag is cleared so Save works again.
+- **Recovery message:** The `recovery_pending` message now explains how to compare the journal with `status-log.tsv` and when deleting the journal and staged ledger temp file is safe.
+
+#### Review fixes (Rounds 10 and 11)
+
+- **Void intents:** The journal records the tracker's pre-edit hash. If the tracker rename is refused or fails, the writer removes the journal it installed. If a crash left an intent and the tracker still holds its pre-edit bytes, recovery drops that intent without appending.
+- **Already recorded transitions:** After the recorded ledger baseline, recovery treats an appended ledger row with the same tracker number, from status, and to status as the recorded transition, whatever its source (`web` or `set-status`) and whatever its date, so a CLI `set-status` change never causes a duplicate `web` append.
+- **Stale intents never block saves:** When recovery cannot prove whether an interrupted change landed (the tracker row was edited externally, or the ledger baseline was rewritten), it never appends on a guess. It moves the stale journal aside to a hidden `.applications-tx.unresolved.<id>.json` file, which git ignores, for manual inspection. A journal larger than this writer could produce is moved aside the same way. Later status changes continue normally.
+- **Best-effort crash recovery:** `applications.md` and `status-log.tsv` are two separate files, and `engine/` is read-only and offers no shared write-ahead log. Recovery after an operating system crash between the two renames is therefore best-effort: it replays the missing ledger append only when the files still carry durable evidence, and otherwise keeps the quarantined intent for inspection rather than guessing.
+- **Journal publication:** The intent journal is published with a hard link, which fails if the journal path is already occupied, so an intent that appears during a save is never replaced. The recorded identity is the staged file's own identity. Recovery reads the journal through one bounded descriptor and records that descriptor's identity. Transient errors while checking the tracker folder propagate so startup recovery is retried.
+- **Journal naming:** Save and recovery pick the journal name from both the configured and the real tracker and ledger file names, so same-folder symlinks agree on one journal.
+- **Table detection:** Logical cell counts ignore escaped pipes, and an unrelated table continues through non-blank lines without a leading pipe, including one-cell body rows, until a blank line.
+- **Editor:** Background refreshes remember which editor control had focus before controls are updated, and restore focus if disabling that control moved focus to the page body. When the same row is recognized again and no draft is pending, the identity-lost flag is cleared so Save works again.
+
 ### Why
 
 Before this change, Applications was read-only in the browser and users had to switch to a terminal or text editor to move a role forward or jot down notes. Editing directly in the detail panel makes the War Room usable every day while keeping the plain Markdown and TSV files as the single source of truth.

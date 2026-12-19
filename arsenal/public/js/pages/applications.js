@@ -1074,6 +1074,8 @@ export function mountApplications(doc, options = {}) {
       draftNotes = item.notes;
       pendingDiskDetail = null;
       editExternalConflict = false;
+      // The same row is recognized again and no draft is pending, so saving is safe.
+      editIdentityLost = false;
       return;
     }
     const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
@@ -1182,8 +1184,43 @@ export function mountApplications(doc, options = {}) {
   }
 
   /** Restores keyboard focus to the first enabled editor control if focus was displaced. */
-  function focusEditorFallback(/** @type {{ onlyIfDisabled?: boolean }} */ options = {}) {
+  function focusEditorFallback(
+    /** @type {{ onlyIfDisabled?: boolean, focusedBefore?: Element | null }} */ options = {},
+  ) {
     const active = doc.activeElement;
+    const before = options.focusedBefore ?? null;
+    const beforeWasEditorControl =
+      before !== null &&
+      activeEditRefs !== null &&
+      (before === activeEditRefs.textarea ||
+        before === activeEditRefs.select ||
+        before === activeEditRefs.saveBtn ||
+        before === activeEditRefs.resetBtn ||
+        before === activeEditRefs.reloadDraftBtn);
+    if (
+      options.onlyIfDisabled === true &&
+      beforeWasEditorControl &&
+      (active === null || active === doc.body) &&
+      before instanceof HTMLElement &&
+      before.isConnected
+    ) {
+      // The browser already moved focus to the body when the control was disabled.
+      if (activeEditRefs !== null) {
+        const candidates = [
+          activeEditRefs.textarea,
+          activeEditRefs.select,
+          activeEditRefs.resetBtn,
+          activeEditRefs.reloadDraftBtn,
+        ];
+        for (const node of candidates) {
+          if (!node.disabled && node.isConnected) {
+            node.focus({ preventScroll: true });
+            return;
+          }
+        }
+      }
+      return;
+    }
     // After a background refresh, only recover focus that a disabled control
     // lost. Focus resting on the document body is left alone.
     if (options.onlyIfDisabled === true && (active === null || active === doc.body)) return;
@@ -2259,8 +2296,9 @@ export function mountApplications(doc, options = {}) {
             editExternalConflict = true;
             editIdentityLost = true;
             announceEditStatus(editConflictMessage);
+            const focusedBeforeRefresh = doc.activeElement;
             syncEditControls();
-            focusEditorFallback({ onlyIfDisabled: true });
+            focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
           }
           return;
         }
@@ -2307,8 +2345,9 @@ export function mountApplications(doc, options = {}) {
           editExternalConflict = true;
           editIdentityLost = true;
           announceEditStatus(editConflictMessage);
+          const focusedBeforeRefresh = doc.activeElement;
           syncEditControls();
-          focusEditorFallback({ onlyIfDisabled: true });
+          focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
         }
         return;
       }
@@ -2344,9 +2383,10 @@ export function mountApplications(doc, options = {}) {
       syncDraftFromDetail(payload.item, !opts.background);
       if (editingCurrent) {
         // Keep the user's unsaved form inputs and cursor intact; surface conflict notice if disk changed.
+        const focusedBeforeRefresh = doc.activeElement;
         syncEditControls();
         // A capability change can disable the focused Status or Save control.
-        focusEditorFallback({ onlyIfDisabled: true });
+        focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
         return;
       }
       renderedDetailSnapshot = nextSnapshot;

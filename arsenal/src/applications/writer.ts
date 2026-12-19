@@ -4,9 +4,11 @@ import {
   constants,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -908,10 +910,25 @@ const TX_JOURNAL_ALT_NAME = ".applications-tx.alt.json";
  * may itself be named .applications-tx.json, so the journal moves to an
  * alternate name whenever the default name is one of those source files.
  */
+function realpathOrSelf(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 function journalNameFor(trackerPath: string): string {
-  const taken = [basename(trackerPath), basename(resolveStatusLogPath(trackerPath))].map((n) =>
-    process.platform === "win32" ? n.toLowerCase() : n,
-  );
+  const ledgerPath = resolveStatusLogPath(trackerPath);
+  const names = [basename(trackerPath), basename(ledgerPath)];
+  for (const candidate of [trackerPath, ledgerPath]) {
+    try {
+      names.push(basename(realpathSync.native(candidate)));
+    } catch {
+      // Missing file: only the configured name matters.
+    }
+  }
+  const taken = names.map((n) => (process.platform === "win32" ? n.toLowerCase() : n));
   return taken.includes(TX_JOURNAL_NAME) ? TX_JOURNAL_ALT_NAME : TX_JOURNAL_NAME;
 }
 
@@ -931,6 +948,10 @@ function isValidLedgerRow(row: string): boolean {
 const txJournalSchema = z.object({
   version: z.literal(1),
   trackerSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  beforeTrackerSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   targetAlias: z.string().min(1).max(64).optional(),
   trackerLineSha256: z
     .string()
@@ -961,6 +982,7 @@ function writeIntentJournal(options: {
   parent: VerifiedParent;
   journalName: string;
   trackerSha256: string;
+  beforeTrackerSha256: string;
   targetAlias: string;
   trackerLineSha256: string;
   ledgerRow: string;
@@ -970,7 +992,7 @@ function writeIntentJournal(options: {
   stagedLedgerName: string;
 }) {
   const journalPath = join(options.parent.parentRealPath, options.journalName);
-  const existingTarget: ExpectedTargetIdentity | null = null;
+
   try {
     const st = lstatSync(journalPath, { bigint: true });
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -991,6 +1013,7 @@ function writeIntentJournal(options: {
   const journalObj = txJournalSchema.parse({
     version: 1,
     trackerSha256: options.trackerSha256,
+    beforeTrackerSha256: options.beforeTrackerSha256,
     targetAlias: options.targetAlias,
     trackerLineSha256: options.trackerLineSha256,
     ledgerName: "status-log.tsv",
@@ -1015,23 +1038,79 @@ function writeIntentJournal(options: {
     content: payload,
     mode: 0o600,
     parent: options.parent,
-    expectedTarget: existingTarget,
+    expectedTarget: null,
   });
   try {
-    commitStagedTemp({
-      dataRoot: options.dataRoot,
-      engineDir: options.engineDir,
-      staged,
+    // Publish with a hard link, which fails with EEXIST if anything already
+    // occupies the journal path, so an intent that appears after the earlier
+    // check is never replaced. The staged file's own identity is recorded.
+    withAnchoredParentDir(options.parent, (dirPath) => {
+      const tmpName = basename(staged.tmpPath);
+      assertPlainChildName(tmpName);
+      assertPlainChildName(options.journalName);
+      try {
+        linkSync(join(dirPath, tmpName), join(dirPath, options.journalName));
+      } catch (error) {
+        if (Reflect.get(Object(error), "code") === "EEXIST") {
+          throw new ApplicationWriteError(
+            409,
+            "recovery_pending",
+            "A transaction intent journal appeared during the save; refusing to replace it.",
+          );
+        }
+        throw error;
+      }
     });
-  } catch (error) {
+  } finally {
     cleanupStagedTemp(staged);
-    throw error;
   }
-  const installed = lstatSync(journalPath, { bigint: true });
   return {
     path: journalPath,
-    identity: { dev: installed.dev, ino: installed.ino, content: Buffer.from(payload, "utf8") },
+    identity: {
+      dev: staged.stagedIdentity.dev,
+      ino: staged.stagedIdentity.ino,
+      content: Buffer.from(payload, "utf8"),
+    },
   };
+}
+
+const TX_JOURNAL_QUARANTINE_PREFIX = ".applications-tx.unresolved.";
+
+/**
+ * Moves a stale intent journal aside instead of leaving it in place, so an
+ * intent that cannot be reconciled after external edits never blocks every
+ * later status change. The quarantined copy is kept for manual inspection.
+ */
+function quarantineJournal(
+  parent: VerifiedParent,
+  journalPath: string,
+  expected?: { dev: bigint; ino: bigint; content: Buffer },
+): void {
+  try {
+    const name = basename(journalPath);
+    assertPlainChildName(name);
+    const quarantineName = TX_JOURNAL_QUARANTINE_PREFIX + randomUUID() + ".json";
+    withAnchoredParentDir(parent, (dirPath) => {
+      const child = join(dirPath, name);
+      const cst = lstatSync(child, { bigint: true });
+      if (cst.isSymbolicLink() || !cst.isFile()) return;
+      if (expected !== undefined) {
+        if (
+          expected.ino !== 0n &&
+          cst.ino !== 0n &&
+          (cst.dev !== expected.dev || cst.ino !== expected.ino)
+        ) {
+          return;
+        }
+        if (cst.size !== BigInt(expected.content.length)) return;
+        if (Buffer.compare(readFileSync(child), expected.content) !== 0) return;
+      }
+      linkSync(child, join(dirPath, quarantineName));
+      unlinkSync(child);
+    });
+  } catch {
+    // Best effort: if quarantine fails the journal stays and is retried later.
+  }
 }
 
 function unlinkQuietly(
@@ -1079,7 +1158,10 @@ function recoverInterruptedTransaction(options: {
   trackerPath: string;
   trackerParentReal: string;
 }): void {
-  const journalPath = join(options.trackerParentReal, journalNameFor(options.trackerPath));
+  const journalPath = join(
+    options.trackerParentReal,
+    journalNameFor(realpathOrSelf(options.trackerPath)),
+  );
   let journalParent: VerifiedParent;
   try {
     const parentReal = realpathSync.native(options.trackerParentReal);
@@ -1088,8 +1170,11 @@ function recoverInterruptedTransaction(options: {
     const pst = statSync(parentReal, { bigint: true });
     if (!pst.isDirectory()) return;
     journalParent = { parentRealPath: parentReal, parentDev: pst.dev, parentIno: pst.ino };
-  } catch {
-    return;
+  } catch (error) {
+    // A missing folder means there is nothing to recover. Any other error is
+    // transient or unexpected and must reach the retry coordinator.
+    if (isMissing(error)) return;
+    throw error;
   }
   // Never treat the tracker or the ledger themselves as a journal, even when a
   // configured tracker path happens to be named .applications-tx.json.
@@ -1118,12 +1203,37 @@ function recoverInterruptedTransaction(options: {
   let journalIdentity: { dev: bigint; ino: bigint; content: Buffer } | undefined;
   try {
     const st = lstatSync(journalPath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > 16_384) {
+    if (st.isSymbolicLink() || !st.isFile()) {
       return;
     }
-    journalBytes = readFileSync(journalPath);
-    const jid = lstatSync(journalPath, { bigint: true });
-    journalIdentity = { dev: jid.dev, ino: jid.ino, content: journalBytes };
+    if (st.size > MAX_JOURNAL_BYTES) {
+      // Not a journal this writer could have produced. Move it aside so it
+      // cannot block every later status change.
+      quarantineJournal(journalParent, journalPath);
+      return;
+    }
+    // Read through one descriptor so the bytes and the identity describe the
+    // same file, with a hard size cap enforced on that descriptor.
+    const jfd = openSync(
+      journalPath,
+      constants.O_RDONLY | (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0),
+    );
+    try {
+      const fst = fstatSync(jfd, { bigint: true });
+      if (!fst.isFile() || fst.size > BigInt(MAX_JOURNAL_BYTES)) return;
+      const buf = Buffer.alloc(MAX_JOURNAL_BYTES + 1);
+      let total = 0;
+      while (total < buf.length) {
+        const n = readSync(jfd, buf, total, buf.length - total, total);
+        if (n === 0) break;
+        total += n;
+      }
+      if (total > MAX_JOURNAL_BYTES) return;
+      journalBytes = buf.subarray(0, total);
+      journalIdentity = { dev: fst.dev, ino: fst.ino, content: journalBytes };
+    } finally {
+      closeSync(jfd);
+    }
   } catch (error) {
     if (isMissing(error)) return;
     throw error;
@@ -1154,8 +1264,20 @@ function recoverInterruptedTransaction(options: {
   );
   const trackerText = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
   const trackerPlainLines = splitPreservingEol(trackerText).map((seg) => seg.text);
+  const currentTrackerSha = sha256Hex(trackerDetails.buffer);
+  if (
+    journal.beforeTrackerSha256 !== undefined &&
+    currentTrackerSha === journal.beforeTrackerSha256 &&
+    currentTrackerSha !== journal.trackerSha256
+  ) {
+    // The tracker still holds its pre-edit bytes, so the tracker rename never
+    // landed. Drop this intent and its staged ledger temp without appending.
+    if (stagedPath !== null) unlinkQuietly(journalParent, stagedPath);
+    unlinkQuietly(journalParent, journalPath, journalIdentity);
+    return;
+  }
   let trackerOutcome: "committed" | "unresolved" =
-    sha256Hex(trackerDetails.buffer) === journal.trackerSha256 ? "committed" : "unresolved";
+    currentTrackerSha === journal.trackerSha256 ? "committed" : "unresolved";
   if (trackerOutcome !== "committed" && journal.targetAlias !== undefined) {
     const { rows: parsedRows } = extractTrackerTableRows(trackerPlainLines);
     const matchedRow = parsedRows.find((r) => r.alias === journal.targetAlias);
@@ -1174,8 +1296,10 @@ function recoverInterruptedTransaction(options: {
     }
   }
   if (trackerOutcome === "unresolved") {
-    // Cannot prove whether the tracker commit landed. Keep the intent journal
-    // so a later recovery can decide, and never append on a guess.
+    // Cannot prove whether the tracker commit landed, and later edits will not
+    // make it provable. Never append on a guess, and move the stale intent
+    // aside so it cannot block every later status change.
+    quarantineJournal(journalParent, journalPath, journalIdentity);
     return;
   }
   const trackerMatches = trackerOutcome === "committed";
@@ -1239,14 +1363,28 @@ function recoverInterruptedTransaction(options: {
       .split("\n")
       .map((line) => line.replace(/\r$/, ""))
       .filter((line) => line.length > 0);
+    // A later CLI edit can independently make the same transition and write the
+    // same tracker bytes with its own ledger source (for example set-status).
+    // Treat an appended row with the same number, date, from, and to as the
+    // recorded transition, whatever its source.
+    const intentParts = journal.ledgerRow.split("\t");
+    const intentKey = [intentParts[0] ?? "", intentParts[2] ?? "", intentParts[3] ?? ""].join("\t");
+    const sameTransition = (line: string): boolean => {
+      const parts = line.split("\t");
+      if (parts.length < 5) return false;
+      return [parts[0] ?? "", parts[2] ?? "", parts[3] ?? ""].join("\t") === intentKey;
+    };
     const alreadyCommittedByLine =
-      !stillAtBaseline && baselinePrefixIntact && appendedLines.includes(journal.ledgerRow);
+      !stillAtBaseline &&
+      baselinePrefixIntact &&
+      appendedLines.some((line) => line === journal.ledgerRow || sameTransition(line));
     const baselineRewritten =
       journal.beforeLedgerBytesLen !== undefined && !stillAtBaseline && !baselinePrefixIntact;
     if (!alreadyCommittedByHash && !alreadyCommittedByLine && baselineRewritten) {
       // The ledger no longer starts with the recorded baseline, so offsets cannot
-      // prove whether the append landed. Keep the intent for manual inspection
-      // instead of appending a possible duplicate.
+      // prove whether the append landed. Move the intent aside for manual
+      // inspection instead of appending a possible duplicate or blocking saves.
+      quarantineJournal(journalParent, journalPath, journalIdentity);
       return;
     }
 
@@ -1351,7 +1489,7 @@ export async function recoverPendingApplicationTransaction(options: {
     if (!isSamePath(configuredParentReal, realParent)) return;
   }
   const trackerParentReal = realpathSync.native(dirname(realpathSync.native(trackerRes.path)));
-  const journalPath = join(trackerParentReal, journalNameFor(trackerRes.path));
+  const journalPath = join(trackerParentReal, journalNameFor(realpathOrSelf(trackerRes.path)));
   try {
     lstatSync(journalPath);
   } catch (error) {
@@ -1866,7 +2004,7 @@ export async function updateApplicationFile(
           throw new ApplicationWriteError(
             409,
             "recovery_pending",
-            "An earlier interrupted status change could not be recovered automatically. Inspect the transaction journal in the tracker folder before saving another status change.",
+            "An earlier interrupted status change could not be recovered automatically, so status changes are paused. Notes can still be saved. To resume, compare the ledgerRow in the hidden .applications-tx.json (or .applications-tx.alt.json) journal in the tracker folder with status-log.tsv: if that transition is already listed, or applications.md does not show it, delete the journal and any .status-log.tsv.*.tmp file beside it; if applications.md shows the transition but status-log.tsv does not list it, add that ledger row first, then delete the journal.",
           );
         }
         journal = writeIntentJournal({
@@ -1875,6 +2013,7 @@ export async function updateApplicationFile(
           parent: trackerParent,
           journalName: journalNameFor(trackerDetails.realPath),
           trackerSha256: sha256Hex(updatedTrackerBytes),
+          beforeTrackerSha256: sha256Hex(trackerDetails.buffer),
           targetAlias: target.alias,
           trackerLineSha256: sha256Hex(Buffer.from(segments[target.lineIdx]!.text, "utf8")),
           ledgerRow: pendingLedgerRow,
@@ -1889,11 +2028,21 @@ export async function updateApplicationFile(
 
       if (stagedTracker !== null && updatedTrackerBytes !== null) {
         const installedStat = statSync(stagedTracker.tmpPath, { bigint: true });
-        commitStagedTemp({
-          dataRoot: options.dataRoot,
-          engineDir: options.engineDir,
-          staged: stagedTracker,
-        });
+        try {
+          commitStagedTemp({
+            dataRoot: options.dataRoot,
+            engineDir: options.engineDir,
+            staged: stagedTracker,
+          });
+        } catch (trackerCommitError) {
+          // The tracker rename did not happen, so this intent is void. Remove
+          // only the journal this save installed.
+          if (journal !== null) {
+            unlinkQuietly(trackerParent, journal.path, journal.identity);
+            journal = null;
+          }
+          throw trackerCommitError;
+        }
         stagedTracker = null;
         if (stagedRollback !== null) {
           stagedRollback.expectedTarget = {

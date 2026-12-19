@@ -743,8 +743,36 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const gfmSeparatorRe = /^\|?\s*:?-+?:?\s*(?:\|\s*:?-+?:?\s*)*\|?$/;
   const isDelimiterLine = (trimmed: string): boolean =>
     engineTracker.isSeparatorRow(trimmed) || gfmSeparatorRe.test(trimmed);
-  const logicalCellCount = (rawLine: string): number =>
-    rawLine.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").length;
+  // Count unescaped pipes only, so an escaped pipe inside a cell is not a column.
+  // Count unescaped pipes only, so an escaped pipe inside a cell is not a column.
+  const splitLogicalCells = (rawLine: string): string[] => {
+    let text = rawLine.trim();
+    if (text.startsWith("|")) text = text.slice(1);
+    if (text.endsWith("|")) {
+      let backslashes = 0;
+      for (let k = text.length - 2; k >= 0 && text[k] === "\\"; k -= 1) backslashes += 1;
+      if (backslashes % 2 === 0) text = text.slice(0, -1);
+    }
+    const cells: string[] = [];
+    let current = "";
+    for (let k = 0; k < text.length; k += 1) {
+      const ch = text[k] ?? "";
+      if (ch === "\\" && k + 1 < text.length) {
+        current += ch + (text[k + 1] ?? "");
+        k += 1;
+        continue;
+      }
+      if (ch === "|") {
+        cells.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    cells.push(current);
+    return cells;
+  };
+  const logicalCellCount = (rawLine: string): number => splitLogicalCells(rawLine).length;
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
   let activeHeaderCellCount: number | null = null;
@@ -783,7 +811,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       // Body or delimiter lines of an unrelated table may omit the leading
       // pipe (for example "--- | ---" or "77 | 3"). Keep that table's state
       // until a line without any pipe ends it.
-      if (inUnrelatedTable && trimmedLine.includes("|")) {
+      // A GFM table ends at a blank line, so any non-blank line without a
+      // leading pipe (including a one-cell body row) stays inside it.
+      if (inUnrelatedTable && trimmedLine.length > 0) {
         continue;
       }
       if (hasTrackerHeader) inTrackerTable = false;

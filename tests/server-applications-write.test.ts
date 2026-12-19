@@ -187,6 +187,10 @@ describe("PATCH /api/applications/detail", () => {
     });
     expect(missingPrecondition.status).toBe(400);
 
+    const detailBefore = await fetch(
+      "http://127.0.0.1:" + String(server.port) + "/api/applications/detail?id=1",
+    );
+    const detailJson = (await detailBefore.json()) as { item: { revision: string } };
     const tooLongNotes = await rawRequest(server.port, {
       method: "PATCH",
       path: "/api/applications/detail",
@@ -194,11 +198,12 @@ describe("PATCH /api/applications/detail", () => {
       body: JSON.stringify({
         id: "1",
         notes: "a".repeat(MAX_NOTES_LENGTH + 1),
-        expectedStatus: "Applied",
-        expectedNotes: "",
+        expectedRevision: detailJson.item.revision,
       }),
     });
     expect(tooLongNotes.status).toBe(400);
+    expect(tooLongNotes.body).toMatch(/notes/i);
+    expect(tooLongNotes.body).not.toMatch(/expectedRevision/);
   });
 
   it("updates files, syncs SQLite and Overview, and broadcasts an SSE refresh event", async () => {
