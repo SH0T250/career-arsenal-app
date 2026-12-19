@@ -64,6 +64,27 @@ export interface EnginePathResolver {
 
 export const enginePathResolver = pathResolver as unknown as EnginePathResolver;
 
+const lockPrefixCache = new Map<string, string>();
+const LOCK_PREFIX_RE = /basename\(candidate\)\.startsWith\(['"]([a-z0-9-]+)['"]\)/;
+
+/**
+ * Reads the shared tracker lock directory prefix directly from
+ * engine/tracker-utils.mjs so Arsenal stays aligned with the CLI lock contract
+ * without duplicating the literal or loading js-yaml.
+ */
+export function loadTrackerLockPrefix(engineDir: string): string {
+  const utilsPath = resolve(engineDir, "tracker-utils.mjs");
+  const cached = lockPrefixCache.get(utilsPath);
+  if (cached !== undefined) return cached;
+  const text = readRegularFile(utilsPath, MAX_STATES_BYTES).toString("utf8");
+  const match = LOCK_PREFIX_RE.exec(text);
+  if (!match?.[1]) {
+    throw new Error("Could not read tracker lock prefix from engine/tracker-utils.mjs.");
+  }
+  lockPrefixCache.set(utilsPath, match[1]);
+  return match[1];
+}
+
 /**
  * Returns trailing annotation text after a YYYY-MM-DD date inside a Status cell
  * (e.g. "Applied 2026-11-01 via referral" -> "via referral"), matching

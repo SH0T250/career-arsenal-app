@@ -1,11 +1,13 @@
-import { computeRowRevision } from "./readers.ts";
 import { z } from "zod";
+import { computeRowRevision } from "./readers.ts";
 import type { Database } from "../db/database.ts";
 import { toFtsQuery } from "../db/search.ts";
 import type { CanonicalState } from "./engine.ts";
 import {
   APPLICATION_DOC_TYPE,
   META_ISSUE_COUNT,
+  META_NO_NOTES_ALIASES,
+  META_NO_STATUS_ALIASES,
   META_SYNCED_AT,
   META_TRACKER_FOUND,
   getMeta,
@@ -85,6 +87,10 @@ export const applicationDetailItemSchema = applicationListItemSchema.extend({
   history: z.array(statusHistoryItemSchema),
   /** True when the tracker number is shared, so the ledger cannot be tied to one row. */
   historyAmbiguous: z.boolean(),
+  /** True when this row's tracker table has a Status column and an unambiguous ledger number. */
+  canEditStatus: z.boolean(),
+  /** True when this row's tracker table has a Notes column. */
+  canEditNotes: z.boolean(),
 });
 
 export const applicationDetailResponseSchema = z.object({
@@ -340,6 +346,16 @@ function buildOrderBy(
   }
 }
 
+function loadAliasSet(db: Database, key: string): Set<string> {
+  const raw = getMeta(db, key);
+  if (raw === null) return new Set();
+  try {
+    return new Set(z.array(z.string()).parse(JSON.parse(raw)));
+  } catch {
+    return new Set();
+  }
+}
+
 /** The state list saved with the last successful sync, never read from disk. */
 export function queryApplicationsStates(db: Database): ApplicationsStatesResponse {
   return withReadSnapshot(db, () => {
@@ -560,6 +576,8 @@ export function queryApplicationDetail(
         url: safeHttpUrl(row.url),
         report,
         historyAmbiguous: duplicate,
+        canEditStatus: !duplicate && !loadAliasSet(db, META_NO_STATUS_ALIASES).has(row.alias),
+        canEditNotes: !loadAliasSet(db, META_NO_NOTES_ALIASES).has(row.alias),
         history: eventRows.map((event) => ({
           date: event.date,
           from: event.from_state,

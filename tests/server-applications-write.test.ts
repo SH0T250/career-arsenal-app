@@ -306,6 +306,20 @@ describe("PATCH /api/applications/detail", () => {
     expect(conflict.status).toBe(409);
     expect(JSON.parse(conflict.body).error.code).toBe("conflict");
 
+    const staleNotes = await rawRequest(server.port, {
+      method: "PATCH",
+      path: "/api/applications/detail",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        id: "1",
+        notes: "Updated notes",
+        expectedStatus: "Applied",
+        expectedNotes: "Stale notes",
+      }),
+    });
+    expect(staleNotes.status).toBe(409);
+    expect(JSON.parse(staleNotes.body).error.code).toBe("conflict");
+
     const missing = await rawRequest(server.port, {
       method: "PATCH",
       path: "/api/applications/detail",

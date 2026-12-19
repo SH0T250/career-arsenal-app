@@ -12,6 +12,8 @@ export const META_ISSUE_COUNT = "applications_issue_count";
 export const META_TRACKER_FOUND = "applications_tracker_found";
 export const META_STATES = "applications_states";
 export const META_GENERATION = "applications_generation";
+export const META_NO_STATUS_ALIASES = "applications_no_status_aliases";
+export const META_NO_NOTES_ALIASES = "applications_no_notes_aliases";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -395,6 +397,16 @@ function syncLocked(
     setMeta(db, META_SYNCED_AT, syncedAt);
     setMeta(db, META_ISSUE_COUNT, String(snapshot.issueCount));
     setMeta(db, META_TRACKER_FOUND, snapshot.trackerFound ? "1" : "0");
+    setMeta(
+      db,
+      META_NO_STATUS_ALIASES,
+      JSON.stringify(snapshot.rows.filter((row) => !row.hasStatusColumn).map((row) => row.alias)),
+    );
+    setMeta(
+      db,
+      META_NO_NOTES_ALIASES,
+      JSON.stringify(snapshot.rows.filter((row) => !row.hasNotesColumn).map((row) => row.alias)),
+    );
     setMeta(
       db,
       META_STATES,

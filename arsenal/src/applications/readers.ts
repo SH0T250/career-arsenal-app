@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v5";
+export const SYNC_LOGIC_VERSION = "v5-cols";
 
 export interface ParsedApplicationRow {
   /** Stable public id: the tracker number, or "num~hash" for a row sharing its number. */
@@ -57,6 +57,8 @@ export interface ParsedApplicationRow {
   reportReadFailed: boolean;
   notes: string;
   duplicateNum: boolean;
+  hasStatusColumn: boolean;
+  hasNotesColumn: boolean;
 }
 
 export interface ParsedStatusEvent {
@@ -681,6 +683,7 @@ export interface ExtractedTrackerRow {
   reportRaw: string;
   reportLink: string | null;
   notes: string;
+  colmap: Record<string, number>;
 }
 
 /**
@@ -699,9 +702,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     lines.length > 0 && (lines[0] ?? "").startsWith("\uFEFF")
       ? [(lines[0] ?? "").slice(1), ...lines.slice(1)]
       : lines;
-  const colmap = engineTracker.resolveColumns(normalizedLines);
+  const defaultColmap = engineTracker.resolveColumns(normalizedLines);
+  let activeColmap: Record<string, number> = defaultColmap;
   const hasTrackerHeader = normalizedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
+  let inUnrelatedTable = false;
   let issueCount = 0;
   const rows: ExtractedTrackerRow[] = [];
 
@@ -710,22 +715,34 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     const trimmedLine = line.trim();
     if (!trimmedLine.startsWith("|")) {
       if (hasTrackerHeader) inTrackerTable = false;
+      inUnrelatedTable = false;
       continue;
     }
     if (engineTracker.isHeaderRow(trimmedLine)) {
       inTrackerTable = true;
+      inUnrelatedTable = false;
+      activeColmap = engineTracker.resolveColumns([trimmedLine]);
       continue;
     }
     if (engineTracker.isSeparatorRow(trimmedLine)) {
       continue;
     }
+    const nextTrimmed = (normalizedLines[i + 1] ?? "").trim();
+    if (nextTrimmed.startsWith("|") && engineTracker.isSeparatorRow(nextTrimmed)) {
+      inTrackerTable = false;
+      inUnrelatedTable = true;
+      continue;
+    }
+    if (inUnrelatedTable) {
+      continue;
+    }
     const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
-    const numCell = cells[colmap.num ?? 1] ?? "";
+    const numCell = cells[activeColmap.num ?? 1] ?? "";
     if (!NUMBERED_CELL_RE.test(numCell)) {
       if (inTrackerTable) issueCount += 1;
       continue;
     }
-    const parsed = engineTracker.parseTrackerRow(line, colmap);
+    const parsed = engineTracker.parseTrackerRow(line, activeColmap);
     if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
       if (inTrackerTable) issueCount += 1;
       continue;
@@ -754,10 +771,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       reportRaw: parsed.report,
       reportLink,
       notes: parsed.notes,
+      colmap: { ...activeColmap },
     });
   }
   assignStableKeys(rows);
-  return { colmap, rows, issueCount };
+  return { colmap: defaultColmap, rows, issueCount };
 }
 
 /** Reads tracker, status ledger, states.yml, and linked reports from disk. */
@@ -860,6 +878,8 @@ export function readApplicationsWorkspace(options: {
         reportReadFailed,
         notes: row.notes,
         duplicateNum: row.duplicateNum,
+        hasStatusColumn: row.colmap.status !== undefined,
+        hasNotesColumn: row.colmap.notes !== undefined,
       });
     }
 

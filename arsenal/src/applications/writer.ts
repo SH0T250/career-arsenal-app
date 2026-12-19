@@ -5,6 +5,7 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
+  readFileSync,
   realpathSync,
   renameSync,
   statSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
+import { repoRootFromImport } from "../paths.ts";
 import type { LiveHub } from "../server/events.ts";
 import {
   engineDirLock,
@@ -22,6 +24,7 @@ import {
   engineTracker,
   hasNoteEntry,
   loadCanonicalStates,
+  loadTrackerLockPrefix,
   prependNote,
   resolveCanonicalState,
   statusTextAfterDate,
@@ -311,6 +314,7 @@ interface VerifiedParent {
 interface ExpectedTargetIdentity {
   dev: bigint;
   ino: bigint;
+  content: Buffer;
 }
 
 function verifyParentAndTargetSafe(
@@ -367,6 +371,21 @@ function verifyParentAndTargetSafe(
         409,
         "workspace_error",
         "Target file was replaced externally during write; refusing to overwrite.",
+      );
+    }
+    if (Number(targetLstat.size) > MAX_TRACKER_BYTES) {
+      throw new ApplicationWriteError(
+        413,
+        "file_too_large",
+        "Target file grew past the 16 MB workspace limit during write.",
+      );
+    }
+    const currentBytes = readFileSync(finalTarget);
+    if (Buffer.compare(currentBytes, expectedTarget.content) !== 0) {
+      throw new ApplicationWriteError(
+        409,
+        "conflict",
+        "Target file was modified externally during write; refusing to overwrite.",
       );
     }
   } catch (error) {
@@ -470,20 +489,17 @@ function commitStagedTemp(options: {
   dataRoot: string;
   engineDir: string;
   staged: StagedTempFile;
-  skipTargetIdentityCheck?: boolean;
 }): void {
   const { staged } = options;
   const maxAttempts = process.platform === "win32" ? 4 : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (!options.skipTargetIdentityCheck) {
-      verifyParentAndTargetSafe(
-        options.dataRoot,
-        options.engineDir,
-        staged.parent,
-        staged.targetName,
-        staged.expectedTarget,
-      );
-    }
+    verifyParentAndTargetSafe(
+      options.dataRoot,
+      options.engineDir,
+      staged.parent,
+      staged.targetName,
+      staged.expectedTarget,
+    );
     try {
       renameSync(staged.tmpPath, join(staged.parent.parentRealPath, staged.targetName));
       return;
@@ -574,7 +590,7 @@ function resolveConfinedLedgerTarget(
   assertNotProtectedTarget(engineDir, details.realPath);
   return {
     realPath: details.realPath,
-    expectedTarget: { dev: details.dev, ino: details.ino },
+    expectedTarget: { dev: details.dev, ino: details.ino, content: details.buffer },
     mode: details.mode || 0o600,
     parent: {
       parentRealPath: details.parentRealPath,
@@ -595,26 +611,27 @@ function buildUpdatedLedgerContent(existingContent: string | null, newRow: strin
   return `${prefix}${newRow}${eol}`;
 }
 
-/** Shared CLI tracker lock prefix (explicitly allowlisted in arsenal/guard.config.json). */
-const TRACKER_LOCK_PREFIX = "career-ops-merge-tracker-";
+const DEFAULT_ENGINE_DIR = resolve(repoRootFromImport(import.meta.url), "engine");
 
 /**
  * Computes the exact same lock directory path as engine/tracker-utils.mjs
- * trackerLockDirFor(), reusing engine/path-resolver.mjs canonicalizeTrackerPath
- * and storedSpelling so Windows SUBST drives and 8.3 %TEMP% paths match CLI
- * tools byte-for-byte.
+ * trackerLockDirFor(), reading the prefix from engine/tracker-utils.mjs and
+ * reusing engine/path-resolver.mjs canonicalizeTrackerPath and storedSpelling
+ * so Windows SUBST drives and 8.3 %TEMP% paths match CLI tools byte-for-byte.
  */
 export function computeTrackerLockDir(
   trackerPath: string,
   env: NodeJS.ProcessEnv = process.env,
+  engineDir: string = DEFAULT_ENGINE_DIR,
 ): string {
+  const lockPrefix = loadTrackerLockPrefix(engineDir);
   const canonicalPath = enginePathResolver.canonicalizeTrackerPath(trackerPath);
   const lockKey = createHash("sha256")
     .update(enginePathResolver.storedSpelling(canonicalPath))
     .digest("hex")
     .slice(0, 16);
   const tmpRoot = enginePathResolver.storedSpelling(realpathSync(tmpdir()));
-  const fallback = join(tmpRoot, `${TRACKER_LOCK_PREFIX}${lockKey}.lock`);
+  const fallback = join(tmpRoot, `${lockPrefix}${lockKey}.lock`);
   const envValue = env.CAREER_OPS_TRACKER_LOCK;
   if (!envValue || !isAbsolute(envValue)) return fallback;
   const candidate = resolve(envValue);
@@ -628,8 +645,172 @@ export function computeTrackerLockDir(
   const rel = relative(tmpRoot, canonicalParent);
   const insideTmp = rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
   if (!insideTmp) return fallback;
-  if (!basename(candidate).startsWith(TRACKER_LOCK_PREFIX)) return fallback;
+  if (!basename(candidate).startsWith(lockPrefix)) return fallback;
   return candidate;
+}
+
+const TX_JOURNAL_NAME = ".applications-tx.json";
+
+const txJournalSchema = z.object({
+  version: z.literal(1),
+  trackerSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  ledgerName: z.literal("status-log.tsv"),
+  ledgerRow: z.string().min(1).max(2048),
+  stagedLedgerName: z.string().min(1).max(255).optional(),
+});
+
+function sha256Hex(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function writeIntentJournal(options: {
+  dataRoot: string;
+  engineDir: string;
+  parent: VerifiedParent;
+  trackerSha256: string;
+  ledgerRow: string;
+  stagedLedgerName: string;
+}): string {
+  const journalPath = join(options.parent.parentRealPath, TX_JOURNAL_NAME);
+  let existingTarget: ExpectedTargetIdentity | null = null;
+  try {
+    const st = lstatSync(journalPath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Transaction journal path is not a regular file.",
+      );
+    }
+    existingTarget = { dev: st.dev, ino: st.ino, content: readFileSync(journalPath) };
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+  const payload = JSON.stringify({
+    version: 1,
+    trackerSha256: options.trackerSha256,
+    ledgerName: "status-log.tsv",
+    ledgerRow: options.ledgerRow,
+    stagedLedgerName: options.stagedLedgerName,
+  });
+  const staged = stageTempFileConfined({
+    dataRoot: options.dataRoot,
+    engineDir: options.engineDir,
+    targetPath: journalPath,
+    content: payload,
+    mode: 0o600,
+    parent: options.parent,
+    expectedTarget: existingTarget,
+  });
+  try {
+    commitStagedTemp({
+      dataRoot: options.dataRoot,
+      engineDir: options.engineDir,
+      staged,
+    });
+  } catch (error) {
+    cleanupStagedTemp(staged);
+    throw error;
+  }
+  return journalPath;
+}
+
+function unlinkQuietly(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Already removed.
+  }
+}
+
+/**
+ * Recovers an interrupted two-file commit if a prior process crashed between
+ * renaming applications.md and renaming status-log.tsv. Must run under the
+ * shared tracker lock.
+ */
+function recoverInterruptedTransaction(options: {
+  dataRoot: string;
+  engineDir: string;
+  trackerPath: string;
+  trackerParentReal: string;
+}): void {
+  const journalPath = join(options.trackerParentReal, TX_JOURNAL_NAME);
+  let journalBytes: Buffer;
+  try {
+    const st = lstatSync(journalPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 16_384) {
+      return;
+    }
+    journalBytes = readFileSync(journalPath);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+
+  let parsed;
+  try {
+    parsed = txJournalSchema.safeParse(JSON.parse(journalBytes.toString("utf8")));
+  } catch {
+    unlinkQuietly(journalPath);
+    return;
+  }
+  if (!parsed.success) {
+    unlinkQuietly(journalPath);
+    return;
+  }
+
+  const journal = parsed.data;
+  const stagedPath = journal.stagedLedgerName
+    ? join(options.trackerParentReal, basename(journal.stagedLedgerName))
+    : null;
+
+  try {
+    const trackerDetails = readConfinedRegularFileDetails(
+      options.dataRoot,
+      options.trackerPath,
+      MAX_TRACKER_BYTES,
+    );
+    if (sha256Hex(trackerDetails.buffer) === journal.trackerSha256) {
+      const ledgerPath = resolveStatusLogPath(options.trackerPath);
+      const ledgerTarget = resolveConfinedLedgerTarget(
+        options.dataRoot,
+        options.engineDir,
+        ledgerPath,
+      );
+      const existingLines = (ledgerTarget.existingContent ?? "")
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.length > 0);
+      if (existingLines.at(-1) !== journal.ledgerRow) {
+        const updatedLedger = buildUpdatedLedgerContent(
+          ledgerTarget.existingContent,
+          journal.ledgerRow,
+        );
+        const stagedRecovery = stageTempFileConfined({
+          dataRoot: options.dataRoot,
+          engineDir: options.engineDir,
+          targetPath: ledgerTarget.realPath,
+          content: updatedLedger,
+          mode: ledgerTarget.mode || 0o600,
+          parent: ledgerTarget.parent,
+          expectedTarget: ledgerTarget.expectedTarget,
+        });
+        try {
+          commitStagedTemp({
+            dataRoot: options.dataRoot,
+            engineDir: options.engineDir,
+            staged: stagedRecovery,
+          });
+        } catch (error) {
+          cleanupStagedTemp(stagedRecovery);
+          throw error;
+        }
+      }
+    }
+  } finally {
+    if (stagedPath !== null) unlinkQuietly(stagedPath);
+    unlinkQuietly(journalPath);
+  }
 }
 
 export interface UpdateApplicationFileOptions {
@@ -638,6 +819,8 @@ export interface UpdateApplicationFileOptions {
   env?: NodeJS.ProcessEnv;
   input: ApplicationUpdateInput;
   now?: () => Date;
+  /** Test-only hook invoked right before tracker rename. */
+  onBeforeTrackerWrite?: () => void;
   /** Test-only hook invoked right after tracker rename and before ledger rename. */
   onBeforeLedgerWrite?: () => void;
 }
@@ -720,14 +903,18 @@ export async function updateApplicationFile(
   }
   assertNotProtectedTarget(options.engineDir, preflightReal);
 
-  const lockDir = computeTrackerLockDir(trackerRes.path, options.env ?? process.env);
+  const lockDir = computeTrackerLockDir(
+    trackerRes.path,
+    options.env ?? process.env,
+    options.engineDir,
+  );
   let lock;
   try {
     lock = await engineDirLock.acquireDirLock(lockDir, {
       timeoutMs: 10_000,
       retryMs: 50,
       staleMs: 10 * 60_000,
-      owner: { tracker: enginePathResolver.canonicalizeTrackerPath(trackerRes.path) },
+      owner: { source: "web" },
       timeoutError: () =>
         Object.assign(new Error(`Timed out waiting for tracker lock at ${lockDir}`), {
           code: "LOCK_TIMEOUT",
@@ -798,10 +985,18 @@ export async function updateApplicationFile(
       );
     }
 
+    // Complete any interrupted two-file commit left by a crashed process.
+    recoverInterruptedTransaction({
+      dataRoot: options.dataRoot,
+      engineDir: options.engineDir,
+      trackerPath: trackerRes.path,
+      trackerParentReal: trackerDetails.parentRealPath,
+    });
+
     const originalContent = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
     const segments = splitPreservingEol(originalContent);
     const plainLines = segments.map((seg) => seg.text);
-    const { colmap, rows: editableRows } = extractTrackerTableRows(plainLines);
+    const { rows: editableRows } = extractTrackerTableRows(plainLines);
 
     const targetId = options.input.id;
     if (BARE_NUMBER_RE.test(targetId)) {
@@ -841,10 +1036,11 @@ export async function updateApplicationFile(
       );
     }
 
-    if (options.input.status !== undefined && colmap.status === undefined) {
+    const rowColmap = target.colmap;
+    if (options.input.status !== undefined && rowColmap.status === undefined) {
       throw new ApplicationWriteError(409, "missing_column", "Tracker table has no Status column.");
     }
-    if (options.input.notes !== undefined && colmap.notes === undefined) {
+    if (options.input.notes !== undefined && rowColmap.notes === undefined) {
       throw new ApplicationWriteError(409, "missing_column", "Tracker table has no Notes column.");
     }
 
@@ -882,7 +1078,7 @@ export async function updateApplicationFile(
     const rawLine = segments[target.lineIdx]!.text;
     const hadClosingPipe = rawLine.trimEnd().endsWith("|");
     const parts = engineTracker.splitTrackerCells(rawLine);
-    const neededLen = Math.max(colmap.status ?? 0, colmap.notes ?? 0) + 1;
+    const neededLen = Math.max(rowColmap.status ?? 0, rowColmap.notes ?? 0) + 1;
     while (parts.length < neededLen) parts.push("");
 
     const prevCanonical = resolveCanonicalState(target.statusRaw, states);
@@ -890,22 +1086,36 @@ export async function updateApplicationFile(
     let canonicalStatusChanged = false;
     let movedAnnotation = "";
 
-    if (nextCanonical !== null && colmap.status !== undefined) {
-      const currentCell = (parts[colmap.status] ?? "").trim();
+    if (nextCanonical !== null && rowColmap.status !== undefined) {
+      const currentCell = (parts[rowColmap.status] ?? "").trim();
+      const prevEffective = prevCanonical?.label ?? target.statusRaw.trim();
+      canonicalStatusChanged = prevEffective !== nextCanonical.label;
+      if (canonicalStatusChanged && target.duplicateNum) {
+        throw new ApplicationWriteError(
+          409,
+          "ambiguous_row",
+          "Cannot change status on a row that shares a duplicate tracker number because status-log.tsv identifies applications by number. Notes-only edits are still allowed.",
+        );
+      }
       if (currentCell !== nextCanonical.label) {
-        replaceCellValue(parts, colmap.status, nextCanonical.label);
+        if (rowColmap.notes === undefined && statusTextAfterDate(target.statusRaw)) {
+          throw new ApplicationWriteError(
+            409,
+            "missing_column",
+            "This tracker table has no Notes column, so changing a status with a legacy annotation would lose that text. Add a Notes column to applications.md first.",
+          );
+        }
+        replaceCellValue(parts, rowColmap.status, nextCanonical.label);
         trackerChanged = true;
-        if (colmap.notes !== undefined && statusTextAfterDate(target.statusRaw)) {
+        if (rowColmap.notes !== undefined && statusTextAfterDate(target.statusRaw)) {
           movedAnnotation = sanitizeTrackerCell(target.statusRaw);
         }
       }
-      const prevEffective = prevCanonical?.label ?? target.statusRaw.trim();
-      canonicalStatusChanged = prevEffective !== nextCanonical.label;
     }
 
-    if (colmap.notes !== undefined) {
+    if (rowColmap.notes !== undefined) {
       let desiredNotes =
-        sanitizedInputNotes !== null ? sanitizedInputNotes : (parts[colmap.notes] ?? "").trim();
+        sanitizedInputNotes !== null ? sanitizedInputNotes : (parts[rowColmap.notes] ?? "").trim();
       if (movedAnnotation && !hasNoteEntry(desiredNotes, movedAnnotation)) {
         desiredNotes = prependNote(desiredNotes, movedAnnotation);
       }
@@ -916,17 +1126,17 @@ export async function updateApplicationFile(
           `Combined notes must be at most ${MAX_NOTES_LENGTH} characters.`,
         );
       }
-      const currentCell = (parts[colmap.notes] ?? "").trim();
+      const currentCell = (parts[rowColmap.notes] ?? "").trim();
       if (currentCell !== desiredNotes) {
-        replaceCellValue(parts, colmap.notes, desiredNotes);
+        replaceCellValue(parts, rowColmap.notes, desiredNotes);
         trackerChanged = true;
       }
     }
 
-    const shouldLogStatus =
-      canonicalStatusChanged && nextCanonical !== null && !target.duplicateNum;
+    const shouldLogStatus = canonicalStatusChanged && nextCanonical !== null;
     let ledgerTarget: ResolvedLedgerTarget | null = null;
     let updatedLedger: string | null = null;
+    let pendingLedgerRow: string | null = null;
 
     if (shouldLogStatus && nextCanonical !== null) {
       const fromLabel = prevCanonical ? prevCanonical.label : "-";
@@ -952,6 +1162,7 @@ export async function updateApplicationFile(
 
       const today = formatLocalIsoDate((options.now ?? (() => new Date()))());
       const ledgerRow = `${target.num}\t${today}\t${fromLabel}\t${nextCanonical.label}\tweb\t`;
+      pendingLedgerRow = ledgerRow;
       updatedLedger = buildUpdatedLedgerContent(ledgerTarget.existingContent, ledgerRow);
 
       if (Buffer.byteLength(updatedLedger, "utf8") > MAX_TRACKER_BYTES) {
@@ -987,19 +1198,23 @@ export async function updateApplicationFile(
     const trackerIdentity: ExpectedTargetIdentity = {
       dev: trackerDetails.dev,
       ino: trackerDetails.ino,
+      content: trackerDetails.buffer,
     };
 
     // Phase 1: Stage and fsync BOTH temp files before renaming either target.
     let stagedTracker: StagedTempFile | null = null;
     let stagedLedger: StagedTempFile | null = null;
     let stagedRollback: StagedTempFile | null = null;
+    let journalPath: string | null = null;
+    const updatedTrackerBytes =
+      trackerChanged && updatedTracker !== null ? Buffer.from(updatedTracker, "utf8") : null;
     try {
-      if (trackerChanged && updatedTracker !== null) {
+      if (trackerChanged && updatedTrackerBytes !== null) {
         stagedTracker = stageTempFileConfined({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
           targetPath: trackerDetails.realPath,
-          content: updatedTracker,
+          content: updatedTrackerBytes,
           mode: trackerDetails.mode || 0o600,
           parent: trackerParent,
           expectedTarget: trackerIdentity,
@@ -1029,14 +1244,48 @@ export async function updateApplicationFile(
         }
       }
 
-      // Phase 2: Commit staged renames.
-      if (stagedTracker !== null) {
+      // Phase 2: Re-verify both targets and write recovery journal before committing.
+      options.onBeforeTrackerWrite?.();
+      if (stagedLedger !== null) {
+        verifyParentAndTargetSafe(
+          options.dataRoot,
+          options.engineDir,
+          stagedLedger.parent,
+          stagedLedger.targetName,
+          stagedLedger.expectedTarget,
+        );
+      }
+      if (
+        stagedTracker !== null &&
+        stagedLedger !== null &&
+        updatedTrackerBytes !== null &&
+        pendingLedgerRow !== null
+      ) {
+        journalPath = writeIntentJournal({
+          dataRoot: options.dataRoot,
+          engineDir: options.engineDir,
+          parent: trackerParent,
+          trackerSha256: sha256Hex(updatedTrackerBytes),
+          ledgerRow: pendingLedgerRow,
+          stagedLedgerName: basename(stagedLedger.tmpPath),
+        });
+      }
+
+      if (stagedTracker !== null && updatedTrackerBytes !== null) {
+        const installedStat = statSync(stagedTracker.tmpPath, { bigint: true });
         commitStagedTemp({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
           staged: stagedTracker,
         });
         stagedTracker = null;
+        if (stagedRollback !== null) {
+          stagedRollback.expectedTarget = {
+            dev: installedStat.dev,
+            ino: installedStat.ino,
+            content: updatedTrackerBytes,
+          };
+        }
       }
 
       let statusLogged = false;
@@ -1050,6 +1299,10 @@ export async function updateApplicationFile(
           });
           stagedLedger = null;
           statusLogged = true;
+          if (journalPath !== null) {
+            unlinkQuietly(journalPath);
+            journalPath = null;
+          }
         } catch (ledgerError) {
           if (stagedRollback !== null) {
             try {
@@ -1057,9 +1310,12 @@ export async function updateApplicationFile(
                 dataRoot: options.dataRoot,
                 engineDir: options.engineDir,
                 staged: stagedRollback,
-                skipTargetIdentityCheck: true,
               });
               stagedRollback = null;
+              if (journalPath !== null) {
+                unlinkQuietly(journalPath);
+                journalPath = null;
+              }
             } catch {
               throw new ApplicationWriteError(
                 500,
@@ -1068,7 +1324,12 @@ export async function updateApplicationFile(
               );
             }
           }
-          throw ledgerError;
+          if (ledgerError instanceof ApplicationWriteError) throw ledgerError;
+          throw new ApplicationWriteError(
+            500,
+            "ledger_write_failed",
+            "Could not update status-log.tsv; applications.md was rolled back and no changes were saved.",
+          );
         }
       }
 
@@ -1120,24 +1381,44 @@ export async function updateApplication(
       ...(options.now ? { now: options.now } : {}),
     });
 
-    let syncResult = syncApplications(options.db, {
+    const syncOpts = {
       dataRoot: options.dataRoot,
       engineDir: options.engineDir,
       ...(options.env ? { env: options.env } : {}),
-    });
-    if (syncResult.error === "read_failed") {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
-      syncResult = syncApplications(options.db, {
-        dataRoot: options.dataRoot,
-        engineDir: options.engineDir,
-        ...(options.env ? { env: options.env } : {}),
-      });
+    };
+    let syncResult: ReturnType<typeof syncApplications> | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 50 * attempt));
+      }
+      try {
+        const next = syncApplications(options.db, syncOpts);
+        if (next.error !== "read_failed") {
+          syncResult = next;
+          break;
+        }
+      } catch {
+        // Retry transient SQLite lock or I/O errors before reporting sync_failed.
+      }
     }
-    if (syncResult.error === "read_failed") {
+    if (syncResult === null) {
+      // Schedule background reconciliation so the UI does not stay stale indefinitely.
+      const timer = setTimeout(() => {
+        if (!options.db.isOpen) return;
+        try {
+          const recovered = syncApplications(options.db, syncOpts);
+          if (recovered.error !== "read_failed") {
+            options.liveHub?.broadcastRefresh();
+          }
+        } catch {
+          // Best-effort background recovery.
+        }
+      }, 300);
+      timer.unref?.();
       throw new ApplicationWriteError(
         500,
         "sync_failed",
-        "Changes were saved to disk, but refreshing the local index failed. Reload the page to see the saved values.",
+        "Changes were saved to applications.md, but refreshing the local index failed. Reload the page in a moment to see the saved values.",
       );
     }
     if (result.trackerChanged || result.statusLogged || !syncResult.skipped) {

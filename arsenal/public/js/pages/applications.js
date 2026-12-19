@@ -258,8 +258,6 @@ export function mountApplications(doc, options = {}) {
   let pendingBackgroundDetailRefresh = false;
 
   /** @type {string | null} */
-  let editItemId = null;
-  /** @type {string | null} */
   let editRowKey = null;
   /** @type {string | null} */
   let editBaselineRevision = null;
@@ -281,7 +279,7 @@ export function mountApplications(doc, options = {}) {
   let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
   let editSaveSeq = 0;
 
-  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement } | null} */
+  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement; reloadDraftBtn: HTMLButtonElement } | null} */
   let activeEditRefs = null;
 
   let destroyed = false;
@@ -1010,7 +1008,6 @@ export function mountApplications(doc, options = {}) {
   }
 
   function clearEditState() {
-    editItemId = null;
     editRowKey = null;
     editBaselineRevision = null;
     editBaselineStatusRaw = "";
@@ -1042,8 +1039,14 @@ export function mountApplications(doc, options = {}) {
   function syncDraftFromDetail(item, force = false) {
     const key = stableRowKey(item);
     const rev = typeof item.revision === "string" ? item.revision : null;
+    if (!force && editRowKey !== null && editRowKey !== key && isEditDirty()) {
+      editConflictMessage =
+        "A different application now uses this tracker number on disk. Your draft is preserved.";
+      editExternalConflict = true;
+      editIdentityLost = true;
+      return;
+    }
     if (editRowKey !== key || force) {
-      editItemId = item.id;
       editRowKey = key;
       editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
@@ -1059,7 +1062,6 @@ export function mountApplications(doc, options = {}) {
       return;
     }
     // Same logical row (even if id changed from num~hash to num).
-    editItemId = item.id;
     if (!isEditDirty()) {
       editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
@@ -1117,16 +1119,20 @@ export function mountApplications(doc, options = {}) {
   function syncEditControls() {
     if (activeEditRefs === null) return;
     const refs = activeEditRefs;
+    const canEditStatus = detailItem === null || detailItem.canEditStatus !== false;
+    const canEditNotes = detailItem === null || detailItem.canEditNotes !== false;
+    const busy = editSaving || reloadingLatest;
     const dirty = isEditDirty();
     const notesDirty = draftNotes !== editBaselineNotes;
     const overLimit = notesDirty && draftNotes.length > MAX_NOTES_LENGTH;
     refs.count.textContent = `${draftNotes.length} / ${MAX_NOTES_LENGTH}`;
     refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
-    refs.select.disabled = editSaving;
-    refs.textarea.disabled = editSaving;
-    refs.saveBtn.disabled = !dirty || editSaving || overLimit || editIdentityLost;
+    refs.select.disabled = busy || !canEditStatus;
+    refs.textarea.disabled = busy || !canEditNotes;
+    refs.reloadDraftBtn.disabled = busy;
+    refs.saveBtn.disabled = !dirty || busy || overLimit || editIdentityLost;
     refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
-    refs.resetBtn.disabled = !dirty || editSaving;
+    refs.resetBtn.disabled = !dirty || busy;
 
     if (editError !== null) {
       refs.errorBox.textContent = editError;
@@ -1138,10 +1144,16 @@ export function mountApplications(doc, options = {}) {
 
     if (editSaving) {
       refs.statusBox.textContent = "Saving changes to workspace...";
+    } else if (reloadingLatest) {
+      refs.statusBox.textContent = "Loading latest values...";
     } else if (editFeedback !== null) {
       refs.statusBox.textContent = editFeedback;
     } else if (dirty) {
       refs.statusBox.textContent = "Unsaved changes";
+    } else if (!canEditStatus || !canEditNotes) {
+      refs.statusBox.textContent = !canEditStatus
+        ? "Status editing disabled for this row."
+        : "This tracker table has no Notes column.";
     } else {
       refs.statusBox.textContent = "";
     }
@@ -1153,6 +1165,7 @@ export function mountApplications(doc, options = {}) {
   async function saveDetailEdits() {
     if (
       editSaving ||
+      reloadingLatest ||
       editIdentityLost ||
       detailItem === null ||
       editRowKey !== stableRowKey(detailItem)
@@ -1160,8 +1173,12 @@ export function mountApplications(doc, options = {}) {
       return;
     if (!isEditDirty()) return;
     const targetId = detailItem.id;
-    const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
-    const notesChanged = draftNotes !== editBaselineNotes;
+    const statusChanged =
+      detailItem.canEditStatus !== false &&
+      draftStatus !== "" &&
+      draftStatus !== editBaselineStatusId;
+    const notesChanged = detailItem.canEditNotes !== false && draftNotes !== editBaselineNotes;
+    if (!statusChanged && !notesChanged) return;
     if (notesChanged && draftNotes.length > MAX_NOTES_LENGTH) {
       editError = `Notes must be at most ${MAX_NOTES_LENGTH} characters.`;
       syncEditControls();
@@ -1327,6 +1344,16 @@ export function mountApplications(doc, options = {}) {
     } finally {
       reloadingLatest = false;
       if (!destroyed && detailItem !== null) syncEditControls();
+      if (
+        pendingBackgroundDetailRefresh &&
+        !destroyed &&
+        selectedId === id &&
+        !selectedInvalid &&
+        !foregroundDetailInFlight
+      ) {
+        pendingBackgroundDetailRefresh = false;
+        void loadDetail(id, { background: true });
+      }
     }
   }
 
@@ -1617,6 +1644,7 @@ export function mountApplications(doc, options = {}) {
       statusBox,
       conflictBox,
       conflictText,
+      reloadDraftBtn,
     };
     syncEditControls();
 
@@ -2153,12 +2181,34 @@ export function mountApplications(doc, options = {}) {
         return;
       }
 
+      const incomingKey = stableRowKey(payload.item);
+      if (
+        opts.background &&
+        detailItem !== null &&
+        editRowKey !== null &&
+        incomingKey !== editRowKey &&
+        (isEditDirty() || editSaving)
+      ) {
+        if (!editSaving) {
+          editConflictMessage =
+            "A different application now uses this tracker number on disk. Your draft is preserved.";
+          editExternalConflict = true;
+          editIdentityLost = true;
+          syncEditControls();
+        }
+        return;
+      }
+
       const nextSnapshot = JSON.stringify(payload.item);
       canonicalSelectedId = payload.item.id;
       syncRowSelection();
 
       const editingCurrent =
-        opts.background && detailItem !== null && editItemId === payload.item.id && isEditDirty();
+        opts.background &&
+        detailItem !== null &&
+        editRowKey !== null &&
+        incomingKey === editRowKey &&
+        isEditDirty();
       detailItem = payload.item;
       detailLoading = false;
       detailNotFound = false;

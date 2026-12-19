@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
 import { computeRowRevision } from "../arsenal/src/applications/readers.ts";
@@ -316,11 +316,22 @@ describe("updateApplicationFile", () => {
         .get("Beta Corp") as { id: string } | undefined;
       expect(betaRow?.id).toMatch(/^9~[0-9a-f]{12}$/);
 
+      // Status changes on duplicate tracker numbers are rejected because status-log.tsv keys by number.
+      await expect(
+        updateApplicationFile({
+          dataRoot,
+          engineDir,
+          env: {},
+          input: { id: betaRow!.id, status: "Interview", notes: "Beta note" },
+        }),
+      ).rejects.toMatchObject({ status: 409, code: "ambiguous_row" });
+
+      // Notes-only edits on a distinct duplicate row still succeed cleanly.
       const res = await updateApplicationFile({
         dataRoot,
         engineDir,
         env: {},
-        input: { id: betaRow!.id, status: "Interview", notes: "Beta note" },
+        input: { id: betaRow!.id, notes: "Beta note" },
       });
       expect(res.trackerChanged).toBe(true);
       expect(res.statusLogged).toBe(false);
@@ -344,7 +355,7 @@ describe("updateApplicationFile", () => {
 
     const updated = readFileSync(trackerPath, "utf8");
     expect(updated).toContain("| Alpha Corp | Engineer | 4.0/5 | Applied | no | - | First row |");
-    expect(updated).toContain("| Beta Corp | Analyst | 3.8/5 | Interview | no | - | Beta note |");
+    expect(updated).toContain("| Beta Corp | Analyst | 3.8/5 | Evaluated | no | - | Beta note |");
     expect(() => readFileSync(ledgerPath, "utf8")).toThrow();
   });
 
@@ -362,7 +373,7 @@ describe("updateApplicationFile", () => {
           throw new Error("Simulated ledger I/O failure");
         },
       }),
-    ).rejects.toThrow("Simulated ledger I/O failure");
+    ).rejects.toMatchObject({ status: 500, code: "ledger_write_failed" });
 
     // Tracker must be restored byte-for-byte to its prior content.
     expect(readFileSync(trackerPath, "utf8")).toBe(before);
@@ -663,5 +674,186 @@ describe("updateApplicationFile", () => {
         },
       }),
     ).rejects.toMatchObject({ status: 409, code: "workspace_error" });
+  });
+
+  it("rejects stale expectedNotes with current expectedStatus", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const before = readFileSync(trackerPath, "utf8");
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: {
+          id: "1",
+          notes: "New note",
+          expectedStatus: "Applied",
+          expectedNotes: "Stale notes value",
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    expect(readFileSync(trackerPath, "utf8")).toBe(before);
+  });
+
+  it("ignores numbered rows outside tracker tables and uses each tracker table's own column map", async () => {
+    const multiTable = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Alpha Co | Engineer | 4.2/5 | Applied | no | - | Alpha note |",
+      "",
+      "## Summary metrics",
+      "| Metric | Count |",
+      "|---|---|",
+      "| 99 | 42 |",
+      "",
+      "## Secondary tracker",
+      "| # | Company | Role | Notes | Status | Date | Score | PDF | Report |",
+      "|---|---------|------|-------|--------|------|-------|-----|--------|",
+      "| 2 | Beta Co | Lead | Beta note | Evaluated | 2026-11-02 | 4.5/5 | no | - |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: multiTable });
+
+    // Row 99 is in an unrelated summary table and must not be editable.
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "99", status: "Applied" },
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "not_found" });
+
+    // Row 2 is in a second tracker table with reordered columns (Notes before Status).
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "2", status: "Applied", notes: "Updated beta" },
+    });
+
+    const updated = readFileSync(trackerPath, "utf8");
+    expect(updated).toContain(
+      "| 2 | Beta Co | Lead | Updated beta | Applied | 2026-11-02 | 4.5/5 | no | - |",
+    );
+    expect(updated).toContain("| 99 | 42 |");
+  });
+
+  it("detects in-place external edits before commit and refuses to overwrite", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    let externalText = "";
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", notes: "Web edit" },
+        onBeforeTrackerWrite: () => {
+          const current = readFileSync(trackerPath, "utf8");
+          externalText = current.replace("demo recruiter", "external editor");
+          writeFileSync(trackerPath, externalText, "utf8");
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    expect(readFileSync(trackerPath, "utf8")).toBe(externalText);
+  });
+
+  it("refuses rollback if applications.md was externally modified after tracker commit", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    let externalOverride = "";
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Offer" },
+        onBeforeLedgerWrite: () => {
+          const committed = readFileSync(trackerPath, "utf8");
+          externalOverride = committed + "\n<!-- external edit -->\n";
+          writeFileSync(trackerPath, externalOverride, "utf8");
+          throw new Error("Simulated ledger failure after external edit");
+        },
+      }),
+    ).rejects.toMatchObject({ status: 500, code: "partial_commit" });
+
+    expect(readFileSync(trackerPath, "utf8")).toBe(externalOverride);
+  });
+
+  it("recovers an interrupted two-file commit from .applications-tx.json on the next locked write", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+
+    const { createHash } = await import("node:crypto");
+    const sha = createHash("sha256").update(Buffer.from(committed, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: sha,
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+      }),
+      "utf8",
+    );
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Follow-up note" },
+    });
+
+    const ledger = readFileSync(ledgerPath, "utf8");
+    expect(ledger).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+    expect(() => readFileSync(journalPath, "utf8")).toThrow();
+  });
+
+  it("refuses to erase a legacy status annotation when the tracker table has no Notes column", async () => {
+    const noNotesTracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report |",
+      "|---|------|---------|------|-------|--------|-----|--------|",
+      "| 1 | 2026-11-01 | Legacy Co | Engineer | 4.0/5 | Evaluated 2026-11-02 referred by Sam | no | - |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: noNotesTracker });
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Applied" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "missing_column" });
+
+    expect(readFileSync(trackerPath, "utf8")).toBe(noNotesTracker);
+  });
+
+  it("does not write workspace paths into shared lock owner.json metadata", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const lockDir = computeTrackerLockDir(trackerPath, {}, engineDir);
+    let capturedOwner = "";
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Check lock owner" },
+      onBeforeTrackerWrite: () => {
+        capturedOwner = readFileSync(join(lockDir, "owner.json"), "utf8");
+      },
+    });
+
+    expect(capturedOwner).toContain('"source": "web"');
+    expect(capturedOwner).not.toContain(dataRoot);
+    expect(capturedOwner).not.toContain("applications.md");
   });
 });

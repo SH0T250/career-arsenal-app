@@ -20,6 +20,6 @@
     { "text": "Capacity", "caseSensitive": false }
   ],
   "brandPhrases": ["career-ops", "career ops"],
-  "brandAllowTokens": ["CAREER_OPS_", ".career-ops-", "career-ops-merge-tracker-"],
+  "brandAllowTokens": ["CAREER_OPS_", ".career-ops-"],
   "extraPersonalTokens": []
 }

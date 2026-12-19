@@ -73,7 +73,7 @@ Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server
 - **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
 - **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Overview page, the Applications list, and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
 - **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
-- **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
+- **Local API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, `PATCH /api/applications/detail` writes status and notes edits back to your workspace files, and `GET /api/events` streams live change notices.
 - **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
 
 ![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)

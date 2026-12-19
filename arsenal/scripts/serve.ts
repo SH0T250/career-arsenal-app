@@ -42,8 +42,8 @@ try {
   process.exit(1);
 }
 
-const syncWorkspace = (): void => {
-  if (!workspaceDb.db.isOpen) return;
+const syncWorkspace = (): boolean => {
+  if (!workspaceDb.db.isOpen) return false;
   try {
     const result = syncApplications(workspaceDb.db, {
       dataRoot: config.dataRoot,
@@ -53,10 +53,13 @@ const syncWorkspace = (): void => {
       console.error(
         `Applications index sync could not read the workspace${result.errorCode ? ` (${result.errorCode})` : ""}; keeping the last good index.`,
       );
+      return false;
     }
+    return true;
   } catch (error) {
     const code = systemCode(error);
     console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
+    return false;
   }
 };
 
@@ -95,13 +98,38 @@ function trackerWatchTargets(
 }
 
 const trackerWatch = trackerWatchTargets(config.dataRoot, config.engineDir);
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+const clearSyncRetry = (): void => {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+};
+const reconcileAndBroadcast = (attempt = 0): void => {
+  clearSyncRetry();
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  if (syncWorkspace()) {
+    liveHub.broadcastRefresh();
+    return;
+  }
+  if (attempt < 3) {
+    retryTimer = setTimeout(
+      () => {
+        retryTimer = null;
+        reconcileAndBroadcast(attempt + 1);
+      },
+      250 * (attempt + 1),
+    );
+    retryTimer.unref?.();
+  }
+};
+
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
   extraDirs: trackerWatch.dirs,
   extraRootFiles: trackerWatch.rootFiles,
   onChange: () => {
-    syncWorkspace();
-    liveHub.broadcastRefresh();
+    reconcileAndBroadcast(0);
   },
 });
 
@@ -130,6 +158,7 @@ const server = await startServer({
     }),
   }),
   onBeforeClose: () => {
+    clearSyncRetry();
     watcher.close();
     liveHub.close();
   },
