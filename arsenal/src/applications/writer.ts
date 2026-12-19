@@ -428,7 +428,11 @@ function verifyParentAndTargetSafe(
         "Target file grew past the 16 MB workspace limit during write.",
       );
     }
-    const currentBytes = readFileSync(finalTarget);
+    const currentBytes = readConfinedRegularFileDetails(
+      dataRoot,
+      finalTarget,
+      MAX_TRACKER_BYTES,
+    ).buffer;
     if (Buffer.compare(currentBytes, expectedTarget.content) !== 0) {
       throw new ApplicationWriteError(
         409,
@@ -455,6 +459,8 @@ function verifyParentAndTargetSafe(
 
 interface StagedTempFile {
   tmpPath: string;
+  /** Identity and bytes of the file this writer staged, checked again before rename. */
+  stagedIdentity: { dev: bigint; ino: bigint; content: Buffer };
   targetName: string;
   parent: VerifiedParent;
   expectedTarget: ExpectedTargetIdentity | null;
@@ -529,6 +535,7 @@ function stageTempFileConfined(options: {
     fd = null;
     return {
       tmpPath,
+      stagedIdentity: { dev: fdStat.dev, ino: fdStat.ino, content: data },
       targetName,
       parent: options.parent,
       expectedTarget: options.expectedTarget,
@@ -714,12 +721,34 @@ function commitStagedTemp(options: {
       // redirect the rename (see anchorParentDir).
       withAnchoredParentDir(staged.parent, (dirPath) => {
         const anchoredTmp = join(dirPath, tmpName);
-        const tmpLstat = lstatSync(anchoredTmp);
+        const tmpLstat = lstatSync(anchoredTmp, { bigint: true });
         if (tmpLstat.isSymbolicLink() || !tmpLstat.isFile()) {
           throw new ApplicationWriteError(
             409,
             "workspace_error",
             "Staged temp file failed confinement check before rename.",
+          );
+        }
+        const expectedStaged = staged.stagedIdentity;
+        if (
+          expectedStaged.ino !== 0n &&
+          tmpLstat.ino !== 0n &&
+          (tmpLstat.dev !== expectedStaged.dev || tmpLstat.ino !== expectedStaged.ino)
+        ) {
+          throw new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Staged temp file was replaced before rename.",
+          );
+        }
+        if (
+          tmpLstat.size !== BigInt(expectedStaged.content.length) ||
+          Buffer.compare(readFileSync(anchoredTmp), expectedStaged.content) !== 0
+        ) {
+          throw new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Staged temp file changed before rename.",
           );
         }
         renameSync(anchoredTmp, join(dirPath, staged.targetName));
@@ -872,6 +901,20 @@ export function computeTrackerLockDir(
 }
 
 const TX_JOURNAL_NAME = ".applications-tx.json";
+const TX_JOURNAL_ALT_NAME = ".applications-tx.alt.json";
+
+/**
+ * Journal file name beside the tracker. A configured tracker (or its ledger)
+ * may itself be named .applications-tx.json, so the journal moves to an
+ * alternate name whenever the default name is one of those source files.
+ */
+function journalNameFor(trackerPath: string): string {
+  const taken = [basename(trackerPath), basename(resolveStatusLogPath(trackerPath))].map((n) =>
+    process.platform === "win32" ? n.toLowerCase() : n,
+  );
+  return taken.includes(TX_JOURNAL_NAME) ? TX_JOURNAL_ALT_NAME : TX_JOURNAL_NAME;
+}
+
 const STAGED_LEDGER_TMP_RE = /^\.[A-Za-z0-9._-]+\.\d+\.[0-9a-f-]{36}\.tmp$/;
 const MAX_JOURNAL_BYTES = 16_384;
 function isValidLedgerRow(row: string): boolean {
@@ -916,6 +959,7 @@ function writeIntentJournal(options: {
   dataRoot: string;
   engineDir: string;
   parent: VerifiedParent;
+  journalName: string;
   trackerSha256: string;
   targetAlias: string;
   trackerLineSha256: string;
@@ -924,9 +968,9 @@ function writeIntentJournal(options: {
   beforeLedgerBytesLen: number;
   afterLedgerSha256: string;
   stagedLedgerName: string;
-}): string {
-  const journalPath = join(options.parent.parentRealPath, TX_JOURNAL_NAME);
-  let existingTarget: ExpectedTargetIdentity | null = null;
+}) {
+  const journalPath = join(options.parent.parentRealPath, options.journalName);
+  const existingTarget: ExpectedTargetIdentity | null = null;
   try {
     const st = lstatSync(journalPath, { bigint: true });
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -936,7 +980,11 @@ function writeIntentJournal(options: {
         "Transaction journal path is not a regular file.",
       );
     }
-    existingTarget = { dev: st.dev, ino: st.ino, content: readFileSync(journalPath) };
+    throw new ApplicationWriteError(
+      409,
+      "recovery_pending",
+      "A transaction intent journal already exists; refusing to replace it.",
+    );
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
@@ -979,10 +1027,18 @@ function writeIntentJournal(options: {
     cleanupStagedTemp(staged);
     throw error;
   }
-  return journalPath;
+  const installed = lstatSync(journalPath, { bigint: true });
+  return {
+    path: journalPath,
+    identity: { dev: installed.dev, ino: installed.ino, content: Buffer.from(payload, "utf8") },
+  };
 }
 
-function unlinkQuietly(parent: VerifiedParent, filePath: string): void {
+function unlinkQuietly(
+  parent: VerifiedParent,
+  filePath: string,
+  expected?: { dev: bigint; ino: bigint; content: Buffer },
+): void {
   try {
     const name = basename(filePath);
     assertPlainChildName(name);
@@ -991,8 +1047,20 @@ function unlinkQuietly(parent: VerifiedParent, filePath: string): void {
     // redirecting the unlink to a same-named file elsewhere.
     withAnchoredParentDir(parent, (dirPath) => {
       const child = join(dirPath, name);
-      const cst = lstatSync(child);
+      const cst = lstatSync(child, { bigint: true });
       if (cst.isSymbolicLink() || !cst.isFile()) return;
+      if (expected !== undefined) {
+        // Only delete the exact file this operation wrote or read.
+        if (
+          expected.ino !== 0n &&
+          cst.ino !== 0n &&
+          (cst.dev !== expected.dev || cst.ino !== expected.ino)
+        ) {
+          return;
+        }
+        if (cst.size !== BigInt(expected.content.length)) return;
+        if (Buffer.compare(readFileSync(child), expected.content) !== 0) return;
+      }
       unlinkSync(child);
     });
   } catch {
@@ -1011,7 +1079,7 @@ function recoverInterruptedTransaction(options: {
   trackerPath: string;
   trackerParentReal: string;
 }): void {
-  const journalPath = join(options.trackerParentReal, TX_JOURNAL_NAME);
+  const journalPath = join(options.trackerParentReal, journalNameFor(options.trackerPath));
   let journalParent: VerifiedParent;
   try {
     const parentReal = realpathSync.native(options.trackerParentReal);
@@ -1047,12 +1115,15 @@ function recoverInterruptedTransaction(options: {
     throw error;
   }
   let journalBytes: Buffer;
+  let journalIdentity: { dev: bigint; ino: bigint; content: Buffer } | undefined;
   try {
     const st = lstatSync(journalPath);
     if (st.isSymbolicLink() || !st.isFile() || st.size > 16_384) {
       return;
     }
     journalBytes = readFileSync(journalPath);
+    const jid = lstatSync(journalPath, { bigint: true });
+    journalIdentity = { dev: jid.dev, ino: jid.ino, content: journalBytes };
   } catch (error) {
     if (isMissing(error)) return;
     throw error;
@@ -1062,11 +1133,11 @@ function recoverInterruptedTransaction(options: {
   try {
     parsed = txJournalSchema.safeParse(JSON.parse(journalBytes.toString("utf8")));
   } catch {
-    unlinkQuietly(journalParent, journalPath);
+    unlinkQuietly(journalParent, journalPath, journalIdentity);
     return;
   }
   if (!parsed.success) {
-    unlinkQuietly(journalParent, journalPath);
+    unlinkQuietly(journalParent, journalPath, journalIdentity);
     return;
   }
 
@@ -1083,30 +1154,22 @@ function recoverInterruptedTransaction(options: {
   );
   const trackerText = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
   const trackerPlainLines = splitPreservingEol(trackerText).map((seg) => seg.text);
-  let trackerOutcome: "committed" | "not_committed" | "unresolved" =
+  let trackerOutcome: "committed" | "unresolved" =
     sha256Hex(trackerDetails.buffer) === journal.trackerSha256 ? "committed" : "unresolved";
   if (trackerOutcome !== "committed" && journal.targetAlias !== undefined) {
     const { rows: parsedRows } = extractTrackerTableRows(trackerPlainLines);
     const matchedRow = parsedRows.find((r) => r.alias === journal.targetAlias);
     if (matchedRow !== undefined) {
-      const parts = journal.ledgerRow.split("\t");
-      const expectedFromState = parts[2] ?? "";
-      const expectedToState = parts[3] ?? "";
       const lineDigestMatches =
         journal.trackerLineSha256 !== undefined &&
         sha256Hex(Buffer.from(trackerPlainLines[matchedRow.lineIdx] ?? "", "utf8")) ===
           journal.trackerLineSha256;
-      const states = loadCanonicalStates(options.engineDir);
-      const rowState = resolveCanonicalState(matchedRow.statusRaw, states);
-      const rowLabel = rowState === null ? "-" : rowState.label;
-      if (lineDigestMatches || (expectedToState.length > 0 && rowLabel === expectedToState)) {
-        // The committed row is intact, or a later edit changed other cells but
-        // left the committed status in place.
+      // Only durable evidence decides the outcome: the committed tracker bytes
+      // or the committed target line. The row's current status is not proof,
+      // because a later CLI edit can independently reach either status. Any
+      // other state stays unresolved and keeps the intent journal.
+      if (lineDigestMatches) {
         trackerOutcome = "committed";
-      } else if (expectedFromState.length > 0 && rowLabel === expectedFromState) {
-        // The row still shows the pre-edit status, so the tracker rename never
-        // landed (or was rolled back). Nothing to replay.
-        trackerOutcome = "not_committed";
       }
     }
   }
@@ -1234,7 +1297,7 @@ function recoverInterruptedTransaction(options: {
       // Already cleaned up.
     }
   }
-  unlinkQuietly(journalParent, journalPath);
+  unlinkQuietly(journalParent, journalPath, journalIdentity);
 }
 
 /** True when the configured tracker path is confined inside dataRoot and not protected. */
@@ -1270,15 +1333,25 @@ export async function recoverPendingApplicationTransaction(options: {
   engineDir: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
-  if (!isWorkspaceTrackerWritable(options)) return;
+  // Unlike the writable preflight, transient filesystem errors propagate so the
+  // server's retry coordinator can try recovery again instead of assuming there
+  // is nothing to recover.
   const trackerRes = resolveConfinedTrackerPath({
     dataRoot: options.dataRoot,
     engineDir: options.engineDir,
     ...(options.env ? { env: options.env } : {}),
   });
   if (trackerRes.kind !== "ok" || !trackerRes.exists) return;
+  {
+    const realPath = realpathSync.native(trackerRes.path);
+    if (!isReallyInsideDataRoot(options.dataRoot, realPath)) return;
+    assertNotProtectedTarget(options.engineDir, realPath);
+    const configuredParentReal = realpathSync.native(dirname(resolve(trackerRes.path)));
+    const realParent = realpathSync.native(dirname(realPath));
+    if (!isSamePath(configuredParentReal, realParent)) return;
+  }
   const trackerParentReal = realpathSync.native(dirname(realpathSync.native(trackerRes.path)));
-  const journalPath = join(trackerParentReal, TX_JOURNAL_NAME);
+  const journalPath = join(trackerParentReal, journalNameFor(trackerRes.path));
   try {
     lstatSync(journalPath);
   } catch (error) {
@@ -1712,7 +1785,10 @@ export async function updateApplicationFile(
     let stagedTracker: StagedTempFile | null = null;
     let stagedLedger: StagedTempFile | null = null;
     let stagedRollback: StagedTempFile | null = null;
-    let journalPath: string | null = null;
+    let journal: {
+      path: string;
+      identity: { dev: bigint; ino: bigint; content: Buffer };
+    } | null = null;
     const updatedTrackerBytes =
       trackerChanged && updatedTracker !== null ? Buffer.from(updatedTracker, "utf8") : null;
     try {
@@ -1775,7 +1851,10 @@ export async function updateApplicationFile(
         updatedTrackerBytes !== null &&
         pendingLedgerRow !== null
       ) {
-        const pendingJournalPath = join(trackerParent.parentRealPath, TX_JOURNAL_NAME);
+        const pendingJournalPath = join(
+          trackerParent.parentRealPath,
+          journalNameFor(trackerDetails.realPath),
+        );
         let pendingJournalExists = false;
         try {
           lstatSync(pendingJournalPath);
@@ -1787,13 +1866,14 @@ export async function updateApplicationFile(
           throw new ApplicationWriteError(
             409,
             "recovery_pending",
-            "An earlier interrupted status change could not be recovered automatically. Inspect .applications-tx.json in the tracker folder before saving another status change.",
+            "An earlier interrupted status change could not be recovered automatically. Inspect the transaction journal in the tracker folder before saving another status change.",
           );
         }
-        journalPath = writeIntentJournal({
+        journal = writeIntentJournal({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
           parent: trackerParent,
+          journalName: journalNameFor(trackerDetails.realPath),
           trackerSha256: sha256Hex(updatedTrackerBytes),
           targetAlias: target.alias,
           trackerLineSha256: sha256Hex(Buffer.from(segments[target.lineIdx]!.text, "utf8")),
@@ -1835,9 +1915,9 @@ export async function updateApplicationFile(
           });
           stagedLedger = null;
           statusLogged = true;
-          if (journalPath !== null) {
-            unlinkQuietly(trackerParent, journalPath);
-            journalPath = null;
+          if (journal !== null) {
+            unlinkQuietly(trackerParent, journal.path, journal.identity);
+            journal = null;
           }
         } catch (ledgerError) {
           if (stagedRollback !== null) {
@@ -1848,9 +1928,9 @@ export async function updateApplicationFile(
                 staged: stagedRollback,
               });
               stagedRollback = null;
-              if (journalPath !== null) {
-                unlinkQuietly(trackerParent, journalPath);
-                journalPath = null;
+              if (journal !== null) {
+                unlinkQuietly(trackerParent, journal.path, journal.identity);
+                journal = null;
               }
             } catch {
               throw new ApplicationWriteError(

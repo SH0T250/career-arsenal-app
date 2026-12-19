@@ -107,6 +107,44 @@ const clearSyncRetry = (): void => {
   }
 };
 let recoveryPending = false;
+let recoveryInFlight = false;
+let recoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let recoveryAttempt = 0;
+const scheduleRecoveryRetry = (): void => {
+  if (recoveryRetryTimer !== null) return;
+  const delayMs = Math.min(250 * 2 ** Math.min(recoveryAttempt, 5), 5_000);
+  recoveryAttempt += 1;
+  recoveryRetryTimer = setTimeout(() => {
+    recoveryRetryTimer = null;
+    runRecovery();
+  }, delayMs);
+  recoveryRetryTimer.unref?.();
+};
+// Recovery runs independently of the index sync, so a recovery that keeps
+// failing never stops SQLite from following applications.md on disk.
+const runRecovery = (): void => {
+  if (!recoveryPending || recoveryInFlight) return;
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  recoveryPending = false;
+  recoveryInFlight = true;
+  recoverPendingApplicationTransaction({
+    dataRoot: config.dataRoot,
+    engineDir: config.engineDir,
+  }).then(
+    () => {
+      recoveryInFlight = false;
+      recoveryAttempt = 0;
+      reconcileAndBroadcast(0);
+    },
+    (error: unknown) => {
+      recoveryInFlight = false;
+      recoveryPending = true;
+      const code = systemCode(error);
+      console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+      scheduleRecoveryRetry();
+    },
+  );
+};
 const scheduleSyncRetry = (attempt: number): void => {
   const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
   retryTimer = setTimeout(() => {
@@ -118,23 +156,6 @@ const scheduleSyncRetry = (attempt: number): void => {
 const reconcileAndBroadcast = (attempt = 0): void => {
   clearSyncRetry();
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
-  if (recoveryPending) {
-    // Recovery is asynchronous (shared CLI lock); rerun the reconcile when it settles.
-    recoveryPending = false;
-    recoverPendingApplicationTransaction({
-      dataRoot: config.dataRoot,
-      engineDir: config.engineDir,
-    }).then(
-      () => reconcileAndBroadcast(attempt),
-      (error: unknown) => {
-        recoveryPending = true;
-        const code = systemCode(error);
-        console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
-        scheduleSyncRetry(attempt);
-      },
-    );
-    return;
-  }
   if (syncWorkspace()) {
     liveHub.broadcastRefresh();
     return;
@@ -165,8 +186,11 @@ try {
 
 // Initial index build before accepting HTTP traffic. If it fails, keep retrying
 // with capped backoff through the same coordinator the watcher uses.
-if (recoveryPending || !syncWorkspace()) {
+if (!syncWorkspace()) {
   reconcileAndBroadcast(0);
+}
+if (recoveryPending) {
+  scheduleRecoveryRetry();
 }
 
 const server = await startServer({

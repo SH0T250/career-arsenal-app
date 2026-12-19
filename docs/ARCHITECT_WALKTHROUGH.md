@@ -869,6 +869,16 @@ The front page on GitHub should show the app as it is today, and the first relea
 - **Editor refresh:** Refreshes queued during a save or an initial load also use the stable row key. When a background refresh by alias returns not found and the row was opened by its bare number, the editor retries with the bare number, so an external edit to identity fields such as company or role does not show a false not-found state. When a live update disables the focused Status or Save control, focus moves to an available editor control.
 - **Demo safety:** The README quick start creates a new temporary demo copy on every launch, so repeating it never reuses an edited copy.
 
+#### Review fixes (Round 9)
+
+- **Crash recovery evidence:** Recovery decides only from durable evidence: the committed tracker bytes or the committed target line digest. The row's current status is never treated as proof, because a later CLI edit can independently reach either status. Any other state keeps the intent journal for inspection, and a later status change is refused with `409 recovery_pending` until it is resolved. Tests that previously expected status-based replay or discard now expect the journal to be kept.
+- **Journal file safety:** A new intent journal is only published when no journal exists, so an intent that appears between checks is never replaced. Cleanup deletes the journal only when it is still the same file (device, inode, and exact bytes) that recovery read or the writer installed. When a configured tracker or its ledger is itself named `.applications-tx.json`, the journal uses `.applications-tx.alt.json` instead, which git also ignores.
+- **Final write verification:** The target file is re-read through the bounded, descriptor-checked confined reader. Before rename, the staged temp file must still be the file this writer staged, with the same identity and bytes.
+- **Table detection:** Lines without a leading pipe that still contain pipes, such as a `--- | ---` delimiter or a body row, keep an unrelated table's state, so full-width numbered rows in that table are never editable applications.
+- **Startup and watcher recovery:** Recovery retries run in their own capped-backoff loop, separate from the index sync, so a recovery that keeps failing never stops SQLite from following `applications.md`. Transient filesystem errors during the recovery preflight are reported as failures so recovery is retried.
+- **Editor refresh and focus:** A refresh queued during **Discard draft & reload** is replayed based on the route id captured when the reload started. Background refreshes only move focus when a disabled control lost it, and leave focus on the document body alone.
+- **README:** The alternate-port example keeps the disposable demo copy.
+
 ### Why
 
 Before this change, Applications was read-only in the browser and users had to switch to a terminal or text editor to move a role forward or jot down notes. Editing directly in the detail panel makes the War Room usable every day while keeping the plain Markdown and TSV files as the single source of truth.

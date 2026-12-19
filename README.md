@@ -54,8 +54,8 @@ On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=...` prefix applies to that 
 To use a port other than 7777, set `PORT` in the shell before you run `npm start`:
 
 ```bash
-# Linux, macOS, and Git Bash
-PORT=8080 npm start
+# Linux, macOS, and Git Bash, reusing the disposable demo copy from the quick start
+CAREER_OPS_ROOT="$DEMO_COPY" PORT=8080 npm start
 ```
 
 ```powershell

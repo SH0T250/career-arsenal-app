@@ -1150,7 +1150,7 @@ describe("round 7 recovery and confinement hardening", () => {
     expect(readFileSync(trackerPath, "utf8")).toBe(thirdState);
   });
 
-  it("replays the ledger append when a later edit changed notes but kept the committed status", async () => {
+  it("keeps the intent journal when a later edit changed notes, since the row status is not proof", async () => {
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
     const original = readFileSync(trackerPath, "utf8");
     const committed = original.replace("| Applied |", "| Interview |");
@@ -1178,11 +1178,11 @@ describe("round 7 recovery and confinement hardening", () => {
 
     await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
 
-    expect(() => readFileSync(journalPath, "utf8")).toThrow();
-    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+    expect(readFileSync(journalPath, "utf8")).toContain('"version":1');
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
   });
 
-  it("drops the intent without appending when the row still shows the pre-edit status", async () => {
+  it("keeps the intent journal when the row still shows the pre-edit status, since that is not proof", async () => {
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
     const original = readFileSync(trackerPath, "utf8");
     const committed = original.replace("| Applied |", "| Interview |");
@@ -1204,7 +1204,7 @@ describe("round 7 recovery and confinement hardening", () => {
 
     await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
 
-    expect(() => readFileSync(journalPath, "utf8")).toThrow();
+    expect(readFileSync(journalPath, "utf8")).toContain('"version":1');
     expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
   });
 
@@ -1344,5 +1344,51 @@ describe("round 8 review fixes", () => {
     });
     expect(readFileSync(oddTracker, "utf8")).toBe(before);
     expect(base.length).toBeGreaterThan(0);
+  });
+});
+
+describe("round 9 review fixes", () => {
+  it("ignores full-width numbered rows in unrelated tables whose delimiter omits outer pipes", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+      "# | Date | Company | Role | Score | Status | PDF | Report | Notes",
+      "--- | --- | --- | --- | --- | --- | --- | --- | ---",
+      "| 88 | 2026-11-01 | Other Co | Engineer | 4.2/5 | Applied | no | - | Other |",
+      "89 | 2026-11-01 | Other Co | Engineer | 4.2/5 | Applied | no | - | Other",
+      "| 90 | 2026-11-01 | Other Co | Engineer | 4.2/5 | Applied | no | - | Other |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+    for (const id of ["88", "89", "90"]) {
+      await expect(
+        updateApplicationFile({
+          dataRoot,
+          engineDir,
+          env: {},
+          input: { id, status: "Interview" },
+        }),
+      ).rejects.toMatchObject({ status: 404, code: "not_found" });
+    }
+    expect(readFileSync(trackerPath, "utf8")).toBe(tracker);
+  });
+
+  it("allows status edits when the configured tracker is named .applications-tx.json", async () => {
+    const { dataRoot } = makeTempWorkspace({ seedDemo: true });
+    const oddTracker = join(dataRoot, "data", ".applications-tx.json");
+    writeFileSync(oddTracker, readFileSync(join(dataRoot, "data", "applications.md"), "utf8"));
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: { CAREER_OPS_TRACKER: oddTracker },
+      input: { id: "1", status: "Interview" },
+    });
+    expect(readFileSync(oddTracker, "utf8")).toContain("| Interview |");
+    expect(readFileSync(join(dataRoot, "data", "status-log.tsv"), "utf8")).toContain("1\t");
+    expect(() =>
+      readFileSync(join(dataRoot, "data", ".applications-tx.alt.json"), "utf8"),
+    ).toThrow();
   });
 });

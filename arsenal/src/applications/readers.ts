@@ -780,6 +780,12 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         inUnrelatedTable = true;
         continue;
       }
+      // Body or delimiter lines of an unrelated table may omit the leading
+      // pipe (for example "--- | ---" or "77 | 3"). Keep that table's state
+      // until a line without any pipe ends it.
+      if (inUnrelatedTable && trimmedLine.includes("|")) {
+        continue;
+      }
       if (hasTrackerHeader) inTrackerTable = false;
       inUnrelatedTable = false;
       continue;

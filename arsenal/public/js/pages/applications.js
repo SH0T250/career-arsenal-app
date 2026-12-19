@@ -1182,8 +1182,11 @@ export function mountApplications(doc, options = {}) {
   }
 
   /** Restores keyboard focus to the first enabled editor control if focus was displaced. */
-  function focusEditorFallback() {
+  function focusEditorFallback(/** @type {{ onlyIfDisabled?: boolean }} */ options = {}) {
     const active = doc.activeElement;
+    // After a background refresh, only recover focus that a disabled control
+    // lost. Focus resting on the document body is left alone.
+    if (options.onlyIfDisabled === true && (active === null || active === doc.body)) return;
     const displaced =
       active === null ||
       active === doc.body ||
@@ -1363,6 +1366,7 @@ export function mountApplications(doc, options = {}) {
     reloadingLatest = true;
     editError = null;
     syncEditControls();
+    const routeIdAtReload = selectedId;
     let id = backgroundDetailId() ?? selectedId;
     const { seq, signal } = detailGuard.next();
     try {
@@ -1434,12 +1438,12 @@ export function mountApplications(doc, options = {}) {
       if (
         pendingBackgroundDetailRefresh &&
         !destroyed &&
-        selectedId === id &&
+        selectedId === routeIdAtReload &&
         !selectedInvalid &&
         !foregroundDetailInFlight
       ) {
         pendingBackgroundDetailRefresh = false;
-        void loadDetail(backgroundDetailId() ?? id, { background: true });
+        void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
       }
     }
   }
@@ -2256,7 +2260,7 @@ export function mountApplications(doc, options = {}) {
             editIdentityLost = true;
             announceEditStatus(editConflictMessage);
             syncEditControls();
-            focusEditorFallback();
+            focusEditorFallback({ onlyIfDisabled: true });
           }
           return;
         }
@@ -2304,7 +2308,7 @@ export function mountApplications(doc, options = {}) {
           editIdentityLost = true;
           announceEditStatus(editConflictMessage);
           syncEditControls();
-          focusEditorFallback();
+          focusEditorFallback({ onlyIfDisabled: true });
         }
         return;
       }
@@ -2342,7 +2346,7 @@ export function mountApplications(doc, options = {}) {
         // Keep the user's unsaved form inputs and cursor intact; surface conflict notice if disk changed.
         syncEditControls();
         // A capability change can disable the focused Status or Save control.
-        focusEditorFallback();
+        focusEditorFallback({ onlyIfDisabled: true });
         return;
       }
       renderedDetailSnapshot = nextSnapshot;

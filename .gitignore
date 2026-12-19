@@ -54,6 +54,7 @@ arsenal/guard.local.json
 # Last in the file so the demo/ re-includes above cannot bring it back.
 .arsenal/
 .applications-tx.json
+.applications-tx.alt.json
 *.db-wal
 *.db-shm
 *.db-journal
