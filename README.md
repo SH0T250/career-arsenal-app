@@ -45,7 +45,7 @@ Open [http://127.0.0.1:7777](http://127.0.0.1:7777) and choose **Applications** 
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
-On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo. To use a port other than 7777, set `PORT` in the shell before you run `npm start`, for example `PORT=8080 npm start` on Linux, macOS, and Git Bash, or `$env:PORT = "8080"` in PowerShell. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
+On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo. To use a port other than 7777, set `PORT` in the shell before you run `npm start`, for example `CAREER_OPS_ROOT=../demo PORT=8080 npm start` on Linux, macOS, and Git Bash, then open `http://127.0.0.1:8080`, or `$env:PORT = "8080"` in PowerShell. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
 
 > One-line installers and packaged downloads come with the first tagged release.
 
@@ -54,7 +54,7 @@ On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to t
 ## What works today
 
 - **Applications page.** Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.
-- **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its evaluation report when one exists. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
+- **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
 - **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Applications list and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
 - **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
 - **Overview.** The War Room shell is in place. The pipeline summary and next actions arrive in a later pull request.
@@ -70,10 +70,10 @@ On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to t
 ## Why local-first
 
 - **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
-- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in a git-ignored `.arsenal/` folder, and it can always be rebuilt from the files.
+- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in an `.arsenal/` folder that this repository ignores, and it can always be rebuilt from the files.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
 - **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up, and they send nothing to a hosted service.
-- **Private by default.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in `.gitignore`, but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+- **Keep it private.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in `.gitignore`, but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
 
 ---
 
