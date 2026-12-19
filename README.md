@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge"></a>
-  <img alt="Node.js 22.18 or newer" src="https://img.shields.io/badge/Node.js-22.18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white">
+  <img alt="Node.js 22.18 to 22.x or 24 and newer" src="https://img.shields.io/badge/Node.js-22.18%20to%2022.x%20%7C%2024%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge"></a>
 </p>
 
@@ -43,7 +43,9 @@ npm start
 
 Open [http://127.0.0.1:7777](http://127.0.0.1:7777) and choose **Applications** in the left rail. Press Ctrl+C to stop.
 
-To use your own workspace instead, leave out `CAREER_OPS_ROOT` or point it at your folder. Set `PORT` to use a port other than 7777. See `.env.example`.
+To use your own workspace instead, point `CAREER_OPS_ROOT` at a folder outside this clone. Keep real job search files outside the repository, because the git ignore rules for user data cover the repository root, not every folder inside it.
+
+The demo setting stays in the shell until you close it. To clear it, run `unset CAREER_OPS_ROOT` on Linux, macOS, or Git Bash, or `Remove-Item Env:CAREER_OPS_ROOT` in PowerShell. Set `PORT` the same way to use a port other than 7777. The server reads these settings from the shell. It does not read a `.env` file, so `.env.example` is only a list of the names.
 
 > One-line installers and packaged downloads come with the first tagged release.
 
@@ -53,10 +55,10 @@ To use your own workspace instead, leave out `CAREER_OPS_ROOT` or point it at yo
 
 - **Applications page.** Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.
 - **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its evaluation report when one exists. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
-- **Live updates.** When a workspace file changes on disk, the open tab refreshes in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
+- **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Applications list and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
 - **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
 - **Overview.** The War Room shell is in place. The pipeline summary and next actions arrive in a later pull request.
-- **Read-only API.** `GET /api/applications`, `GET /api/applications/detail`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
+- **Read-only API.** `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
 - **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
 
 ![Career Arsenal War Room Settings page with six accent colors](docs/assets/war-room-settings.png)
@@ -70,8 +72,8 @@ To use your own workspace instead, leave out `CAREER_OPS_ROOT` or point it at yo
 - **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
 - **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in a git-ignored `.arsenal/` folder, and it can always be rebuilt from the files.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
-- **No accounts and no paid API keys.** Nothing to sign up for, and nothing is sent to a hosted service.
-- **Private by default.** Real resumes, trackers, databases, and `.env` files are ignored by git. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+- **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up, and they send nothing to a hosted service.
+- **Private by default.** At the repository root, real resumes, trackers, databases, and `.env` files are ignored by git. Keep your real workspace outside the clone. `demo/` is tracked, so it holds fictional data only. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
 
 ---
 
@@ -92,12 +94,13 @@ npm run test:e2e
 
 The first line downloads Chromium. On a fresh Linux machine, use `npx playwright install --with-deps chromium` to add the system libraries too.
 
-The imported engine lives in `engine/`. To run it against the fictional demo:
+The imported engine lives in `engine/`. To run it against the fictional demo, then return to the repository root:
 
 ```bash
 cd engine
 npm install --ignore-scripts
 CAREER_OPS_ROOT=../demo node stats.mjs
+cd ..
 ```
 
 If you cloned before the `.gitattributes` file was added (it keeps line endings as LF), commit or stash any local changes first, then run these two commands after pulling, or clone again:

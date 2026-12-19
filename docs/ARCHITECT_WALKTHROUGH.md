@@ -797,7 +797,7 @@ This pull request polishes how the repository looks on GitHub. It changes no app
 - The placeholder picture is replaced by two real screenshots taken from the fictional `demo/` workspace: `docs/assets/war-room-applications.png` (the Applications page with a detail panel open) and `docs/assets/war-room-settings.png` (the Settings page with the six accents). Both were captured at a 1440x900 desktop size with double pixel density, so they stay sharp on high-resolution screens, and both were compressed to stay small.
 - Quick Start now uses `npm ci`, which installs exactly the versions in the lockfile, and shows how to start the app against the demo workspace on Linux, macOS, and Windows PowerShell.
 - New short sections list what works today, why the app is local-first, the project layout, and an honest roadmap. Features that are not built yet are described as coming later.
-- The repository topics on GitHub were set so people can find the project by subject.
+- The repository topics on GitHub are set as part of this polish, outside the code, so people can find the project by subject.
 
 ### Why
 
