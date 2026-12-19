@@ -6,6 +6,7 @@ import type { CanonicalState } from "./engine.ts";
 import {
   APPLICATION_DOC_TYPE,
   META_ISSUE_COUNT,
+  META_AMBIGUOUS_ALIASES,
   META_NO_NOTES_ALIASES,
   META_NO_STATUS_ALIASES,
   META_SYNCED_AT,
@@ -576,8 +577,13 @@ export function queryApplicationDetail(
         url: safeHttpUrl(row.url),
         report,
         historyAmbiguous: duplicate,
-        canEditStatus: !duplicate && !loadAliasSet(db, META_NO_STATUS_ALIASES).has(row.alias),
-        canEditNotes: !loadAliasSet(db, META_NO_NOTES_ALIASES).has(row.alias),
+        canEditStatus:
+          !duplicate &&
+          !loadAliasSet(db, META_AMBIGUOUS_ALIASES).has(row.alias) &&
+          !loadAliasSet(db, META_NO_STATUS_ALIASES).has(row.alias),
+        canEditNotes:
+          !loadAliasSet(db, META_AMBIGUOUS_ALIASES).has(row.alias) &&
+          !loadAliasSet(db, META_NO_NOTES_ALIASES).has(row.alias),
         history: eventRows.map((event) => ({
           date: event.date,
           from: event.from_state,

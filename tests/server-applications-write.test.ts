@@ -236,6 +236,12 @@ describe("PATCH /api/applications/detail", () => {
 
     await sseReady;
 
+    const initialDetailRes = await rawRequest(server.port, {
+      method: "GET",
+      path: "/api/applications/detail?id=1",
+    });
+    const initialDetail = applicationDetailResponseSchema.parse(JSON.parse(initialDetailRes.body));
+
     const patchRes = await rawRequest(server.port, {
       method: "PATCH",
       path: "/api/applications/detail",
@@ -248,8 +254,7 @@ describe("PATCH /api/applications/detail", () => {
         id: "1",
         status: "offer",
         notes: "Verbal offer received | reviewing comp",
-        expectedStatus: "Applied",
-        expectedNotes: "Fictional application. A demo recruiter sent a scheduling note.",
+        expectedRevision: initialDetail.item.revision,
       }),
     });
 
@@ -299,8 +304,7 @@ describe("PATCH /api/applications/detail", () => {
       body: JSON.stringify({
         id: "1",
         status: "Interview",
-        expectedStatus: "Evaluated",
-        expectedNotes: "Fictional application. A demo recruiter sent a scheduling note.",
+        expectedRevision: "000000000000000000000000",
       }),
     });
     expect(conflict.status).toBe(409);
@@ -313,8 +317,7 @@ describe("PATCH /api/applications/detail", () => {
       body: JSON.stringify({
         id: "1",
         notes: "Updated notes",
-        expectedStatus: "Applied",
-        expectedNotes: "Stale notes",
+        expectedRevision: "111111111111111111111111",
       }),
     });
     expect(staleNotes.status).toBe(409);
@@ -327,8 +330,7 @@ describe("PATCH /api/applications/detail", () => {
       body: JSON.stringify({
         id: "999",
         status: "Interview",
-        expectedStatus: "Applied",
-        expectedNotes: "",
+        expectedRevision: "000000000000000000000000",
       }),
     });
     expect(missing.status).toBe(404);

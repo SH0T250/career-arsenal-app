@@ -856,4 +856,94 @@ describe("updateApplicationFile", () => {
     expect(capturedOwner).not.toContain(dataRoot);
     expect(capturedOwner).not.toContain("applications.md");
   });
+
+  it("does not duplicate an already-committed ledger row during crash recovery and ignores invalid stagedLedgerName", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+
+    const existingRow = "1\t2026-12-19\tApplied\tInterview\tweb\t";
+    writeFileSync(ledgerPath, existingRow + "\n", "utf8");
+
+    const { createHash } = await import("node:crypto");
+    const sha = createHash("sha256").update(Buffer.from(committed, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    // Even if stagedLedgerName tries to point at applications.md, schema rejects it and never deletes it.
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: sha,
+        ledgerName: "status-log.tsv",
+        ledgerRow: existingRow,
+        stagedLedgerName: "applications.md",
+      }),
+      "utf8",
+    );
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "No duplicate log" },
+    });
+
+    // Tracker still exists and ledger row was NOT duplicated.
+    expect(readFileSync(trackerPath, "utf8")).toContain("No duplicate log");
+    // Now test a valid journal where the row is ALREADY present in status-log.tsv (trailing tab preserved!).
+    const updatedTracker = readFileSync(trackerPath, "utf8");
+    const updatedSha = createHash("sha256")
+      .update(Buffer.from(updatedTracker, "utf8"))
+      .digest("hex");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: updatedSha,
+        ledgerName: "status-log.tsv",
+        ledgerRow: existingRow,
+      }),
+      "utf8",
+    );
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Still no duplicate" },
+    });
+
+    const ledgerLines = readFileSync(ledgerPath, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(ledgerLines).toEqual([existingRow]);
+  });
+
+  it("ignores tracker-shaped rows inside fenced code blocks and normalizes tabs in notes", async () => {
+    const fencedTracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Real note |",
+      "",
+      "```markdown",
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Example Co | Example | 4.0/5 | Applied | no | - | Example |",
+      "```",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: fencedTracker });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Tab\there" },
+    });
+
+    const updated = readFileSync(trackerPath, "utf8");
+    expect(updated).toContain("| Real Co | Engineer | 4.2/5 | Applied | no | - | Tab here |");
+    expect(updated).toContain("| Example Co | Example | 4.0/5 | Applied | no | - | Example |");
+  });
 });

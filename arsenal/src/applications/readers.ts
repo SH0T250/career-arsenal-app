@@ -702,15 +702,53 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     lines.length > 0 && (lines[0] ?? "").startsWith("\uFEFF")
       ? [(lines[0] ?? "").slice(1), ...lines.slice(1)]
       : lines;
-  const defaultColmap = engineTracker.resolveColumns(normalizedLines);
+  const fenceRe = /^\s*(`{3,}|~{3,})/;
+  const isOutsideFences = (input: readonly string[]): boolean[] => {
+    const outside: boolean[] = [];
+    let fenceChar = "";
+    let fenceLen = 0;
+    for (const rawLine of input) {
+      const m = fenceRe.exec(rawLine);
+      if (fenceChar === "") {
+        if (m?.[1]) {
+          fenceChar = m[1][0]!;
+          fenceLen = m[1].length;
+          outside.push(false);
+          continue;
+        }
+        outside.push(true);
+      } else {
+        outside.push(false);
+        if (
+          m?.[1] &&
+          m[1][0] === fenceChar &&
+          m[1].length >= fenceLen &&
+          rawLine.trim().replaceAll(fenceChar, "") === ""
+        ) {
+          fenceChar = "";
+          fenceLen = 0;
+        }
+      }
+    }
+    return outside;
+  };
+
+  const outsideFences = isOutsideFences(normalizedLines);
+  const unfencedLines = normalizedLines.filter((_, idx) => outsideFences[idx]);
+  const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
-  const hasTrackerHeader = normalizedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
+  const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
   let issueCount = 0;
   const rows: ExtractedTrackerRow[] = [];
 
   for (let i = 0; i < normalizedLines.length; i += 1) {
+    if (!outsideFences[i]) {
+      if (hasTrackerHeader) inTrackerTable = false;
+      inUnrelatedTable = false;
+      continue;
+    }
     const line = normalizedLines[i] ?? "";
     const trimmedLine = line.trim();
     if (!trimmedLine.startsWith("|")) {

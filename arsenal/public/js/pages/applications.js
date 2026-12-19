@@ -1023,6 +1023,7 @@ export function mountApplications(doc, options = {}) {
     editExternalConflict = false;
     editIdentityLost = false;
     editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
+    editLiveRegion.textContent = "";
     editSaveSeq += 1;
     activeEditRefs = null;
   }
@@ -1073,16 +1074,28 @@ export function mountApplications(doc, options = {}) {
       editExternalConflict = false;
       return;
     }
+    const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesDirty = draftNotes !== editBaselineNotes;
+    const capabilityConflict =
+      (statusDirty && item.canEditStatus === false) || (notesDirty && item.canEditNotes === false);
     const changed =
+      capabilityConflict ||
       (rev !== null && editBaselineRevision !== null && rev !== editBaselineRevision) ||
       item.statusRaw !== editBaselineStatusRaw ||
       item.notes !== editBaselineNotes;
     if (changed) {
+      const wasConflict = editExternalConflict;
       pendingDiskDetail = item;
       editExternalConflict = true;
+      editIdentityLost = capabilityConflict;
+      editConflictMessage = capabilityConflict
+        ? "This field can no longer be edited because the tracker layout changed on disk. Your draft is preserved."
+        : "Updated on disk while you were editing. Your draft is preserved.";
+      if (!wasConflict) announceEditStatus(editConflictMessage);
     } else {
       pendingDiskDetail = null;
       editExternalConflict = false;
+      editIdentityLost = false;
     }
   }
 
@@ -1280,11 +1293,31 @@ export function mountApplications(doc, options = {}) {
       }
       announceEditStatus("Saved changes to applications.md.");
       void loadList({ background: true });
+      if (
+        pendingBackgroundDetailRefresh &&
+        !destroyed &&
+        selectedId === targetId &&
+        !selectedInvalid &&
+        !foregroundDetailInFlight
+      ) {
+        pendingBackgroundDetailRefresh = false;
+        void loadDetail(targetId, { background: true });
+      }
     } catch {
       if (destroyed || seq !== editSaveSeq) return;
       editSaving = false;
       editError = "Could not reach the local War Room server.";
       syncEditControls();
+      if (
+        pendingBackgroundDetailRefresh &&
+        !destroyed &&
+        selectedId === targetId &&
+        !selectedInvalid &&
+        !foregroundDetailInFlight
+      ) {
+        pendingBackgroundDetailRefresh = false;
+        void loadDetail(targetId, { background: true });
+      }
     }
   }
 
@@ -2117,7 +2150,7 @@ export function mountApplications(doc, options = {}) {
    * @param {{ background: boolean }} opts
    */
   async function loadDetail(id, opts) {
-    if (opts.background && (foregroundDetailInFlight || reloadingLatest)) {
+    if (opts.background && (foregroundDetailInFlight || reloadingLatest || editSaving)) {
       pendingBackgroundDetailRefresh = true;
       return;
     }
@@ -2148,6 +2181,7 @@ export function mountApplications(doc, options = {}) {
               "This application was removed or renumbered on disk. Your draft is preserved.";
             editExternalConflict = true;
             editIdentityLost = true;
+            announceEditStatus(editConflictMessage);
             syncEditControls();
           }
           return;
@@ -2194,6 +2228,7 @@ export function mountApplications(doc, options = {}) {
             "A different application now uses this tracker number on disk. Your draft is preserved.";
           editExternalConflict = true;
           editIdentityLost = true;
+          announceEditStatus(editConflictMessage);
           syncEditControls();
         }
         return;
@@ -2215,6 +2250,11 @@ export function mountApplications(doc, options = {}) {
       detailError = null;
 
       if (opts.background && nextSnapshot === lastDetailSnapshot) {
+        if (editIdentityLost && editRowKey !== null && incomingKey === editRowKey) {
+          editIdentityLost = false;
+          syncDraftFromDetail(payload.item, false);
+          syncEditControls();
+        }
         return;
       }
       lastDetailSnapshot = nextSnapshot;

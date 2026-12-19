@@ -839,7 +839,7 @@ This pull request prepares the first tagged release, `v0.1.0`. It changes no app
 
 The front page on GitHub should show the app as it is today, and the first release should come with notes that say exactly what it contains.
 
-## PR 18. Applications status and notes editing
+## PR 6b. Applications status and notes editing
 
 ### What changed
 

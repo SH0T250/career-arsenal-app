@@ -14,6 +14,7 @@ export const META_STATES = "applications_states";
 export const META_GENERATION = "applications_generation";
 export const META_NO_STATUS_ALIASES = "applications_no_status_aliases";
 export const META_NO_NOTES_ALIASES = "applications_no_notes_aliases";
+export const META_AMBIGUOUS_ALIASES = "applications_ambiguous_aliases";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -407,6 +408,18 @@ function syncLocked(
       META_NO_NOTES_ALIASES,
       JSON.stringify(snapshot.rows.filter((row) => !row.hasNotesColumn).map((row) => row.alias)),
     );
+    const baseAliasCounts = new Map<string, number>();
+    for (const row of snapshot.rows) {
+      const base = row.alias.split("~").slice(0, 2).join("~");
+      baseAliasCounts.set(base, (baseAliasCounts.get(base) ?? 0) + 1);
+    }
+    const ambiguousAliases = snapshot.rows
+      .filter((row) => {
+        const base = row.alias.split("~").slice(0, 2).join("~");
+        return (baseAliasCounts.get(base) ?? 0) > 1 || /~\d+$/.test(row.alias);
+      })
+      .map((row) => row.alias);
+    setMeta(db, META_AMBIGUOUS_ALIASES, JSON.stringify(ambiguousAliases));
     setMeta(
       db,
       META_STATES,

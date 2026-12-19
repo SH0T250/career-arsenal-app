@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -91,15 +92,9 @@ export const applicationUpdateBodySchema = z
   .refine((data) => data.status !== undefined || data.notes !== undefined, {
     message: "Provide at least status or notes to update.",
   })
-  .refine(
-    (data) =>
-      data.expectedRevision !== undefined ||
-      (data.expectedStatus !== undefined && data.expectedNotes !== undefined),
-    {
-      message:
-        "Provide expectedRevision (or both expectedStatus and expectedNotes) to update safely.",
-    },
-  );
+  .refine((data) => data.expectedRevision !== undefined, {
+    message: "Provide expectedRevision from the loaded application detail to update safely.",
+  });
 
 export type ApplicationUpdateInput = z.infer<typeof applicationUpdateBodySchema>;
 
@@ -144,7 +139,7 @@ export function createWriteQueue(): WriteQueue {
  */
 export function sanitizeTrackerCell(value: string): string {
   return value
-    .replace(/[\r\n]+/g, " ")
+    .replace(/[\r\n\t]+/g, " ")
     .replace(CONTROL_CHARS, "")
     .replace(/\s*\|\s*/g, " / ")
     .trim();
@@ -264,44 +259,65 @@ function isSamePath(a: string, b: string): boolean {
  * repository brand mark (docs/assets/career-arsenal-mark.svg).
  */
 function assertNotProtectedTarget(engineDir: string, realTargetPath: string): void {
+  let realEngine: string;
   try {
-    const realEngine = realpathSync.native(engineDir);
-    if (isInsideRealDirectory(realEngine, realTargetPath)) {
+    realEngine = realpathSync.native(engineDir);
+  } catch {
+    throw new ApplicationWriteError(
+      500,
+      "workspace_error",
+      "Could not verify the protected engine directory; refusing to write.",
+    );
+  }
+  if (isInsideRealDirectory(realEngine, realTargetPath)) {
+    throw new ApplicationWriteError(
+      403,
+      "protected_path",
+      "Refusing to modify files inside the engine directory.",
+    );
+  }
+  const logoCandidate = resolve(realEngine, "..", "docs", "assets", "career-arsenal-mark.svg");
+  let realLogo: string;
+  try {
+    realLogo = realpathSync.native(logoCandidate);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw new ApplicationWriteError(
+      500,
+      "workspace_error",
+      "Could not verify the protected brand asset path; refusing to write.",
+    );
+  }
+  if (isSamePath(realTargetPath, realLogo)) {
+    throw new ApplicationWriteError(
+      403,
+      "protected_path",
+      "Refusing to modify the protected brand asset.",
+    );
+  }
+  try {
+    const targetStat = statSync(realTargetPath, { bigint: true });
+    const logoStat = statSync(realLogo, { bigint: true });
+    if (
+      targetStat.ino !== 0n &&
+      logoStat.ino !== 0n &&
+      targetStat.dev === logoStat.dev &&
+      targetStat.ino === logoStat.ino
+    ) {
       throw new ApplicationWriteError(
         403,
         "protected_path",
-        "Refusing to modify files inside the engine directory.",
+        "Refusing to modify the protected brand asset.",
       );
-    }
-    const logoCandidate = resolve(realEngine, "..", "docs", "assets", "career-arsenal-mark.svg");
-    try {
-      const realLogo = realpathSync.native(logoCandidate);
-      if (isSamePath(realTargetPath, realLogo)) {
-        throw new ApplicationWriteError(
-          403,
-          "protected_path",
-          "Refusing to modify the protected brand asset.",
-        );
-      }
-      const targetStat = statSync(realTargetPath, { bigint: true });
-      const logoStat = statSync(realLogo, { bigint: true });
-      if (
-        targetStat.ino !== 0n &&
-        logoStat.ino !== 0n &&
-        targetStat.dev === logoStat.dev &&
-        targetStat.ino === logoStat.ino
-      ) {
-        throw new ApplicationWriteError(
-          403,
-          "protected_path",
-          "Refusing to modify the protected brand asset.",
-        );
-      }
-    } catch (error) {
-      if (error instanceof ApplicationWriteError) throw error;
     }
   } catch (error) {
     if (error instanceof ApplicationWriteError) throw error;
+    if (isMissing(error)) return;
+    throw new ApplicationWriteError(
+      500,
+      "workspace_error",
+      "Could not verify target identity against protected brand asset; refusing to write.",
+    );
   }
 }
 
@@ -444,6 +460,27 @@ function stageTempFileConfined(options: {
       (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0);
     fd = openSync(tmpPath, flags, options.mode || 0o600);
     created = true;
+    const fdStat = fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Staged temp file is not a regular file.",
+      );
+    }
+    const parentAfterOpen = statSync(realpathSync.native(dir), { bigint: true });
+    if (
+      options.parent.parentIno !== 0n &&
+      parentAfterOpen.ino !== 0n &&
+      (parentAfterOpen.dev !== options.parent.parentDev ||
+        parentAfterOpen.ino !== options.parent.parentIno)
+    ) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Target folder changed while staging temp file.",
+      );
+    }
     let offset = 0;
     while (offset < data.length) {
       offset += writeSync(fd, data, offset, data.length - offset);
@@ -479,6 +516,17 @@ function stageTempFileConfined(options: {
 function cleanupStagedTemp(staged: StagedTempFile | null): void {
   if (!staged) return;
   try {
+    const dirReal = realpathSync.native(staged.parent.parentRealPath);
+    const dirStat = statSync(dirReal, { bigint: true });
+    if (
+      staged.parent.parentIno !== 0n &&
+      dirStat.ino !== 0n &&
+      (dirStat.dev !== staged.parent.parentDev || dirStat.ino !== staged.parent.parentIno)
+    ) {
+      return;
+    }
+    const st = lstatSync(staged.tmpPath);
+    if (st.isSymbolicLink() || !st.isFile()) return;
     unlinkSync(staged.tmpPath);
   } catch {
     // Already renamed or cleaned up.
@@ -650,13 +698,29 @@ export function computeTrackerLockDir(
 }
 
 const TX_JOURNAL_NAME = ".applications-tx.json";
+const STAGED_LEDGER_TMP_RE = /^\.status-log\.tsv\.\d+\.[0-9a-f-]{36}\.tmp$/;
+function isValidLedgerRow(row: string): boolean {
+  if (row.includes("\r") || row.includes("\n")) return false;
+  const parts = row.split("\t");
+  if (parts.length !== 6) return false;
+  const [num, date, from, to, source, note] = parts;
+  if (!num || !/^[1-9]\d{0,15}$/.test(num)) return false;
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  if (!from || !to || source !== "web" || note === undefined) return false;
+  return ![from, to, note].some((field) => CONTROL_CHARS.test(field));
+}
 
 const txJournalSchema = z.object({
   version: z.literal(1),
   trackerSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  trackerLine: z.string().min(1).max(8192).optional(),
   ledgerName: z.literal("status-log.tsv"),
-  ledgerRow: z.string().min(1).max(2048),
-  stagedLedgerName: z.string().min(1).max(255).optional(),
+  ledgerRow: z.string().min(1).max(2048).refine(isValidLedgerRow, "invalid ledger row"),
+  afterLedgerSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  stagedLedgerName: z.string().regex(STAGED_LEDGER_TMP_RE).optional(),
 });
 
 function sha256Hex(bytes: Buffer): string {
@@ -668,7 +732,9 @@ function writeIntentJournal(options: {
   engineDir: string;
   parent: VerifiedParent;
   trackerSha256: string;
+  trackerLine: string;
   ledgerRow: string;
+  afterLedgerSha256: string;
   stagedLedgerName: string;
 }): string {
   const journalPath = join(options.parent.parentRealPath, TX_JOURNAL_NAME);
@@ -689,8 +755,10 @@ function writeIntentJournal(options: {
   const payload = JSON.stringify({
     version: 1,
     trackerSha256: options.trackerSha256,
+    trackerLine: options.trackerLine,
     ledgerName: "status-log.tsv",
     ledgerRow: options.ledgerRow,
+    afterLedgerSha256: options.afterLedgerSha256,
     stagedLedgerName: options.stagedLedgerName,
   });
   const staged = stageTempFileConfined({
@@ -760,57 +828,102 @@ function recoverInterruptedTransaction(options: {
   }
 
   const journal = parsed.data;
-  const stagedPath = journal.stagedLedgerName
-    ? join(options.trackerParentReal, basename(journal.stagedLedgerName))
-    : null;
+  const stagedPath =
+    journal.stagedLedgerName && STAGED_LEDGER_TMP_RE.test(journal.stagedLedgerName)
+      ? join(options.trackerParentReal, journal.stagedLedgerName)
+      : null;
 
-  try {
-    const trackerDetails = readConfinedRegularFileDetails(
+  const trackerDetails = readConfinedRegularFileDetails(
+    options.dataRoot,
+    options.trackerPath,
+    MAX_TRACKER_BYTES,
+  );
+  const trackerText = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
+  const trackerLines = trackerText.split(/\r?\n/);
+  const trackerMatches =
+    sha256Hex(trackerDetails.buffer) === journal.trackerSha256 ||
+    (journal.trackerLine !== undefined && trackerLines.includes(journal.trackerLine));
+
+  if (trackerMatches) {
+    const ledgerPath = resolveStatusLogPath(options.trackerPath);
+    const ledgerTarget = resolveConfinedLedgerTarget(
       options.dataRoot,
-      options.trackerPath,
-      MAX_TRACKER_BYTES,
+      options.engineDir,
+      ledgerPath,
     );
-    if (sha256Hex(trackerDetails.buffer) === journal.trackerSha256) {
-      const ledgerPath = resolveStatusLogPath(options.trackerPath);
-      const ledgerTarget = resolveConfinedLedgerTarget(
-        options.dataRoot,
-        options.engineDir,
-        ledgerPath,
+    const sameFileId =
+      ledgerTarget.expectedTarget !== null &&
+      ledgerTarget.expectedTarget.ino !== 0n &&
+      trackerDetails.ino !== 0n &&
+      ledgerTarget.expectedTarget.dev === trackerDetails.dev &&
+      ledgerTarget.expectedTarget.ino === trackerDetails.ino;
+    if (sameFileId || isSamePath(ledgerTarget.realPath, trackerDetails.realPath)) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Tracker and status ledger resolve to the same file during recovery.",
       );
-      const existingLines = (ledgerTarget.existingContent ?? "")
-        .split(/\r?\n/)
-        .map((line) => line.trimEnd())
-        .filter((line) => line.length > 0);
-      if (existingLines.at(-1) !== journal.ledgerRow) {
-        const updatedLedger = buildUpdatedLedgerContent(
-          ledgerTarget.existingContent,
-          journal.ledgerRow,
+    }
+
+    const existingBytes = ledgerTarget.expectedTarget?.content ?? null;
+    const alreadyCommittedByHash =
+      journal.afterLedgerSha256 !== undefined &&
+      existingBytes !== null &&
+      sha256Hex(existingBytes) === journal.afterLedgerSha256;
+    // Strip only CR (never trailing tabs, since TSV rows end with a tab before empty note).
+    const existingLines = (ledgerTarget.existingContent ?? "")
+      .split("\n")
+      .map((line) => line.replace(/\r$/, ""))
+      .filter((line) => line.length > 0);
+    const alreadyCommittedByLine = existingLines.at(-1) === journal.ledgerRow;
+
+    if (!alreadyCommittedByHash && !alreadyCommittedByLine) {
+      const updatedLedger = buildUpdatedLedgerContent(
+        ledgerTarget.existingContent,
+        journal.ledgerRow,
+      );
+      if (Buffer.byteLength(updatedLedger, "utf8") > MAX_TRACKER_BYTES) {
+        throw new ApplicationWriteError(
+          413,
+          "file_too_large",
+          "Recovered status ledger would exceed the 16 MB workspace limit.",
         );
-        const stagedRecovery = stageTempFileConfined({
+      }
+      const stagedRecovery = stageTempFileConfined({
+        dataRoot: options.dataRoot,
+        engineDir: options.engineDir,
+        targetPath: ledgerTarget.realPath,
+        content: updatedLedger,
+        mode: ledgerTarget.mode || 0o600,
+        parent: ledgerTarget.parent,
+        expectedTarget: ledgerTarget.expectedTarget,
+      });
+      try {
+        commitStagedTemp({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
-          targetPath: ledgerTarget.realPath,
-          content: updatedLedger,
-          mode: ledgerTarget.mode || 0o600,
-          parent: ledgerTarget.parent,
-          expectedTarget: ledgerTarget.expectedTarget,
+          staged: stagedRecovery,
         });
-        try {
-          commitStagedTemp({
-            dataRoot: options.dataRoot,
-            engineDir: options.engineDir,
-            staged: stagedRecovery,
-          });
-        } catch (error) {
-          cleanupStagedTemp(stagedRecovery);
-          throw error;
-        }
+      } catch (error) {
+        cleanupStagedTemp(stagedRecovery);
+        // Retain .applications-tx.json so a subsequent write can retry recovery.
+        throw error;
       }
     }
-  } finally {
-    if (stagedPath !== null) unlinkQuietly(stagedPath);
-    unlinkQuietly(journalPath);
   }
+
+  // Only remove the intent journal and verified staged temp after recovery succeeds or is no longer needed.
+  if (stagedPath !== null) {
+    try {
+      const st = lstatSync(stagedPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        unlinkQuietly(stagedPath);
+      }
+    } catch {
+      // Already cleaned up.
+    }
+  }
+  unlinkQuietly(journalPath);
 }
 
 export interface UpdateApplicationFileOptions {
@@ -827,6 +940,7 @@ export interface UpdateApplicationFileOptions {
 
 export interface UpdateApplicationFileResult {
   resolvedId: string;
+  resolvedAlias: string;
   trackerChanged: boolean;
   statusLogged: boolean;
 }
@@ -1266,7 +1380,9 @@ export async function updateApplicationFile(
           engineDir: options.engineDir,
           parent: trackerParent,
           trackerSha256: sha256Hex(updatedTrackerBytes),
+          trackerLine: segments[target.lineIdx]!.text,
           ledgerRow: pendingLedgerRow,
+          afterLedgerSha256: sha256Hex(Buffer.from(updatedLedger!, "utf8")),
           stagedLedgerName: basename(stagedLedger.tmpPath),
         });
       }
@@ -1335,6 +1451,7 @@ export async function updateApplicationFile(
 
       return {
         resolvedId: target.key,
+        resolvedAlias: target.alias,
         trackerChanged,
         statusLogged,
       };
@@ -1425,11 +1542,18 @@ export async function updateApplication(
       options.liveHub?.broadcastRefresh();
     }
 
-    const detail = queryApplicationDetail(options.db, {
-      rawQuery: { id: result.resolvedId },
-    });
+    const detail =
+      queryApplicationDetail(options.db, { rawQuery: { id: result.resolvedAlias } }) ??
+      queryApplicationDetail(options.db, { rawQuery: { id: result.resolvedId } });
     if (detail === null) {
       throw new ApplicationWriteError(404, "not_found", "Application not found after update.");
+    }
+    if (detail.item.rowKey !== result.resolvedAlias) {
+      throw new ApplicationWriteError(
+        409,
+        "conflict",
+        "Another application replaced this tracker number immediately after save. Reload to view the latest tracker.",
+      );
     }
     return detail;
   });
