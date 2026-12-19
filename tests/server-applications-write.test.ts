@@ -179,11 +179,24 @@ describe("PATCH /api/applications/detail", () => {
     });
     expect(unknownField.status).toBe(400);
 
+    const missingPrecondition = await rawRequest(server.port, {
+      method: "PATCH",
+      path: "/api/applications/detail",
+      headers: jsonHeaders,
+      body: JSON.stringify({ id: "1", status: "Interview" }),
+    });
+    expect(missingPrecondition.status).toBe(400);
+
     const tooLongNotes = await rawRequest(server.port, {
       method: "PATCH",
       path: "/api/applications/detail",
       headers: jsonHeaders,
-      body: JSON.stringify({ id: "1", notes: "a".repeat(MAX_NOTES_LENGTH + 1) }),
+      body: JSON.stringify({
+        id: "1",
+        notes: "a".repeat(MAX_NOTES_LENGTH + 1),
+        expectedStatus: "Applied",
+        expectedNotes: "",
+      }),
     });
     expect(tooLongNotes.status).toBe(400);
   });
@@ -287,6 +300,7 @@ describe("PATCH /api/applications/detail", () => {
         id: "1",
         status: "Interview",
         expectedStatus: "Evaluated",
+        expectedNotes: "Fictional application. A demo recruiter sent a scheduling note.",
       }),
     });
     expect(conflict.status).toBe(409);
@@ -299,6 +313,8 @@ describe("PATCH /api/applications/detail", () => {
       body: JSON.stringify({
         id: "999",
         status: "Interview",
+        expectedStatus: "Applied",
+        expectedNotes: "",
       }),
     });
     expect(missing.status).toBe(404);

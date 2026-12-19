@@ -611,4 +611,57 @@ describe("updateApplicationFile", () => {
     expect(lockA).toBe(lockB);
     expect(lockA.endsWith(".lock")).toBe(true);
   });
+
+  it("preserves UTF-8 BOM on applications.md and keeps compact trailing backslashes unambiguous", async () => {
+    const bomTracker =
+      "\uFEFF| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n" +
+      "|---|------|---------|------|-------|--------|-----|--------|-------|\n" +
+      "|1|2026-11-01|Compact Co|Engineer|4.0/5|Applied|no|-|Note|\n";
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: bomTracker });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: {
+        id: "1",
+        notes: "Path C:\\work\\",
+        expectedStatus: "Applied",
+        expectedNotes: "Note",
+      },
+    });
+
+    const raw = readFileSync(trackerPath);
+    // Leading UTF-8 BOM bytes (EF BB BF) remain intact.
+    expect(raw[0]).toBe(0xef);
+    expect(raw[1]).toBe(0xbb);
+    expect(raw[2]).toBe(0xbf);
+    // Trailing backslash gets a separating space before "|" so it never escapes the delimiter.
+    expect(raw.toString("utf8")).toContain("|Path C:\\work\\ |");
+  });
+
+  it("rejects cross-folder tracker symlinks so browser and CLI ledgers cannot diverge", async () => {
+    if (process.platform === "win32") return;
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const altDir = join(dataRoot, "archive");
+    mkdirSync(altDir, { recursive: true });
+    const realTarget = join(altDir, "applications.md");
+    cpSync(trackerPath, realTarget);
+    rmSync(trackerPath, { force: true });
+    symlinkSync(realTarget, trackerPath);
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: {
+          id: "1",
+          status: "Offer",
+          expectedStatus: "Applied",
+          expectedNotes: "Fictional application. A demo recruiter sent a scheduling note.",
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "workspace_error" });
+  });
 });

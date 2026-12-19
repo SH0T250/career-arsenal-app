@@ -77,14 +77,15 @@ export function statusTextAfterDate(input: string): string {
   return STATUS_DATE_RE.exec(withoutBoldOrLeading)?.[1]?.trim() ?? "";
 }
 
-/** True when entry already appears as a whole "; "-delimited segment in notes. */
+/**
+ * True when entry already appears as a whole "; "-delimited entry in notes
+ * (matching engine/tracker-utils.mjs even when entry itself contains "; ").
+ */
 export function hasNoteEntry(notes: string, entry: string): boolean {
   const target = entry.trim();
   if (!target) return true;
-  return notes
-    .split(";")
-    .map((part) => part.trim())
-    .some((part) => part === target);
+  const escaped = target.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+  return new RegExp(`(?:^|;\\s*)${escaped}(?:\\s*;|$)`).test(notes.trim());
 }
 
 /** Prepends entry to a "; "-delimited Notes cell, matching engine/tracker-utils.mjs. */

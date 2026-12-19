@@ -693,14 +693,20 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   rows: ExtractedTrackerRow[];
   issueCount: number;
 } {
-  const colmap = engineTracker.resolveColumns(lines);
-  const hasTrackerHeader = lines.some((l) => engineTracker.isHeaderRow(l.trim()));
+  // Strip a leading UTF-8 BOM on line 0 for header/row parsing only so BOM-prefixed
+  // trackers parse identically in reader and writer while preserving BOM bytes on write.
+  const normalizedLines =
+    lines.length > 0 && (lines[0] ?? "").startsWith("\uFEFF")
+      ? [(lines[0] ?? "").slice(1), ...lines.slice(1)]
+      : lines;
+  const colmap = engineTracker.resolveColumns(normalizedLines);
+  const hasTrackerHeader = normalizedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let issueCount = 0;
   const rows: ExtractedTrackerRow[] = [];
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
+  for (let i = 0; i < normalizedLines.length; i += 1) {
+    const line = normalizedLines[i] ?? "";
     const trimmedLine = line.trim();
     if (!trimmedLine.startsWith("|")) {
       if (hasTrackerHeader) inTrackerTable = false;

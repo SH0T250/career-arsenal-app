@@ -277,6 +277,7 @@ export function mountApplications(doc, options = {}) {
   /** @type {string | null} */
   let editFeedback = null;
   let editExternalConflict = false;
+  let editIdentityLost = false;
   let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
   let editSaveSeq = 0;
 
@@ -1023,6 +1024,7 @@ export function mountApplications(doc, options = {}) {
     editError = null;
     editFeedback = null;
     editExternalConflict = false;
+    editIdentityLost = false;
     editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
     editSaveSeq += 1;
     activeEditRefs = null;
@@ -1052,6 +1054,7 @@ export function mountApplications(doc, options = {}) {
       pendingDiskDetail = null;
       editError = null;
       editExternalConflict = false;
+      editIdentityLost = false;
       if (!force) editFeedback = null;
       return;
     }
@@ -1075,6 +1078,9 @@ export function mountApplications(doc, options = {}) {
     if (changed) {
       pendingDiskDetail = item;
       editExternalConflict = true;
+    } else {
+      pendingDiskDetail = null;
+      editExternalConflict = false;
     }
   }
 
@@ -1118,7 +1124,7 @@ export function mountApplications(doc, options = {}) {
     refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
     refs.select.disabled = editSaving;
     refs.textarea.disabled = editSaving;
-    refs.saveBtn.disabled = !dirty || editSaving || overLimit;
+    refs.saveBtn.disabled = !dirty || editSaving || overLimit || editIdentityLost;
     refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
     refs.resetBtn.disabled = !dirty || editSaving;
 
@@ -1145,7 +1151,13 @@ export function mountApplications(doc, options = {}) {
   }
 
   async function saveDetailEdits() {
-    if (editSaving || detailItem === null || editRowKey !== stableRowKey(detailItem)) return;
+    if (
+      editSaving ||
+      editIdentityLost ||
+      detailItem === null ||
+      editRowKey !== stableRowKey(detailItem)
+    )
+      return;
     if (!isEditDirty()) return;
     const targetId = detailItem.id;
     const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
@@ -1311,8 +1323,10 @@ export function mountApplications(doc, options = {}) {
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
       editError = "Could not reach the local War Room server. Your draft is preserved.";
-      reloadingLatest = false;
       syncEditControls();
+    } finally {
+      reloadingLatest = false;
+      if (!destroyed && detailItem !== null) syncEditControls();
     }
   }
 
@@ -2075,7 +2089,7 @@ export function mountApplications(doc, options = {}) {
    * @param {{ background: boolean }} opts
    */
   async function loadDetail(id, opts) {
-    if (opts.background && foregroundDetailInFlight) {
+    if (opts.background && (foregroundDetailInFlight || reloadingLatest)) {
       pendingBackgroundDetailRefresh = true;
       return;
     }
@@ -2105,6 +2119,7 @@ export function mountApplications(doc, options = {}) {
             editConflictMessage =
               "This application was removed or renumbered on disk. Your draft is preserved.";
             editExternalConflict = true;
+            editIdentityLost = true;
             syncEditControls();
           }
           return;
