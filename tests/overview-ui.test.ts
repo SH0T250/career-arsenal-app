@@ -47,6 +47,7 @@ function sampleOverview() {
     ],
     activity: [
       {
+        key: "ev:2:2026-11-20:3",
         kind: "status_event" as const,
         applicationId: "2",
         num: 2,
@@ -66,8 +67,14 @@ function sampleOverview() {
 }
 
 describe("overview-model", () => {
-  it("validates well-formed overview responses and rejects malformed payloads", () => {
+  it("validates well-formed overview responses including num 0 activity and rejects malformed payloads", () => {
     expect(isValidOverviewResponse(sampleOverview())).toBe(true);
+    expect(
+      isValidOverviewResponse({
+        ...sampleOverview(),
+        activity: [{ ...sampleOverview().activity[0], num: 0, applicationId: null }],
+      }),
+    ).toBe(true);
     expect(isValidOverviewResponse(null)).toBe(false);
     expect(isValidOverviewResponse({})).toBe(false);
     expect(isValidOverviewResponse({ ...sampleOverview(), ok: false })).toBe(false);
@@ -94,6 +101,12 @@ describe("overview-model", () => {
       isValidOverviewResponse({
         ...sampleOverview(),
         activity: [{ ...sampleOverview().activity[0], kind: "other" }],
+      }),
+    ).toBe(false);
+    expect(
+      isValidOverviewResponse({
+        ...sampleOverview(),
+        activity: [{ ...sampleOverview().activity[0], key: "" }],
       }),
     ).toBe(false);
   });

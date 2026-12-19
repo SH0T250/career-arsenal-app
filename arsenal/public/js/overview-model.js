@@ -50,6 +50,7 @@
 
 /**
  * @typedef {object} OverviewActivityItem
+ * @property {string} key
  * @property {"status_event" | "application"} kind
  * @property {string | null} applicationId
  * @property {number} num
@@ -181,12 +182,14 @@ function isValidActivityItem(value) {
   if (typeof value !== "object" || value === null) return false;
   const ev = /** @type {Record<string, unknown>} */ (value);
   return (
+    typeof ev.key === "string" &&
+    ev.key.length > 0 &&
     (ev.kind === "status_event" || ev.kind === "application") &&
     (ev.applicationId === null ||
       (typeof ev.applicationId === "string" && ev.applicationId.length > 0)) &&
     typeof ev.num === "number" &&
     Number.isInteger(ev.num) &&
-    ev.num > 0 &&
+    ev.num >= 0 &&
     (ev.company === null || typeof ev.company === "string") &&
     (ev.role === null || typeof ev.role === "string") &&
     typeof ev.date === "string" &&

@@ -113,10 +113,11 @@ test("renders Overview KPIs, breakdown, attention queue, and activity from demo 
     await expect(page).toHaveURL(/\/#overview$/);
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 
-    await expect(page.getByTestId("kpi-active")).toContainText("3");
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
     await expect(page.getByTestId("kpi-active")).toContainText("of 5 total");
-    await expect(page.getByTestId("kpi-interviews")).toContainText("1");
-    await expect(page.getByTestId("kpi-score")).toContainText("3.6/5");
+    await expect(page.getByTestId("kpi-interviews").locator(".ov-kpi-value")).toHaveText("1");
+    await expect(page.getByTestId("kpi-score").locator(".ov-kpi-value")).toHaveText("3.6/5");
+    await expect(page.getByTestId("overview-live-status")).toContainText("Overview loaded");
 
     await expect(page.getByTestId("overview-breakdown")).toBeVisible();
     await expect(page.getByTestId("overview-bucket-interview")).toContainText("1 (20%)");
@@ -164,19 +165,21 @@ test("deep links from attention queue and activity feed open the matching role i
   }
 });
 
-test("supports accent switching and renders cleanly on mobile without horizontal overflow", async ({
+test("supports all six accents and renders cleanly on mobile without horizontal overflow", async ({
   page,
 }) => {
   const srv = await startWorkspaceServer({ withDemo: true });
   try {
     const seen = watchPage(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${srv.url}/#settings`);
-    await page.getByTestId("accent-option-amber").click();
-    await page.locator('a[data-page="overview"]').click();
-    await expect(page).toHaveURL(/\/#overview$/);
-    await expect(page.locator("html")).toHaveAttribute("data-accent", "amber");
-    await expect(page.getByTestId("overview-kpis")).toBeVisible();
+    for (const accent of ["mint", "ice", "amber", "silver", "red", "blue"]) {
+      await page.goto(`${srv.url}/#settings`);
+      await page.getByTestId(`accent-option-${accent}`).click();
+      await page.locator('a[data-page="overview"]').click();
+      await expect(page).toHaveURL(/\/#overview$/);
+      await expect(page.locator("html")).toHaveAttribute("data-accent", accent);
+      await expect(page.getByTestId("overview-kpis")).toBeVisible();
+    }
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -200,13 +203,15 @@ test("renders empty state when workspace has no applications", async ({ page }) 
   }
 });
 
-test("renders error state on API failure and recovers on Retry", async ({ page }) => {
+test("renders initial error state, background refresh failure banner, and recovers on Retry", async ({
+  page,
+}) => {
   const srv = await startWorkspaceServer({ withDemo: true });
   try {
     let calls = 0;
     await page.route("**/api/overview", async (route) => {
       calls += 1;
-      if (calls === 1) {
+      if (calls === 1 || calls === 3) {
         await route.fulfill({
           status: 500,
           contentType: "application/json",
@@ -217,34 +222,130 @@ test("renders error state on API failure and recovers on Retry", async ({ page }
       await route.continue();
     });
 
+    // Initial load fails -> full error card.
     await page.goto(srv.url);
     await expect(page.getByTestId("overview-error")).toBeVisible();
+
+    // Retry succeeds -> KPIs render.
     await page.getByTestId("overview-retry").click();
     await expect(page.getByTestId("overview-kpis")).toBeVisible();
-    await expect(page.getByTestId("kpi-active")).toContainText("3");
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
+
+    // Manual Refresh fails -> keeps KPIs visible and shows refresh-error banner with Retry.
+    await page.locator("#refresh-button").click();
+    await expect(page.getByTestId("overview-refresh-error")).toBeVisible();
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
+
+    // Clicking banner Retry recovers cleanly and announces update.
+    await page.getByTestId("overview-refresh-retry").click();
+    await expect(page.getByTestId("overview-refresh-error")).toHaveCount(0);
+    await expect(page.getByTestId("overview-live-status")).toContainText("Overview updated");
   } finally {
     await srv.close();
   }
 });
 
-test("refreshes Overview live over SSE when data/applications.md changes on disk", async ({
+test("overlapping refreshes resolve safely so the latest response always wins", async ({
+  page,
+}) => {
+  const srv = await startWorkspaceServer({ withDemo: true });
+  try {
+    let calls = 0;
+    let releaseStale: (() => void) | null = null;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+
+    await page.route("**/api/overview", async (route) => {
+      calls += 1;
+      const response = await route.fetch();
+      const json = await response.json();
+      if (calls === 2) {
+        // Stale refresh: delayed until after call #3 completes.
+        await staleGate;
+        json.kpis.active = 99;
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(json),
+        });
+        return;
+      }
+      if (calls === 3) {
+        json.kpis.active = 7;
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(json),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(json),
+      });
+    });
+
+    await page.goto(srv.url);
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
+
+    // Trigger stale refresh (call #2), then immediately trigger newer refresh (call #3).
+    await page.locator("#refresh-button").click();
+    await page.locator("#refresh-button").click();
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
+
+    // Release the delayed stale response (99) and confirm it never overwrites 7.
+    if (releaseStale) (releaseStale as () => void)();
+    await page.waitForTimeout(150);
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("refreshes Overview live over SSE when disk files change and preserves activity link focus", async ({
   page,
 }) => {
   const srv = await startWorkspaceServer({ withDemo: true });
   try {
     await page.goto(srv.url);
-    await expect(page.getByTestId("kpi-active")).toContainText("3");
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
     await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
 
+    // Focus the existing top activity link (#2 Paper Lantern Studio) before a newer event shifts it down.
+    const focusedLink = page.getByTestId("overview-activity-0").locator("a");
+    await focusedLink.focus();
+    await expect(focusedLink).toBeFocused();
+    const focusedKey = await focusedLink.getAttribute("data-ov-link");
+    expect(focusedKey).not.toBeNull();
+
+    // Update both tracker and status log on disk so a new event prepends at index 0.
     const trackerPath = join(srv.dataRoot, "data", "applications.md");
     const existing = readFileSync(trackerPath, "utf8");
     const addedRow =
       "| 6 | 2026-12-19 | Cedar Point Systems | Direct | Systems Architect | 4.7/5 | Interview | no | - | Live SSE test row |\n";
     writeFileSync(trackerPath, `${existing.trimEnd()}\n${addedRow}`, "utf8");
 
-    await expect(page.getByTestId("kpi-active")).toContainText("4", { timeout: 8000 });
-    await expect(page.getByTestId("kpi-interviews")).toContainText("2", { timeout: 8000 });
+    const logPath = join(srv.dataRoot, "data", "status-log.tsv");
+    const existingLog = readFileSync(logPath, "utf8");
+    writeFileSync(
+      logPath,
+      `${existingLog.trimEnd()}\n6\t2026-12-19\tApplied\tInterview\tweb\tLive SSE event\n`,
+      "utf8",
+    );
+
+    await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("4", {
+      timeout: 8000,
+    });
+    await expect(page.getByTestId("kpi-interviews").locator(".ov-kpi-value")).toHaveText("2", {
+      timeout: 8000,
+    });
     await expect(page.getByTestId("overview-attention-6")).toContainText("Cedar Point Systems");
+    await expect(page.getByTestId("overview-activity-0")).toContainText("Cedar Point Systems");
+
+    // Keyboard focus must remain on the same Paper Lantern Studio event link (now shifted to index 1).
+    await expect(page.locator(`[data-ov-link="${focusedKey}"]`)).toBeFocused();
   } finally {
     await srv.close();
   }

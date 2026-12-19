@@ -9,7 +9,7 @@ import {
   loadStoredStates,
 } from "./sync.ts";
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_ATTENTION_ITEMS = 8;
 const MAX_ACTIVITY_ITEMS = 10;
 const FOLLOWUP_DAYS = 14;
@@ -62,9 +62,10 @@ export const overviewAttentionItemSchema = z.object({
 });
 
 export const overviewActivityItemSchema = z.object({
+  key: z.string().min(1),
   kind: z.enum(["status_event", "application"]),
   applicationId: z.string().nullable(),
-  num: z.number().int().positive(),
+  num: z.number().int().nonnegative(),
   company: z.string().nullable(),
   role: z.string().nullable(),
   date: z.string(),
@@ -123,20 +124,64 @@ const statusEventOverviewRowSchema = z.object({
 });
 
 type AppOverviewRow = z.infer<typeof appOverviewRowSchema>;
+type StatusEventRow = z.infer<typeof statusEventOverviewRowSchema>;
 
 function cutoffIsoDate(now: Date, days: number): string {
   const utc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days);
   return new Date(utc).toISOString().slice(0, 10);
 }
 
-function isIsoDate(value: string | null | undefined): value is string {
-  return typeof value === "string" && ISO_DATE_RE.test(value);
+/** Validates both YYYY-MM-DD shape and real calendar date (rejects e.g. 2026-02-30). */
+function isValidCalendarIsoDate(value: string | null | undefined): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  const match = ISO_DATE_RE.exec(trimmed);
+  if (!match) return false;
+  const year = Number.parseInt(match[1] ?? "0", 10);
+  const month = Number.parseInt(match[2] ?? "0", 10);
+  const day = Number.parseInt(match[3] ?? "0", 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
 }
 
 function effectiveIsoDate(row: AppOverviewRow): string | null {
-  if (isIsoDate(row.applied_date)) return row.applied_date;
-  if (isIsoDate(row.date)) return row.date;
+  if (isValidCalendarIsoDate(row.applied_date)) return row.applied_date.trim();
+  if (isValidCalendarIsoDate(row.date)) return row.date.trim();
   return null;
+}
+
+/**
+ * Replays status-log retractions per tracker number in file order (matching
+ * sync.ts replayObservations): an entry whose to_state is "-" retracts the
+ * most recent surviving event for that tracker number.
+ */
+function replaySurvivingEvents(events: readonly StatusEventRow[]): StatusEventRow[] {
+  const byNum = new Map<number, StatusEventRow[]>();
+  const ordered = [...events].sort((a, b) =>
+    a.line_no !== b.line_no ? a.line_no - b.line_no : a.id - b.id,
+  );
+  for (const ev of ordered) {
+    let stack = byNum.get(ev.num);
+    if (!stack) {
+      stack = [];
+      byNum.set(ev.num, stack);
+    }
+    if (ev.to_state.trim() === "-") {
+      stack.pop();
+      continue;
+    }
+    stack.push(ev);
+  }
+  const surviving: StatusEventRow[] = [];
+  for (const stack of byNum.values()) {
+    for (const ev of stack) surviving.push(ev);
+  }
+  return surviving;
 }
 
 function classifyAttention(
@@ -158,7 +203,7 @@ function classifyAttention(
   }
   if (statusId === "applied") {
     const applied = effectiveIsoDate(row);
-    if (applied !== null && applied < cutoff14d) {
+    if (applied !== null && applied <= cutoff14d) {
       return { priority: 4, reasonCode: "applied_followup", reasonLabel: "Follow up (14+ days)" };
     }
     return { priority: 5, reasonCode: "applied_recent", reasonLabel: "Awaiting response" };
@@ -189,6 +234,7 @@ function compareIsoDesc(a: string | null, b: string | null): number {
 export function queryOverview(db: Database, options: { now?: () => Date } = {}): OverviewResponse {
   return withReadSnapshot(db, () => {
     const now = options.now ? options.now() : new Date();
+    const todayIso = cutoffIsoDate(now, 0);
     const cutoff7d = cutoffIsoDate(now, RECENT_DAYS);
     const cutoff14d = cutoffIsoDate(now, FOLLOWUP_DAYS);
 
@@ -215,7 +261,7 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
           .all(),
       );
 
-    const events = z
+    const rawEvents = z
       .array(statusEventOverviewRowSchema)
       .parse(
         db
@@ -224,6 +270,7 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
           )
           .all(),
       );
+    const events = replaySurvivingEvents(rawEvents);
 
     // Map tracker number -> rows so activity items can safely link unique rows and flag duplicates.
     const appsByNum = new Map<number, AppOverviewRow[]>();
@@ -257,13 +304,14 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       }
 
       const effDate = effectiveIsoDate(app);
-      if (effDate !== null && effDate >= cutoff7d) {
+      if (effDate !== null && effDate >= cutoff7d && effDate <= todayIso) {
         recentAppIds.add(app.id);
       }
     }
 
     for (const ev of events) {
-      if (!isIsoDate(ev.date) || ev.date < cutoff7d) continue;
+      const evDate = isValidCalendarIsoDate(ev.date) ? ev.date.trim() : null;
+      if (evDate === null || evDate < cutoff7d || evDate > todayIso) continue;
       const matching = appsByNum.get(ev.num);
       if (matching && matching.length === 1 && matching[0] && matching[0].duplicate_num === 0) {
         recentAppIds.add(matching[0].id);
@@ -297,7 +345,7 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       });
     }
 
-    // Needs attention queue: non-terminal applications ranked by stage urgency, score, and date.
+    // Needs attention queue: non-terminal applications plus offers, ranked by stage urgency, score, and date.
     const attentionCandidates = apps
       .filter(
         (app) =>
@@ -346,14 +394,14 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       },
     );
 
-    // Recent activity feed: prefer status_events; fall back to recent applications when no ledger exists.
+    // Recent activity feed: prefer surviving status_events; fall back to recent applications when no ledger exists.
     let activity: OverviewActivityItem[];
     if (events.length > 0) {
       const sortedEvents = [...events]
         .sort((a, b) => {
           const dateCmp = compareIsoDesc(
-            isIsoDate(a.date) ? a.date : null,
-            isIsoDate(b.date) ? b.date : null,
+            isValidCalendarIsoDate(a.date) ? a.date.trim() : null,
+            isValidCalendarIsoDate(b.date) ? b.date.trim() : null,
           );
           if (dateCmp !== 0) return dateCmp;
           if (a.line_no !== b.line_no) return b.line_no - a.line_no;
@@ -369,6 +417,7 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
         const uniqueApp = !ambiguous && matching && matching.length === 1 ? matching[0] : null;
         const resolvedStatusId = stateIdByLower.get(ev.to_state.trim().toLowerCase()) ?? null;
         return {
+          key: `ev:${ev.num}:${ev.date}:${ev.line_no}`,
           kind: "status_event",
           applicationId: uniqueApp ? uniqueApp.id : null,
           num: ev.num,
@@ -400,12 +449,13 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
             ? (labelById.get(app.status_id) ?? app.status_id)
             : app.status_raw || "Other";
         return {
+          key: `app:${app.id}`,
           kind: "application",
           applicationId: app.id,
           num: app.num,
           company: app.company,
           role: app.role,
-          date: app.applied_date ?? app.date,
+          date: effectiveIsoDate(app) ?? app.applied_date ?? app.date,
           from: null,
           to: statusLabel,
           statusId: app.status_id,

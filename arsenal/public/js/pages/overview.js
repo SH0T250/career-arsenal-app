@@ -96,13 +96,18 @@ function captureFocusKey(doc, container) {
 /**
  * @param {HTMLElement} container
  * @param {FocusKey | null} key
+ * @param {HTMLElement | null} [fallback]
  */
-function restoreFocusKey(container, key) {
+function restoreFocusKey(container, key, fallback) {
   if (key === null) return;
   const escaped = escapeAttr(key.value);
   const target = container.querySelector(`[${key.attr}="${escaped}"]`);
   if (target instanceof HTMLElement) {
     target.focus({ preventScroll: true });
+    return;
+  }
+  if (fallback instanceof HTMLElement) {
+    fallback.focus({ preventScroll: true });
   }
 }
 
@@ -116,7 +121,7 @@ function restoreFocusKey(container, key) {
  * @returns {HTMLElement}
  */
 function buildKpiCard(doc, label, value, subtext, testId, tone) {
-  const card = el(doc, "article", "ov-kpi-card");
+  const card = el(doc, "div", "ov-kpi-card");
   card.setAttribute("data-testid", testId);
   card.setAttribute("data-tone", tone);
 
@@ -189,6 +194,7 @@ function buildAttentionSection(doc, items) {
   const title = el(doc, "h2", "ov-panel-title", "Needs attention");
   title.id = "ov-attention-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(items.length));
+  countBadge.setAttribute("aria-label", items.length === 1 ? "1 item" : `${items.length} items`);
   head.append(title, countBadge);
   card.append(head);
 
@@ -259,6 +265,7 @@ function buildBreakdownSection(doc, breakdown, total) {
   const title = el(doc, "h2", "ov-panel-title", "Pipeline breakdown");
   title.id = "ov-breakdown-heading";
   const totalBadge = el(doc, "span", "ov-panel-count", `${total} total`);
+  totalBadge.setAttribute("aria-label", `${total} total applications`);
   head.append(title, totalBadge);
   card.append(head);
 
@@ -321,6 +328,10 @@ function buildActivitySection(doc, activity) {
   const title = el(doc, "h2", "ov-panel-title", "Recent activity");
   title.id = "ov-activity-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(activity.length));
+  countBadge.setAttribute(
+    "aria-label",
+    activity.length === 1 ? "1 event" : `${activity.length} events`,
+  );
   head.append(title, countBadge);
   card.append(head);
 
@@ -347,7 +358,7 @@ function buildActivitySection(doc, activity) {
       const link = doc.createElement("a");
       link.className = "ov-activity-link";
       link.href = hashForApplication(item.applicationId);
-      link.setAttribute("data-ov-link", `activity-${i}-${item.applicationId}`);
+      link.setAttribute("data-ov-link", `activity-${item.key}`);
       const label = item.company
         ? `#${item.num} ${item.company}${item.role ? ` - ${item.role}` : ""}`
         : `Application #${item.num}`;
@@ -394,6 +405,7 @@ export function mountOverview(doc, options = {}) {
   const eyebrow = el(doc, "p", "page-eyebrow", "Command center");
   const heading = el(doc, "h1", "page-heading ov-heading", "Overview");
   heading.id = "overview-heading";
+  heading.tabIndex = -1;
   titleGroup.append(eyebrow, heading);
 
   const headerMeta = el(doc, "div", "ov-header-meta");
@@ -408,10 +420,15 @@ export function mountOverview(doc, options = {}) {
 
   header.append(titleGroup, headerMeta);
 
+  const liveRegion = el(doc, "p", "ov-sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
+  liveRegion.setAttribute("data-testid", "overview-live-status");
   const bannerSlot = el(doc, "div", "ov-banner-slot");
   const bodySlot = el(doc, "div", "ov-body");
 
-  section.append(header, bannerSlot, bodySlot);
+  section.append(header, liveRegion, bannerSlot, bodySlot);
 
   /** @type {OverviewResponse | null} */
   let currentData = null;
@@ -430,6 +447,7 @@ export function mountOverview(doc, options = {}) {
       const retry = doc.createElement("button");
       retry.type = "button";
       retry.className = "ov-retry-button";
+      retry.setAttribute("data-testid", "overview-refresh-retry");
       retry.textContent = "Retry";
       retry.addEventListener("click", () => {
         void loadOverview();
@@ -444,8 +462,8 @@ export function mountOverview(doc, options = {}) {
       banner.setAttribute("data-testid", "overview-issues");
       const label =
         currentData.issues === 1
-          ? "1 tracker row had a format issue during sync."
-          : `${currentData.issues} tracker rows had format issues during sync.`;
+          ? "1 sync issue was logged during the latest workspace scan."
+          : `${currentData.issues} sync issues were logged during the latest workspace scan.`;
       banner.append(el(doc, "p", "ov-notice-text", label));
       bannerSlot.append(banner);
     }
@@ -473,7 +491,7 @@ export function mountOverview(doc, options = {}) {
         el(doc, "p", "apps-state-text", "Reading your local pipeline summary."),
       );
       bodySlot.replaceChildren(card);
-      restoreFocusKey(section, focusKey);
+      restoreFocusKey(section, focusKey, heading);
       return;
     }
 
@@ -493,7 +511,7 @@ export function mountOverview(doc, options = {}) {
       });
       card.append(title, text, retry);
       bodySlot.replaceChildren(card);
-      restoreFocusKey(section, focusKey);
+      restoreFocusKey(section, focusKey, heading);
       return;
     }
 
@@ -513,7 +531,7 @@ export function mountOverview(doc, options = {}) {
         hint,
       );
       bodySlot.replaceChildren(card);
-      restoreFocusKey(section, focusKey);
+      restoreFocusKey(section, focusKey, heading);
       return;
     }
 
@@ -534,16 +552,18 @@ export function mountOverview(doc, options = {}) {
     fragment.append(columns);
 
     bodySlot.replaceChildren(fragment);
-    restoreFocusKey(section, focusKey);
+    restoreFocusKey(section, focusKey, heading);
   };
 
   const loadOverview = async () => {
     if (destroyed) return;
     const { seq, signal } = guard.next();
 
-    if (currentData === null) {
+    const wasLoaded = currentData !== null;
+    if (!wasLoaded) {
       loading = true;
       errorMessage = null;
+      liveRegion.textContent = "Loading overview.";
       render();
     }
 
@@ -566,6 +586,9 @@ export function mountOverview(doc, options = {}) {
       currentData = payload;
       loading = false;
       errorMessage = null;
+      liveRegion.textContent = wasLoaded
+        ? `Overview updated. ${payload.kpis.active} active of ${payload.total} total.`
+        : `Overview loaded. ${payload.kpis.active} active of ${payload.total} total.`;
       render();
     } catch (error) {
       if (isAbortError(error) || !guard.isCurrent(seq) || destroyed) return;
