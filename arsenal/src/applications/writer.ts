@@ -1072,7 +1072,9 @@ function writeIntentJournal(options: {
           );
         }
         if (
-          !["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EMLINK"].includes(String(code))
+          !["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EMLINK", "EISDIR"].includes(
+            String(code),
+          )
         ) {
           throw error;
         }
@@ -1461,11 +1463,20 @@ function recoverInterruptedTransaction(options: {
     ) {
       baselineEndedMidLine = true;
     }
+    // Writers insert a newline before appending, so a tail that starts with a
+    // line break begins a real new row. Only skip a continuation fragment.
+    if (
+      baselineEndedMidLine &&
+      !appendedTailText.startsWith("\n") &&
+      !appendedTailText.startsWith("\r\n")
+    ) {
+      const nl = appendedTailText.indexOf("\n");
+      appendedTailText = nl === -1 ? "" : appendedTailText.slice(nl + 1);
+    }
     const appendedLines = appendedTailText
       .split("\n")
       .map((line) => line.replace(/\r$/, ""))
       .filter((line) => line.length > 0);
-    if (baselineEndedMidLine) appendedLines.shift();
     // A later CLI edit can independently make the same transition and write the
     // same tracker bytes with its own ledger source (for example set-status).
     // Treat an appended row with the same number, date, from, and to as the
@@ -1858,7 +1869,7 @@ export async function updateApplicationFile(
     if (BARE_NUMBER_RE.test(targetId)) {
       const targetNum = Number.parseInt(targetId, 10);
       const sameNum = editableRows.filter((row) => row.num === targetNum);
-      if (sameNum.length > 1) {
+      if (sameNum.length > 1 || sameNum.some((row) => row.duplicateNum)) {
         throw new ApplicationWriteError(
           409,
           "ambiguous_row",

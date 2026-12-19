@@ -62,6 +62,7 @@ import { hashFor, hashForApplication } from "../router.js";
  * @property {(update: ApplicationsRouteUpdate) => void} onRoute
  * @property {() => void} onRefresh
  * @property {() => void} destroy
+ * @property {() => boolean} [canLeave]
  */
 
 /**
@@ -1104,10 +1105,14 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  let mountedStatesKey = "";
   function refreshMountedStatusSelect() {
-    if (activeEditRefs !== null && detailItem !== null && states.length > 0) {
-      populateStatusSelectOptions(activeEditRefs.select, detailItem);
-    }
+    if (activeEditRefs === null || detailItem === null || states.length === 0) return;
+    const key = JSON.stringify(states);
+    // Rebuilding identical options would close a dropdown the user has open.
+    if (key === mountedStatesKey && activeEditRefs.select.options.length > 1) return;
+    mountedStatesKey = key;
+    populateStatusSelectOptions(activeEditRefs.select, detailItem);
   }
 
   /** Populates the status <select> options from canonical states without losing selection. */
@@ -2632,6 +2637,12 @@ export function mountApplications(doc, options = {}) {
       if (selectedId !== null && !selectedInvalid) {
         void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
       }
+    },
+    canLeave() {
+      if (destroyed || !isEditDirty() || doc.defaultView === null) return true;
+      return doc.defaultView.confirm(
+        "You have unsaved changes. Discard them and leave this application?",
+      );
     },
     destroy() {
       destroyed = true;

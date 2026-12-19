@@ -851,7 +851,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     const aliasTable = (
       engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> }
     ).HEADER_ALIASES;
-    const knownLabelCount = logicalLabels.filter((l) => aliasTable[l] != null).length;
+    const knownLabelCount = logicalLabels.filter((l) => Object.hasOwn(aliasTable, l)).length;
     // A header whose labels include an unknown name is still a tracker header
     // when it is followed by a delimiter and most labels are recognized.
     const looseHeader =

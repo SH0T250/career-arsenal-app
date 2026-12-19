@@ -26,6 +26,7 @@ import { STORAGE_KEY, loadSettings } from "./settings-model.js";
  * @property {(route: ParsedPageRoute) => void} [onRoute]
  * @property {() => void} [onRefresh]
  * @property {() => void} [destroy]
+ * @property {() => boolean} [canLeave]
  */
 
 /**
@@ -52,6 +53,7 @@ if (!(refreshButtonEl instanceof HTMLButtonElement)) {
 
 /** @type {MountedPage | null} */
 let activePage = null;
+let acceptedHash = window.location.hash;
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -106,6 +108,7 @@ function mountPage(parsed) {
         controller.onRoute({ detailId: next.detailId, invalidDetail: next.invalidDetail }),
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
+      canLeave: () => (controller.canLeave ? controller.canLeave() : true),
     };
   }
   if (parsed.page === "settings") {
@@ -132,9 +135,17 @@ function route() {
   if (activePage !== null && activePage.id === parsed.page && activePage.onRoute) {
     activePage.onRoute(parsed);
   } else {
+    if (activePage?.canLeave && !activePage.canLeave()) {
+      const stay = acceptedHash;
+      if (typeof stay === "string" && window.location.hash !== stay) {
+        window.history.replaceState(null, "", stay);
+      }
+      return;
+    }
     if (activePage?.destroy) activePage.destroy();
     activePage = mountPage(parsed);
   }
+  acceptedHash = window.location.hash;
 
   /** @type {string[]} */
   const currentIds = navState(NAV_ITEMS, parsed.page)
