@@ -741,6 +741,8 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const outsideFences = isOutsideFences(normalizedLines);
   const unfencedLines = normalizedLines.filter((_, idx) => outsideFences[idx]);
   const gfmSeparatorRe = /^\|?\s*:?-+?:?\s*(?:\|\s*:?-+?:?\s*)*\|?$/;
+  const isDelimiterLine = (trimmed: string): boolean =>
+    engineTracker.isSeparatorRow(trimmed) || gfmSeparatorRe.test(trimmed);
   const logicalCellCount = (rawLine: string): number =>
     rawLine.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").length;
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
@@ -760,7 +762,24 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     }
     const line = normalizedLines[i] ?? "";
     const trimmedLine = line.trim();
+    const nextLine = normalizedLines[i + 1] ?? "";
+    const nextTrimmed = nextLine.trim();
+    const nextOutside = outsideFences[i + 1] ?? false;
+    // A GFM delimiter row always contains at least one pipe; a bare "---" is a
+    // horizontal rule or setext underline, never a table delimiter.
+    const nextIsDelimiter =
+      nextOutside && nextTrimmed.includes("|") && isDelimiterLine(nextTrimmed);
     if (!trimmedLine.startsWith("|")) {
+      // A GFM table header may omit the leading pipe, for example "Metric | Count".
+      if (
+        trimmedLine.includes("|") &&
+        nextIsDelimiter &&
+        logicalCellCount(line) === logicalCellCount(nextLine)
+      ) {
+        inTrackerTable = false;
+        inUnrelatedTable = true;
+        continue;
+      }
       if (hasTrackerHeader) inTrackerTable = false;
       inUnrelatedTable = false;
       continue;
@@ -772,14 +791,10 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       activeHeaderCellCount = logicalCellCount(line);
       continue;
     }
-    if (engineTracker.isSeparatorRow(trimmedLine) || gfmSeparatorRe.test(trimmedLine)) {
+    if (isDelimiterLine(trimmedLine)) {
       continue;
     }
-    const nextTrimmed = (normalizedLines[i + 1] ?? "").trim();
-    if (
-      (nextTrimmed.startsWith("|") && engineTracker.isSeparatorRow(nextTrimmed)) ||
-      gfmSeparatorRe.test(nextTrimmed)
-    ) {
+    if (nextIsDelimiter && logicalCellCount(line) === logicalCellCount(nextLine)) {
       inTrackerTable = false;
       inUnrelatedTable = true;
       continue;

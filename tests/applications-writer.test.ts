@@ -1243,3 +1243,106 @@ describe("round 7 recovery and confinement hardening", () => {
     ).rejects.toMatchObject({ status: 404, code: "not_found" });
   });
 });
+
+describe("round 8 review fixes", () => {
+  const header = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|------|---------|------|-------|--------|-----|--------|-------|",
+    "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+  ];
+
+  it("keeps a tracker row editable when a bare --- horizontal rule follows it", async () => {
+    const tracker = [...header, "", "---", "", "Some text.", ""].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Still editable" },
+    });
+    expect(readFileSync(trackerPath, "utf8")).toContain("Still editable");
+  });
+
+  it("ignores numbered rows in unrelated GFM tables whose header omits the leading pipe", async () => {
+    const tracker = [
+      ...header,
+      "",
+      "Metric | Count | Status",
+      "--- | --- | ---",
+      "| 88 | 12 | Applied",
+      "77 | 3 | Applied",
+      "",
+    ].join("\n");
+    const { dataRoot } = makeTempWorkspace({ tracker });
+    for (const id of ["88", "77"]) {
+      await expect(
+        updateApplicationFile({
+          dataRoot,
+          engineDir,
+          env: {},
+          input: { id, status: "Interview" },
+        }),
+      ).rejects.toMatchObject({ status: 404, code: "not_found" });
+    }
+  });
+
+  it("keeps the intent journal instead of duplicating when the ledger baseline was rewritten", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const committed = readFileSync(trackerPath, "utf8").replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+    const row = "1\t2026-12-19\tApplied\tInterview\tweb\t";
+    const baseline = "9\t2026-12-01\tApplied\tInterview\tweb\t\n";
+    // Ledger append landed, then an earlier line was edited by hand.
+    writeFileSync(ledgerPath, "9\t2026-12-02\tApplied\tInterview\tweb\t\n" + row + "\n", "utf8");
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committed),
+        ledgerName: "status-log.tsv",
+        ledgerRow: row,
+        beforeLedgerSha256: digest(baseline),
+        beforeLedgerBytesLen: Buffer.byteLength(baseline, "utf8"),
+        afterLedgerSha256: digest(baseline + row + "\n"),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    const lines = readFileSync(ledgerPath, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(lines.filter((line) => line === row)).toHaveLength(1);
+    expect(readFileSync(journalPath, "utf8")).toContain('"version":1');
+
+    // A later status change must not overwrite the unresolved intent.
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Offer" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "recovery_pending" });
+    expect(readFileSync(journalPath, "utf8")).toContain('"version":1');
+  });
+
+  it("never deletes a tracker that is itself named .applications-tx.json", async () => {
+    const { base, dataRoot } = makeTempWorkspace({ seedDemo: true });
+    const oddTracker = join(dataRoot, "data", ".applications-tx.json");
+    writeFileSync(oddTracker, readFileSync(join(dataRoot, "data", "applications.md"), "utf8"));
+    const before = readFileSync(oddTracker, "utf8");
+    await recoverPendingApplicationTransaction({
+      dataRoot,
+      engineDir,
+      env: { CAREER_OPS_TRACKER: oddTracker },
+    });
+    expect(readFileSync(oddTracker, "utf8")).toBe(before);
+    expect(base.length).toBeGreaterThan(0);
+  });
+});

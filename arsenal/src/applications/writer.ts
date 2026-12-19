@@ -982,23 +982,19 @@ function writeIntentJournal(options: {
   return journalPath;
 }
 
-function unlinkQuietly(parentDir: string, filePath: string): void {
+function unlinkQuietly(parent: VerifiedParent, filePath: string): void {
   try {
     const name = basename(filePath);
     assertPlainChildName(name);
-    const st = statSync(parentDir, { bigint: true });
-    if (!st.isDirectory()) return;
-    // Anchor to the directory object observed now, so a later path swap cannot
-    // redirect the unlink to a same-named file elsewhere.
-    withAnchoredParentDir(
-      { parentRealPath: parentDir, parentDev: st.dev, parentIno: st.ino },
-      (dirPath) => {
-        const child = join(dirPath, name);
-        const cst = lstatSync(child);
-        if (cst.isSymbolicLink() || !cst.isFile()) return;
-        unlinkSync(child);
-      },
-    );
+    // Anchor to the directory identity verified earlier in this operation, so a
+    // path swap since then makes the anchored open fail closed instead of
+    // redirecting the unlink to a same-named file elsewhere.
+    withAnchoredParentDir(parent, (dirPath) => {
+      const child = join(dirPath, name);
+      const cst = lstatSync(child);
+      if (cst.isSymbolicLink() || !cst.isFile()) return;
+      unlinkSync(child);
+    });
   } catch {
     // Already removed.
   }
@@ -1016,6 +1012,40 @@ function recoverInterruptedTransaction(options: {
   trackerParentReal: string;
 }): void {
   const journalPath = join(options.trackerParentReal, TX_JOURNAL_NAME);
+  let journalParent: VerifiedParent;
+  try {
+    const parentReal = realpathSync.native(options.trackerParentReal);
+    if (!isReallyInsideDataRoot(options.dataRoot, parentReal)) return;
+    assertNotProtectedTarget(options.engineDir, parentReal);
+    const pst = statSync(parentReal, { bigint: true });
+    if (!pst.isDirectory()) return;
+    journalParent = { parentRealPath: parentReal, parentDev: pst.dev, parentIno: pst.ino };
+  } catch {
+    return;
+  }
+  // Never treat the tracker or the ledger themselves as a journal, even when a
+  // configured tracker path happens to be named .applications-tx.json.
+  try {
+    const jst = lstatSync(journalPath, { bigint: true });
+    if (!jst.isSymbolicLink() && jst.isFile()) {
+      for (const sourcePath of [options.trackerPath, resolveStatusLogPath(options.trackerPath)]) {
+        try {
+          const sst = statSync(sourcePath, { bigint: true });
+          if (
+            isSamePath(realpathSync.native(sourcePath), realpathSync.native(journalPath)) ||
+            (sst.ino !== 0n && sst.dev === jst.dev && sst.ino === jst.ino)
+          ) {
+            return;
+          }
+        } catch {
+          // Missing ledger or tracker: nothing to compare.
+        }
+      }
+    }
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
   let journalBytes: Buffer;
   try {
     const st = lstatSync(journalPath);
@@ -1032,11 +1062,11 @@ function recoverInterruptedTransaction(options: {
   try {
     parsed = txJournalSchema.safeParse(JSON.parse(journalBytes.toString("utf8")));
   } catch {
-    unlinkQuietly(dirname(journalPath), journalPath);
+    unlinkQuietly(journalParent, journalPath);
     return;
   }
   if (!parsed.success) {
-    unlinkQuietly(dirname(journalPath), journalPath);
+    unlinkQuietly(journalParent, journalPath);
     return;
   }
 
@@ -1148,6 +1178,14 @@ function recoverInterruptedTransaction(options: {
       .filter((line) => line.length > 0);
     const alreadyCommittedByLine =
       !stillAtBaseline && baselinePrefixIntact && appendedLines.includes(journal.ledgerRow);
+    const baselineRewritten =
+      journal.beforeLedgerBytesLen !== undefined && !stillAtBaseline && !baselinePrefixIntact;
+    if (!alreadyCommittedByHash && !alreadyCommittedByLine && baselineRewritten) {
+      // The ledger no longer starts with the recorded baseline, so offsets cannot
+      // prove whether the append landed. Keep the intent for manual inspection
+      // instead of appending a possible duplicate.
+      return;
+    }
 
     if (!alreadyCommittedByHash && !alreadyCommittedByLine) {
       const updatedLedger = buildUpdatedLedgerContent(
@@ -1190,13 +1228,13 @@ function recoverInterruptedTransaction(options: {
     try {
       const st = lstatSync(stagedPath);
       if (!st.isSymbolicLink() && st.isFile()) {
-        unlinkQuietly(dirname(stagedPath), stagedPath);
+        unlinkQuietly(journalParent, stagedPath);
       }
     } catch {
       // Already cleaned up.
     }
   }
-  unlinkQuietly(dirname(journalPath), journalPath);
+  unlinkQuietly(journalParent, journalPath);
 }
 
 /** True when the configured tracker path is confined inside dataRoot and not protected. */
@@ -1737,6 +1775,21 @@ export async function updateApplicationFile(
         updatedTrackerBytes !== null &&
         pendingLedgerRow !== null
       ) {
+        const pendingJournalPath = join(trackerParent.parentRealPath, TX_JOURNAL_NAME);
+        let pendingJournalExists = false;
+        try {
+          lstatSync(pendingJournalPath);
+          pendingJournalExists = true;
+        } catch (error) {
+          if (!isMissing(error)) throw error;
+        }
+        if (pendingJournalExists) {
+          throw new ApplicationWriteError(
+            409,
+            "recovery_pending",
+            "An earlier interrupted status change could not be recovered automatically. Inspect .applications-tx.json in the tracker folder before saving another status change.",
+          );
+        }
         journalPath = writeIntentJournal({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
@@ -1783,7 +1836,7 @@ export async function updateApplicationFile(
           stagedLedger = null;
           statusLogged = true;
           if (journalPath !== null) {
-            unlinkQuietly(dirname(journalPath), journalPath);
+            unlinkQuietly(trackerParent, journalPath);
             journalPath = null;
           }
         } catch (ledgerError) {
@@ -1796,7 +1849,7 @@ export async function updateApplicationFile(
               });
               stagedRollback = null;
               if (journalPath !== null) {
-                unlinkQuietly(dirname(journalPath), journalPath);
+                unlinkQuietly(trackerParent, journalPath);
                 journalPath = null;
               }
             } catch {
@@ -1853,6 +1906,8 @@ export interface UpdateApplicationOptions {
  * reconciles SQLite from those files (with one retry on transient read error),
  * broadcasts an SSE refresh, and returns the fresh detail payload.
  */
+let backgroundSyncLoopActive = false;
+
 export async function updateApplication(
   options: UpdateApplicationOptions,
 ): Promise<ApplicationDetailResponse> {
@@ -1887,13 +1942,19 @@ export async function updateApplication(
     }
     if (syncResult === null) {
       // Schedule capped-backoff background reconciliation so the UI never stays stale indefinitely.
+      // Only one retry loop runs at a time, so repeated failed saves cannot stack
+      // synchronous SQLite work.
       const scheduleBackgroundSync = (retryAttempt: number): void => {
         const delayMs = Math.min(300 * 2 ** retryAttempt, 5_000);
         const timer = setTimeout(() => {
-          if (!options.db.isOpen) return;
+          if (!options.db.isOpen) {
+            backgroundSyncLoopActive = false;
+            return;
+          }
           try {
             const recovered = syncApplications(options.db, syncOpts);
             if (recovered.error !== "read_failed") {
+              backgroundSyncLoopActive = false;
               options.liveHub?.broadcastRefresh();
               return;
             }
@@ -1905,7 +1966,10 @@ export async function updateApplication(
         }, delayMs);
         timer.unref?.();
       };
-      scheduleBackgroundSync(0);
+      if (!backgroundSyncLoopActive) {
+        backgroundSyncLoopActive = true;
+        scheduleBackgroundSync(0);
+      }
       throw new ApplicationWriteError(
         500,
         "sync_failed",

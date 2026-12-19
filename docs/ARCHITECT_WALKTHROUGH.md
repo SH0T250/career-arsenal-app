@@ -861,6 +861,14 @@ The front page on GitHub should show the app as it is today, and the first relea
 - **Editor refresh:** Background refreshes and conflict reloads re-fetch a row opened by its bare number through its stable row key, so the row stays reachable if a distinct duplicate number appears. A deep link that used an alias keeps that alias, so a stale alias still reports not found. When an update removes the Notes column, the textarea becomes read-only instead of disabled, so keyboard users can still focus it and copy a preserved draft.
 - **Demo safety:** The README quick start now copies `demo/` to a temporary folder outside the clone before starting, so trying edits never modifies tracked demo files. A `status-log.tsv` created at the repository root is ignored by git.
 
+#### Review fixes (Round 8)
+
+- **Crash recovery:** If the ledger no longer starts with the recorded baseline (for example an earlier ledger line was edited by hand after a crash), recovery cannot prove whether the append landed, so it keeps the intent journal instead of appending a possible duplicate. While an unresolved intent journal exists, a new status change is refused with `409 recovery_pending` so the earlier record is never overwritten. Recovery never treats the tracker or the ledger as a journal, even if a configured tracker path is named `.applications-tx.json`, and journal and staged-temp cleanup use the directory identity verified earlier in the operation.
+- **Table detection:** A delimiter row must contain a pipe, so a bare `---` horizontal rule after the last tracker row no longer hides that row. A GFM table header that omits the leading pipe, such as `Metric | Count`, is recognized together with its delimiter row when the cell counts match, so numbered rows in that table are never editable applications.
+- **Index freshness:** Startup retries a failed recovery or index build through the same capped-backoff coordinator the file watcher uses, and that coordinator retries journal recovery too. The write path keeps at most one background resync loop running.
+- **Editor refresh:** Refreshes queued during a save or an initial load also use the stable row key. When a background refresh by alias returns not found and the row was opened by its bare number, the editor retries with the bare number, so an external edit to identity fields such as company or role does not show a false not-found state. When a live update disables the focused Status or Save control, focus moves to an available editor control.
+- **Demo safety:** The README quick start creates a new temporary demo copy on every launch, so repeating it never reuses an edited copy.
+
 ### Why
 
 Before this change, Applications was read-only in the browser and users had to switch to a terminal or text editor to move a role forward or jot down notes. Editing directly in the detail panel makes the War Room usable every day while keeping the plain Markdown and TSV files as the single source of truth.

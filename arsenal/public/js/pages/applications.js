@@ -1340,7 +1340,7 @@ export function mountApplications(doc, options = {}) {
           !reloadingLatest
         ) {
           pendingBackgroundDetailRefresh = false;
-          void loadDetail(selectedId, { background: true });
+          void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
         }
       }
     }
@@ -1363,10 +1363,10 @@ export function mountApplications(doc, options = {}) {
     reloadingLatest = true;
     editError = null;
     syncEditControls();
-    const id = backgroundDetailId() ?? selectedId;
+    let id = backgroundDetailId() ?? selectedId;
     const { seq, signal } = detailGuard.next();
     try {
-      const response = await fetchFn(
+      let response = await fetchFn(
         `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
         {
           signal,
@@ -1374,6 +1374,22 @@ export function mountApplications(doc, options = {}) {
         },
       );
       if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (
+        (response.status === 404 || response.status === 400) &&
+        id !== selectedId &&
+        selectedId !== null &&
+        !selectedId.includes("~")
+      ) {
+        id = selectedId;
+        response = await fetchFn(
+          `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+          {
+            signal,
+            headers: { Accept: "application/json" },
+          },
+        );
+        if (destroyed || !detailGuard.isCurrent(seq)) return;
+      }
       if (response.status === 404 || response.status === 400) {
         editError = "This application no longer exists on disk. Your draft is still shown above.";
         reloadingLatest = false;
@@ -1423,7 +1439,7 @@ export function mountApplications(doc, options = {}) {
         !foregroundDetailInFlight
       ) {
         pendingBackgroundDetailRefresh = false;
-        void loadDetail(id, { background: true });
+        void loadDetail(backgroundDetailId() ?? id, { background: true });
       }
     }
   }
@@ -2207,11 +2223,30 @@ export function mountApplications(doc, options = {}) {
 
     const params = new URLSearchParams({ id });
     try {
-      const response = await fetchFn(`/api/applications/detail?${params.toString()}`, {
+      let response = await fetchFn(`/api/applications/detail?${params.toString()}`, {
         signal,
         headers: { Accept: "application/json" },
       });
       if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (
+        (response.status === 404 || response.status === 400) &&
+        opts.background &&
+        id !== selectedId &&
+        selectedId !== null &&
+        !selectedId.includes("~")
+      ) {
+        // The stable alias can change if an external edit alters identity fields
+        // such as company or role. The bare number still finds a unique row.
+        id = selectedId;
+        response = await fetchFn(
+          `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+          {
+            signal,
+            headers: { Accept: "application/json" },
+          },
+        );
+        if (destroyed || !detailGuard.isCurrent(seq)) return;
+      }
       if (response.status === 404 || response.status === 400) {
         if (opts.background && detailItem !== null && (isEditDirty() || editSaving)) {
           if (!editSaving) {
@@ -2221,6 +2256,7 @@ export function mountApplications(doc, options = {}) {
             editIdentityLost = true;
             announceEditStatus(editConflictMessage);
             syncEditControls();
+            focusEditorFallback();
           }
           return;
         }
@@ -2268,6 +2304,7 @@ export function mountApplications(doc, options = {}) {
           editIdentityLost = true;
           announceEditStatus(editConflictMessage);
           syncEditControls();
+          focusEditorFallback();
         }
         return;
       }
@@ -2304,6 +2341,8 @@ export function mountApplications(doc, options = {}) {
       if (editingCurrent) {
         // Keep the user's unsaved form inputs and cursor intact; surface conflict notice if disk changed.
         syncEditControls();
+        // A capability change can disable the focused Status or Save control.
+        focusEditorFallback();
         return;
       }
       renderedDetailSnapshot = nextSnapshot;
@@ -2321,7 +2360,7 @@ export function mountApplications(doc, options = {}) {
         detailLoading = false;
         if (pendingBackgroundDetailRefresh && !destroyed && selectedId === id && !selectedInvalid) {
           pendingBackgroundDetailRefresh = false;
-          void loadDetail(id, { background: true });
+          void loadDetail(backgroundDetailId() ?? id, { background: true });
         }
       }
     }

@@ -106,19 +106,40 @@ const clearSyncRetry = (): void => {
     retryTimer = null;
   }
 };
-const reconcileAndBroadcast = (attempt = 0): void => {
-  clearSyncRetry();
-  if (!workspaceDb.db.isOpen || liveHub.closed) return;
-  if (syncWorkspace()) {
-    liveHub.broadcastRefresh();
-    return;
-  }
+let recoveryPending = false;
+const scheduleSyncRetry = (attempt: number): void => {
   const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     reconcileAndBroadcast(attempt + 1);
   }, delayMs);
   retryTimer.unref?.();
+};
+const reconcileAndBroadcast = (attempt = 0): void => {
+  clearSyncRetry();
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  if (recoveryPending) {
+    // Recovery is asynchronous (shared CLI lock); rerun the reconcile when it settles.
+    recoveryPending = false;
+    recoverPendingApplicationTransaction({
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+    }).then(
+      () => reconcileAndBroadcast(attempt),
+      (error: unknown) => {
+        recoveryPending = true;
+        const code = systemCode(error);
+        console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+        scheduleSyncRetry(attempt);
+      },
+    );
+    return;
+  }
+  if (syncWorkspace()) {
+    liveHub.broadcastRefresh();
+    return;
+  }
+  scheduleSyncRetry(attempt);
 };
 
 const watcher = createWorkspaceWatcher({
@@ -139,10 +160,14 @@ try {
 } catch (error) {
   const code = systemCode(error);
   console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+  recoveryPending = true;
 }
 
-// Initial index build before accepting HTTP traffic.
-syncWorkspace();
+// Initial index build before accepting HTTP traffic. If it fails, keep retrying
+// with capped backoff through the same coordinator the watcher uses.
+if (recoveryPending || !syncWorkspace()) {
+  reconcileAndBroadcast(0);
+}
 
 const server = await startServer({
   port: config.port,

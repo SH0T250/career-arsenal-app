@@ -31,19 +31,21 @@ Start the War Room against the fictional demo workspace.
 **Linux, macOS, and Git Bash**
 
 ```bash
-cp -R demo "${TMPDIR:-/tmp}/career-arsenal-demo"
-CAREER_OPS_ROOT="${TMPDIR:-/tmp}/career-arsenal-demo" npm start
+DEMO_COPY="$(mktemp -d "${TMPDIR:-/tmp}/career-arsenal-demo.XXXXXX")"
+cp -R demo/. "$DEMO_COPY/"
+CAREER_OPS_ROOT="$DEMO_COPY" npm start
 ```
 
 **Windows PowerShell**
 
 ```powershell
-Copy-Item -Recurse demo "$env:TEMP\career-arsenal-demo"
-$env:CAREER_OPS_ROOT = "$env:TEMP\career-arsenal-demo"
+$demoCopy = Join-Path $env:TEMP ("career-arsenal-demo-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+Copy-Item -Recurse demo $demoCopy
+$env:CAREER_OPS_ROOT = $demoCopy
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving status or notes edits writes back to the active workspace's `applications.md` and `status-log.tsv`. Delete that copy when you are done, or copy `demo/` again to start fresh.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving status or notes edits writes back to the active workspace's `applications.md` and `status-log.tsv`. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
@@ -53,7 +55,7 @@ To use a port other than 7777, set `PORT` in the shell before you run `npm start
 
 ```bash
 # Linux, macOS, and Git Bash
-CAREER_OPS_ROOT="${TMPDIR:-/tmp}/career-arsenal-demo" PORT=8080 npm start
+PORT=8080 npm start
 ```
 
 ```powershell
