@@ -2,7 +2,7 @@
 
 <h1 align="center">Career Arsenal</h1>
 
-<p align="center"><b>A local-first job search command center.</b><br>Your tracker, resumes, and notes stay on your machine, and one War Room dashboard shows where every application stands.</p>
+<p align="center"><b>A local-first job search command center.</b><br>The War Room runs on your own computer and gives you one dashboard to see where every application stands.</p>
 
 <p align="center">
   <a href="https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge"></a>
@@ -43,9 +43,9 @@ npm start
 
 Open [http://127.0.0.1:7777](http://127.0.0.1:7777) and choose **Applications** in the left rail. Press Ctrl+C to stop.
 
-To use your own workspace instead, point `CAREER_OPS_ROOT` at a folder outside this clone. Keep real job search files outside the repository, because the git ignore rules for user data cover the repository root, not every folder inside it.
+To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
-The demo setting stays in the shell until you close it. To clear it, run `unset CAREER_OPS_ROOT` on Linux, macOS, or Git Bash, or `Remove-Item Env:CAREER_OPS_ROOT` in PowerShell. Set `PORT` the same way to use a port other than 7777. The server reads these settings from the shell. It does not read a `.env` file, so `.env.example` is only a list of the names.
+On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo. To use a port other than 7777, set `PORT` in the shell before you run `npm start`, for example `PORT=8080 npm start` on Linux, macOS, and Git Bash, or `$env:PORT = "8080"` in PowerShell. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
 
 > One-line installers and packaged downloads come with the first tagged release.
 
@@ -73,7 +73,7 @@ The demo setting stays in the shell until you close it. To clear it, run `unset 
 - **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in a git-ignored `.arsenal/` folder, and it can always be rebuilt from the files.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
 - **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up, and they send nothing to a hosted service.
-- **Private by default.** At the repository root, real resumes, trackers, databases, and `.env` files are ignored by git. Keep your real workspace outside the clone. `demo/` is tracked, so it holds fictional data only. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+- **Private by default.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in `.gitignore`, but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
 
 ---
 
