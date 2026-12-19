@@ -11,7 +11,7 @@ import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
-import { renderOverview } from "./pages/overview.js";
+import { mountOverview } from "./pages/overview.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
@@ -112,8 +112,13 @@ function mountPage(parsed) {
     view.replaceChildren(renderSettings(document));
     return { id: "settings" };
   }
-  view.replaceChildren(renderOverview(document));
-  return { id: "overview" };
+  const controller = mountOverview(document);
+  view.replaceChildren(controller.element);
+  return {
+    id: "overview",
+    onRefresh: () => controller.onRefresh(),
+    destroy: () => controller.destroy(),
+  };
 }
 
 function route() {

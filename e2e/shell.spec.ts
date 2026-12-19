@@ -329,7 +329,7 @@ test("lists only Overview, Applications, and Settings and sends unknown hashes b
   await expect(links.nth(2)).toHaveAttribute("href", "#settings");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
-  await expect(page.getByTestId("overview-empty")).toContainText("War Room standing by");
+  await expect(page.getByTestId("overview-empty")).toContainText("No tracker file found");
 
   await links.nth(2).click();
   await expect(page).toHaveURL(/\/#settings$/);

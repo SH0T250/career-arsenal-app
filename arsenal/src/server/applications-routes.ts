@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Database } from "../db/database.ts";
+import { queryOverview } from "../applications/overview.ts";
 import {
   applicationDetailQuerySchema,
   applicationsListQuerySchema,
@@ -46,10 +47,10 @@ function rethrowQuery(error: unknown): never {
 }
 
 /**
- * Read-only Applications API routes, all validated with Zod. Query parameters
- * are validated before any database or disk access. Reads never re-scan the
- * workspace: startup sync and the watcher sync (before each refresh) keep the
- * index current.
+ * Read-only Applications and Overview API routes, all validated with Zod. Query
+ * parameters are validated before any database or disk access. Reads never
+ * re-scan the workspace: startup sync and the watcher sync (before each
+ * refresh) keep the index current.
  */
 export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] {
   const listHandler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -105,9 +106,21 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     sendJson(res, 200, payload);
   };
 
+  const overviewHandler = (req: IncomingMessage, res: ServerResponse): void => {
+    res.setHeader("Cache-Control", "no-store");
+    const rawQuery = parseQueryRecord(req);
+    if (Object.keys(rawQuery).length > 0) {
+      throw new HttpError(400, "bad_query", "This endpoint takes no query parameters.");
+    }
+    ensureOpen(options.db);
+    const payload = queryOverview(options.db, options.now ? { now: options.now } : {});
+    sendJson(res, 200, payload);
+  };
+
   return [
     { method: "GET", path: "/api/applications", handler: listHandler },
     { method: "GET", path: "/api/applications/detail", handler: detailHandler },
     { method: "GET", path: "/api/applications/states", handler: statesHandler },
+    { method: "GET", path: "/api/overview", handler: overviewHandler },
   ];
 }
