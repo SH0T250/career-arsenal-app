@@ -298,7 +298,7 @@ test("preserves search focus and detail panel focus across live SSE updates", as
     );
     writeFileSync(trackerPath, updatedRow1, "utf8");
 
-    await expect(page.getByTestId("apps-detail-panel")).toContainText(
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue(
       "Updated live note during SSE panel focus test.",
       { timeout: 10_000 },
     );

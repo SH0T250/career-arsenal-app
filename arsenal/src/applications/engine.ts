@@ -25,6 +25,7 @@ export interface EngineTrackerParser {
   resolveColumns(lines: readonly string[]): Record<string, number>;
   parseTrackerRow(line: string, colmap?: Record<string, number>): RawTrackerRow | null;
   splitTrackerCells(line: string): string[];
+  trackerRowSeparator(line: string): string;
   isSeparatorRow(line: string): boolean;
   isHeaderRow(line: string): boolean;
   firstLinkTarget(value: string): string | null;

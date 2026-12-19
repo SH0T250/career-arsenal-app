@@ -9,6 +9,7 @@
 import {
   AGE_OPTIONS,
   DEFAULT_LIMIT,
+  MAX_NOTES_LENGTH,
   MAX_PAGE_LIMIT,
   SORT_OPTIONS,
   buildApplicationsQueryString,
@@ -255,6 +256,24 @@ export function mountApplications(doc, options = {}) {
 
   let foregroundDetailInFlight = false;
   let pendingBackgroundDetailRefresh = false;
+
+  /** @type {string | null} */
+  let editItemId = null;
+  let editBaselineStatusRaw = "";
+  let editBaselineStatusId = "";
+  let editBaselineNotes = "";
+  let draftStatus = "";
+  let draftNotes = "";
+  let editSaving = false;
+  /** @type {string | null} */
+  let editError = null;
+  /** @type {string | null} */
+  let editFeedback = null;
+  let editExternalConflict = false;
+  let editSaveSeq = 0;
+
+  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement } | null} */
+  let activeEditRefs = null;
 
   let destroyed = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -956,6 +975,222 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  function isEditDirty() {
+    if (detailItem === null || editItemId !== detailItem.id) return false;
+    const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesDirty = draftNotes !== editBaselineNotes;
+    return statusDirty || notesDirty;
+  }
+
+  function clearEditState() {
+    editItemId = null;
+    editBaselineStatusRaw = "";
+    editBaselineStatusId = "";
+    editBaselineNotes = "";
+    draftStatus = "";
+    draftNotes = "";
+    editSaving = false;
+    editError = null;
+    editFeedback = null;
+    editExternalConflict = false;
+    editSaveSeq += 1;
+    activeEditRefs = null;
+  }
+
+  /**
+   * Synchronizes the editor draft with the latest server detail item.
+   * When force is false and the user has unsaved edits for the same item,
+   * the user's draft is preserved and an external-change notice is surfaced
+   * if the underlying status or notes changed on disk.
+   *
+   * @param {ApplicationDetailItem} item
+   * @param {boolean} [force]
+   */
+  function syncDraftFromDetail(item, force = false) {
+    if (editItemId !== item.id || force) {
+      editItemId = item.id;
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      draftStatus = item.statusId ?? "";
+      draftNotes = item.notes;
+      editError = null;
+      editExternalConflict = false;
+      if (!force) editFeedback = null;
+      return;
+    }
+    if (!isEditDirty()) {
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      draftStatus = item.statusId ?? "";
+      draftNotes = item.notes;
+      editExternalConflict = false;
+      return;
+    }
+    if (item.statusRaw !== editBaselineStatusRaw || item.notes !== editBaselineNotes) {
+      editExternalConflict = true;
+    }
+  }
+
+  /** Populates the status <select> options from canonical states without losing selection. */
+  function populateStatusSelectOptions(
+    /** @type {HTMLSelectElement} */ selectEl,
+    /** @type {ApplicationDetailItem} */ item,
+  ) {
+    const currentValue = draftStatus;
+    selectEl.replaceChildren();
+    if (item.statusId === null) {
+      const placeholder = doc.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = `Current: ${item.statusRaw || "Unrecognized"}`;
+      placeholder.disabled = true;
+      selectEl.append(placeholder);
+    }
+    if (states.length > 0) {
+      for (const state of states) {
+        const opt = doc.createElement("option");
+        opt.value = state.id;
+        opt.textContent = state.label;
+        selectEl.append(opt);
+      }
+    } else if (item.statusId !== null) {
+      const fallback = doc.createElement("option");
+      fallback.value = item.statusId;
+      fallback.textContent = item.statusLabel;
+      selectEl.append(fallback);
+    }
+    selectEl.value = currentValue;
+  }
+
+  function syncEditControls() {
+    if (activeEditRefs === null) return;
+    const refs = activeEditRefs;
+    const dirty = isEditDirty();
+    const overLimit = draftNotes.length > MAX_NOTES_LENGTH;
+    refs.count.textContent = `${draftNotes.length} / ${MAX_NOTES_LENGTH}`;
+    refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
+    refs.select.disabled = editSaving;
+    refs.textarea.disabled = editSaving;
+    refs.saveBtn.disabled = !dirty || editSaving || overLimit;
+    refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
+    refs.resetBtn.disabled = !dirty || editSaving;
+
+    if (editError !== null) {
+      refs.errorBox.textContent = editError;
+      refs.errorBox.hidden = false;
+    } else {
+      refs.errorBox.textContent = "";
+      refs.errorBox.hidden = true;
+    }
+
+    if (editSaving) {
+      refs.statusBox.textContent = "Saving changes to workspace...";
+    } else if (editFeedback !== null) {
+      refs.statusBox.textContent = editFeedback;
+    } else if (dirty) {
+      refs.statusBox.textContent = "Unsaved changes";
+    } else {
+      refs.statusBox.textContent = "";
+    }
+
+    refs.conflictBox.hidden = !editExternalConflict;
+  }
+
+  async function saveDetailEdits() {
+    if (editSaving || detailItem === null || editItemId !== detailItem.id) return;
+    if (!isEditDirty()) return;
+    if (draftNotes.length > MAX_NOTES_LENGTH) {
+      editError = `Notes must be at most ${MAX_NOTES_LENGTH} characters.`;
+      syncEditControls();
+      return;
+    }
+
+    const targetId = detailItem.id;
+    const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesChanged = draftNotes !== editBaselineNotes;
+    /** @type {Record<string, string>} */
+    const body = {
+      id: targetId,
+      expectedStatus: editBaselineStatusRaw,
+      expectedNotes: editBaselineNotes,
+    };
+    if (statusChanged) body.status = draftStatus;
+    if (notesChanged) body.notes = draftNotes;
+
+    const seq = (editSaveSeq += 1);
+    editSaving = true;
+    editError = null;
+    editFeedback = null;
+    syncEditControls();
+
+    try {
+      const response = await fetchFn("/api/applications/detail", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify(body),
+      });
+      if (destroyed || seq !== editSaveSeq) return;
+
+      /** @type {unknown} */
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (destroyed || seq !== editSaveSeq) return;
+
+      if (!response.ok) {
+        let message = "Could not save changes to the local workspace.";
+        if (
+          payload !== null &&
+          typeof payload === "object" &&
+          "error" in payload &&
+          payload.error !== null &&
+          typeof payload.error === "object" &&
+          "message" in payload.error &&
+          typeof payload.error.message === "string"
+        ) {
+          message = payload.error.message;
+        }
+        editSaving = false;
+        editError = message;
+        if (response.status === 409) {
+          editExternalConflict = true;
+        }
+        syncEditControls();
+        return;
+      }
+
+      if (!isValidDetailResponse(payload)) {
+        editSaving = false;
+        editError = "The local server returned unexpected application data.";
+        syncEditControls();
+        return;
+      }
+
+      detailItem = payload.item;
+      canonicalSelectedId = payload.item.id;
+      lastDetailSnapshot = JSON.stringify(payload.item);
+      editSaving = false;
+      editFeedback = "Saved to applications.md.";
+      syncDraftFromDetail(payload.item, true);
+      syncRowSelection();
+      renderDetail();
+      void loadList({ background: true });
+    } catch {
+      if (destroyed || seq !== editSaveSeq) return;
+      editSaving = false;
+      editError = "Could not reach the local War Room server.";
+      syncEditControls();
+    }
+  }
+
   function renderDetail() {
     const isOpen = selectedId !== null;
     // Capture the table's horizontal scroll before the list pane can be hidden.
@@ -964,6 +1199,7 @@ export function mountApplications(doc, options = {}) {
     workspace.setAttribute("data-detail-open", isOpen ? "true" : "false");
     detailPane.hidden = !isOpen;
     if (!isOpen) {
+      activeEditRefs = null;
       detailPane.replaceChildren();
       // The list pane is visible again; reapply the saved horizontal scroll
       // in case a refresh rebuilt the table while the pane was hidden.
@@ -1106,10 +1342,147 @@ export function mountApplications(doc, options = {}) {
     addMeta("PDF", item.pdfReady ? "Ready" : "Not generated");
     panel.append(dl);
 
-    const notesSection = el(doc, "section", "apps-detail-section");
-    notesSection.append(el(doc, "h3", "apps-section-heading", "Notes"));
-    notesSection.append(el(doc, "p", "apps-notes-text", item.notes.trim() || "No notes recorded."));
-    panel.append(notesSection);
+    if (editItemId !== item.id) {
+      syncDraftFromDetail(item, true);
+    }
+
+    const editSection = el(doc, "section", "apps-detail-section apps-edit-section");
+    editSection.append(el(doc, "h3", "apps-section-heading", "Status & notes"));
+
+    const editForm = doc.createElement("form");
+    editForm.className = "apps-edit-form";
+    editForm.setAttribute("data-testid", "apps-edit-form");
+    editForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void saveDetailEdits();
+    });
+
+    const conflictBox = el(doc, "div", "apps-edit-notice");
+    conflictBox.setAttribute("role", "status");
+    conflictBox.setAttribute("data-testid", "apps-edit-conflict");
+    conflictBox.hidden = !editExternalConflict;
+    const conflictText = el(
+      doc,
+      "span",
+      "apps-edit-notice-text",
+      "Updated on disk while you were editing. Your draft is preserved.",
+    );
+    const reloadDraftBtn = doc.createElement("button");
+    reloadDraftBtn.type = "button";
+    reloadDraftBtn.className = "apps-edit-notice-btn";
+    reloadDraftBtn.textContent = "Load latest";
+    reloadDraftBtn.setAttribute("data-testid", "apps-edit-reload");
+    reloadDraftBtn.addEventListener("click", () => {
+      if (detailItem === null) return;
+      editFeedback = null;
+      syncDraftFromDetail(detailItem, true);
+      renderDetail();
+    });
+    conflictBox.append(conflictText, reloadDraftBtn);
+    editForm.append(conflictBox);
+
+    const statusField = el(doc, "div", "apps-edit-field");
+    const statusLabel = doc.createElement("label");
+    statusLabel.className = "apps-label";
+    statusLabel.htmlFor = "apps-edit-status";
+    statusLabel.textContent = "Status";
+    const statusSelect = doc.createElement("select");
+    statusSelect.className = "apps-select apps-edit-select";
+    statusSelect.id = "apps-edit-status";
+    statusSelect.setAttribute("data-testid", "apps-edit-status");
+    populateStatusSelectOptions(statusSelect, item);
+    statusSelect.addEventListener("change", () => {
+      draftStatus = statusSelect.value;
+      editError = null;
+      editFeedback = null;
+      syncEditControls();
+    });
+    statusField.append(statusLabel, statusSelect);
+    editForm.append(statusField);
+
+    const notesField = el(doc, "div", "apps-edit-field");
+    const notesLabelRow = el(doc, "div", "apps-edit-label-row");
+    const notesLabel = doc.createElement("label");
+    notesLabel.className = "apps-label";
+    notesLabel.htmlFor = "apps-edit-notes";
+    notesLabel.textContent = "Notes";
+    const notesCount = el(
+      doc,
+      "span",
+      "apps-edit-count",
+      `${draftNotes.length} / ${MAX_NOTES_LENGTH}`,
+    );
+    notesCount.setAttribute("data-testid", "apps-edit-count");
+    notesLabelRow.append(notesLabel, notesCount);
+
+    const notesTextarea = doc.createElement("textarea");
+    notesTextarea.className = "apps-textarea";
+    notesTextarea.id = "apps-edit-notes";
+    notesTextarea.rows = 3;
+    notesTextarea.maxLength = MAX_NOTES_LENGTH;
+    notesTextarea.placeholder = "Add notes for this application...";
+    notesTextarea.value = draftNotes;
+    notesTextarea.setAttribute("data-testid", "apps-edit-notes");
+    notesTextarea.addEventListener("input", () => {
+      draftNotes = notesTextarea.value;
+      editError = null;
+      editFeedback = null;
+      syncEditControls();
+    });
+    notesField.append(notesLabelRow, notesTextarea);
+    editForm.append(notesField);
+
+    const errorBox = el(doc, "p", "apps-edit-error", editError ?? "");
+    errorBox.setAttribute("role", "alert");
+    errorBox.setAttribute("data-testid", "apps-edit-error");
+    errorBox.hidden = editError === null;
+    editForm.append(errorBox);
+
+    const actionsRow = el(doc, "div", "apps-edit-actions");
+    const saveBtn = doc.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "apps-action-button apps-save-button";
+    saveBtn.textContent = "Save changes";
+    saveBtn.setAttribute("data-testid", "apps-edit-save");
+
+    const resetBtn = doc.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "apps-secondary-button";
+    resetBtn.textContent = "Reset";
+    resetBtn.setAttribute("data-testid", "apps-edit-reset");
+    resetBtn.addEventListener("click", () => {
+      if (detailItem === null) return;
+      editError = null;
+      editFeedback = null;
+      draftStatus = editBaselineStatusId;
+      draftNotes = editBaselineNotes;
+      statusSelect.value = draftStatus;
+      notesTextarea.value = draftNotes;
+      syncEditControls();
+    });
+
+    const statusBox = el(doc, "span", "apps-edit-status-msg", "");
+    statusBox.setAttribute("role", "status");
+    statusBox.setAttribute("aria-live", "polite");
+    statusBox.setAttribute("data-testid", "apps-edit-status-msg");
+
+    actionsRow.append(saveBtn, resetBtn, statusBox);
+    editForm.append(actionsRow);
+
+    activeEditRefs = {
+      select: statusSelect,
+      textarea: notesTextarea,
+      count: notesCount,
+      saveBtn,
+      resetBtn,
+      errorBox,
+      statusBox,
+      conflictBox,
+    };
+    syncEditControls();
+
+    editSection.append(editForm);
+    panel.append(editSection);
 
     const historySection = el(doc, "section", "apps-detail-section");
     historySection.append(el(doc, "h3", "apps-section-heading", "Status history"));
@@ -1212,6 +1585,9 @@ export function mountApplications(doc, options = {}) {
       if (isValidStatesResponse(payload)) {
         states = payload.states;
         renderStatusChips();
+        if (activeEditRefs !== null && detailItem !== null) {
+          populateStatusSelectOptions(activeEditRefs.select, detailItem);
+        }
       }
     } catch (error) {
       if (isAbortError(error)) return;
@@ -1581,6 +1957,7 @@ export function mountApplications(doc, options = {}) {
 
     const { seq, signal } = detailGuard.next();
     if (!opts.background) {
+      clearEditState();
       foregroundDetailInFlight = true;
       detailLoading = true;
       detailNotFound = false;
@@ -1631,6 +2008,8 @@ export function mountApplications(doc, options = {}) {
       canonicalSelectedId = payload.item.id;
       syncRowSelection();
 
+      const editingCurrent =
+        opts.background && detailItem !== null && editItemId === payload.item.id && isEditDirty();
       detailItem = payload.item;
       detailLoading = false;
       detailNotFound = false;
@@ -1640,6 +2019,12 @@ export function mountApplications(doc, options = {}) {
         return;
       }
       lastDetailSnapshot = nextSnapshot;
+      syncDraftFromDetail(payload.item, !opts.background);
+      if (editingCurrent) {
+        // Keep the user's unsaved form inputs and cursor intact; surface conflict notice if disk changed.
+        syncEditControls();
+        return;
+      }
       renderDetail();
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
@@ -1678,6 +2063,7 @@ export function mountApplications(doc, options = {}) {
       foregroundDetailInFlight = false;
       pendingBackgroundDetailRefresh = false;
       pendingDetailFocus = false;
+      clearEditState();
       detailItem = null;
       detailLoading = false;
       detailNotFound = false;

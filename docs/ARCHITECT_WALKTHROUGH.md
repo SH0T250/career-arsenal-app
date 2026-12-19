@@ -839,6 +839,29 @@ This pull request prepares the first tagged release, `v0.1.0`. It changes no app
 
 The front page on GitHub should show the app as it is today, and the first release should come with notes that say exactly what it contains.
 
+## Applications status and notes editing
+
+### What changed
+
+- **File-first writer (`arsenal/src/applications/writer.ts`):** Added a safe, atomic writer for `data/applications.md` and `data/status-log.tsv`. Plain workspace files remain the single source of truth; SQLite is always synced from those files immediately after each write.
+  - **Atomic writes and line-ending preservation:** Updates write to a temp file in the same folder, flush with `fsync`, and rename into place (with brief retry on Windows transient file locks). Only the target row's Status and Notes cells change; every other row, column padding, and CRLF or LF line ending round-trips untouched.
+  - **Cell and ledger sanitization:** Strips control characters, flattens newlines to spaces, and replaces `|` with `/` in pipe tables (or tabs in legacy TSV rows), matching `engine/tracker-utils.mjs` so user input can never split a Markdown column or inject a fake TSV row.
+  - **Status ledger transitions:** When a non-duplicate row changes canonical status, appends `<num>\t<YYYY-MM-DD>\t<from>\t<to>\tweb\t` to `status-log.tsv` (closing an unterminated last line first, using `-` when the prior status was unrecognized, and rolling back `applications.md` if the ledger write fails).
+  - **Concurrency and ambiguity safety:** Serializes all writes through an in-process promise queue so concurrent requests never race. Rejects bare duplicate tracker numbers with `409 ambiguous_row` instead of guessing, and checks optional `expectedStatus` and `expectedNotes` for optimistic concurrency (`409 conflict`).
+- **Write API (`PATCH /api/applications/detail`):** Added the write route in `arsenal/src/server/applications-routes.ts` and wired it in `arsenal/scripts/serve.ts`. Protected by the server's loopback Host check, same-origin `Origin` check, `X-Dashboard: 1` header check, `Sec-Fetch-Site` check (`same-origin` or `none`), `Content-Type: application/json` enforcement (`415`), 16 KB body cap, and strict Zod validation. Immediately re-syncs SQLite and broadcasts an SSE refresh so Applications and Overview update live.
+- **Detail panel editor (`arsenal/public/js/pages/applications.js`, `applications.css`):** Added a War Room-styled Status `<select>` and Notes `<textarea>` with Save and Reset controls, dirty-state tracking, live character counter, accessible inline errors (`role="alert"`), and polite status feedback. When an incoming SSE refresh arrives while the user has unsaved edits, their draft is preserved untouched and a non-intrusive `Load latest` notice appears if the row changed on disk.
+- **Tests:** Added `tests/applications-writer.test.ts`, `tests/server-applications-write.test.ts`, and `e2e/applications-editing.spec.ts` (using isolated temp copies of `demo/` so tracked demo files stay clean).
+
+### Why
+
+Before this change, Applications was read-only in the browser and users had to switch to a terminal or text editor to move a role forward or jot down notes. Editing directly in the detail panel makes the War Room usable every day while keeping the plain Markdown and TSV files as the single source of truth.
+
+### How to explain it in an interview
+
+- "We never treat SQLite as the system of record for edits. Every PATCH writes atomically to `applications.md` and `status-log.tsv` behind an in-process write queue, then immediately re-syncs SQLite and broadcasts an SSE refresh so every open tab stays consistent."
+- "To stop cross-site pages from mutating a localhost server, every write must pass five checks before touching disk: loopback Host, matching Origin, `Sec-Fetch-Site`, a custom `X-Dashboard: 1` header, and `Content-Type: application/json`."
+- "Optimistic concurrency (`expectedStatus` and `expectedNotes`) plus SSE draft preservation mean an external edit on disk never silently overwrites what the user is typing."
+
 ## PR 7. Profile tabs
 
 Not started. This section will be written when that pull request is built.

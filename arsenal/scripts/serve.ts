@@ -115,6 +115,11 @@ const server = await startServer({
     liveHub,
     applications: {
       db: workspaceDb.db,
+      workspace: {
+        dataRoot: config.dataRoot,
+        engineDir: config.engineDir,
+        liveHub,
+      },
     },
     getStatus: () => ({
       ok: true,

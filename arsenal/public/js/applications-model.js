@@ -8,6 +8,7 @@
 export const DEFAULT_LIMIT = 50;
 export const MAX_PAGE_LIMIT = 200;
 export const MAX_QUERY_LENGTH = 200;
+export const MAX_NOTES_LENGTH = 2000;
 /** Report byte cap in arsenal/src/applications/readers.ts (200 KB). */
 export const REPORT_BYTE_CAP = 200 * 1024;
 
