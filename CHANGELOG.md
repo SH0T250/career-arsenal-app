@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to Career Arsenal are listed here. Versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-19
+
+The initial release of Career Arsenal.
+
+### Added
+
+- **Local index.** Applications are read from the workspace tracker files into a local SQLite database with FTS5 full-text search. The index lives in an ignored `.arsenal/` folder and can always be rebuilt from the files.
+- **Local server.** A Node.js server that listens on `127.0.0.1` only, serves the War Room with a strict Content Security Policy, and needs no accounts or API keys.
+- **Live updates.** Watched workspace files are monitored, and open War Room tabs refresh through Server-Sent Events when those files change.
+- **Overview page.** Summary cards for active roles, interviews, offers, recent activity, and scores, plus a prioritized Needs attention queue, a pipeline breakdown by status, and a Recent activity feed, with links into the Applications page.
+- **Applications page.** A searchable, filterable, sortable list of every application, with a detail panel that shows dates, source, location, notes, status history, and the linked evaluation report when one exists.
+- **Settings page.** A choice of six War Room accent colors, saved in the browser on this computer.
+- **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail`, `GET /api/applications/states`, and the `GET /api/events` live update stream.
+- **Fictional demo workspace.** The `demo/` folder holds a small fictional job search for trying the app and for the README screenshots.
+- **Quality checks.** Type checking, linting, formatting, unit tests, repository guards, and Playwright browser tests run in GitHub Actions on Ubuntu, Windows, and macOS.

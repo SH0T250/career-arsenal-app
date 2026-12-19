@@ -10,9 +10,9 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge"></a>
 </p>
 
-![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)
+![Career Arsenal War Room Overview page with pipeline KPIs, a Needs attention queue, a pipeline breakdown, and recent activity, using fictional demo data](docs/assets/war-room-overview.png)
 
-<p align="center"><sub>The Applications page with a detail panel open. Every screenshot in this README uses the fictional data in <code>demo/</code>.</sub></p>
+<p align="center"><sub>The Overview page, the first page the War Room opens. Every screenshot in this README uses the fictional data in <code>demo/</code>.</sub></p>
 
 ---
 
@@ -41,25 +41,44 @@ $env:CAREER_OPS_ROOT = "../demo"
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777) and choose **Applications** in the left rail. Press Ctrl+C to stop.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
-On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo. To use a port other than 7777, set `PORT` in the shell before you run `npm start`, for example `CAREER_OPS_ROOT=../demo PORT=8080 npm start` on Linux, macOS, and Git Bash, then open `http://127.0.0.1:8080`, or `$env:PORT = "8080"` in PowerShell. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
+On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo.
 
-> One-line installers and packaged downloads come with the first tagged release.
+To use a port other than 7777, set `PORT` in the shell before you run `npm start`:
+
+```bash
+# Linux, macOS, and Git Bash
+CAREER_OPS_ROOT=../demo PORT=8080 npm start
+```
+
+```powershell
+# Windows PowerShell
+$env:PORT = "8080"
+npm start
+```
+
+Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
+
+> One-line installers and packaged downloads are planned for a later release.
 
 ---
 
 ## What works today
 
+- **Overview page.** The landing page of the War Room. Summary cards show active roles, interviews and offers, roles updated or applied in the last 7 days, and the average score. Below them sit a prioritized **Needs attention** queue, a pipeline breakdown by status, and a **Recent activity** feed. Every item in the queue links to that application on the Applications page, and so does each activity entry that matches exactly one application, and the page refreshes on its own when watched workspace files change.
 - **Applications page.** Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.
 - **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
-- **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Applications list and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
+- **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Overview page, the Applications list, and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
 - **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
-- **Overview.** The War Room shell is in place. The pipeline summary and next actions arrive in a later pull request.
-- **Read-only API.** `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
+- **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
 - **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
+
+![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)
+
+<p align="center"><sub>The Applications page with a detail panel open.</sub></p>
 
 ![Career Arsenal War Room Settings page with six accent colors](docs/assets/war-room-settings.png)
 
@@ -116,6 +135,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Documentation
 
+- [Changelog](CHANGELOG.md): what each release includes.
 - [Architect walkthrough](docs/ARCHITECT_WALKTHROUGH.md): a plain-English tour of every pull request, written for a reader who is new to GitHub.
 - [Security policy](SECURITY.md): how to report a vulnerability privately.
 - [Contributing](.github/CONTRIBUTING.md): how to build and develop.
@@ -137,7 +157,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. Next up is the Overview page with a pipeline summary. Later pull requests add profile tabs, interviews, job leads, documents, and more. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+Career Arsenal is built one small pull request at a time. The Overview page has shipped. Next up is editing application status and notes from the Applications page. After that come profile tabs, interviews, job leads, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 
@@ -145,4 +165,4 @@ Career Arsenal is built one small pull request at a time. Next up is the Overvie
 
 Career Arsenal original work is copyright (c) 2026 SH0T250 and is MIT licensed. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-The `engine/` directory is an unmodified import of an MIT-licensed project. The copyright notice, the source address, and the imported version are in [NOTICE](NOTICE). Career Arsenal is not affiliated with that project.
+The `engine/` directory is an unmodified import of an MIT-licensed project. The copyright notice and the source address are in [NOTICE](NOTICE), and the imported release number is recorded in [arsenal/UPSTREAM_VERSION](arsenal/UPSTREAM_VERSION). Career Arsenal is not affiliated with that project.
