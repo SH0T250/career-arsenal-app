@@ -234,6 +234,26 @@ export function resolveConfinedTrackerPath(options: {
   return { kind: "ok", path: rootFile, exists: isPresent(rootFile) };
 }
 
+export interface ConfinedFileDetails {
+  buffer: Buffer;
+  realPath: string;
+  dev: bigint;
+  ino: bigint;
+  mode: number;
+  parentRealPath: string;
+  parentDev: bigint;
+  parentIno: bigint;
+}
+
+/**
+ * True when realCandidate is realDirectory itself or strictly inside it,
+ * verified by folder identity.
+ */
+export function isInsideRealDirectory(realDirectory: string, realCandidate: string): boolean {
+  if (sameRealPath(realDirectory, realCandidate)) return true;
+  return isRealPathInside(realDirectory, realCandidate);
+}
+
 /**
  * Reads a tracker or ledger that must really live inside the data root. The
  * real path is checked, opened once without following a final link and without
@@ -241,11 +261,11 @@ export function resolveConfinedTrackerPath(options: {
  * path is unchanged, the file is still inside the data root, and the descriptor
  * is the same file as the path. A swap between the check and the open is refused.
  */
-export function readConfinedRegularFile(
+export function readConfinedRegularFileDetails(
   dataRoot: string,
   filePath: string,
   maxBytes: number,
-): Buffer {
+): ConfinedFileDetails {
   const outside = (): NodeJS.ErrnoException =>
     Object.assign(new Error("File is outside the data root or changed while opening"), {
       code: "EOUTSIDE",
@@ -269,10 +289,29 @@ export function readConfinedRegularFile(
       throw outside();
     }
     if (stats.size > BigInt(maxBytes)) throw tooLargeError();
-    return readBoundedFromFd(fd, maxBytes);
+    const parentRealPath = realpathSync.native(dirname(openedReal));
+    const parentId = identity(parentRealPath);
+    return {
+      buffer: readBoundedFromFd(fd, maxBytes),
+      realPath: openedReal,
+      dev: stats.dev,
+      ino: stats.ino,
+      mode: Number(stats.mode) & 0o777,
+      parentRealPath,
+      parentDev: parentId.dev,
+      parentIno: parentId.ino,
+    };
   } finally {
     closeSync(fd);
   }
+}
+
+export function readConfinedRegularFile(
+  dataRoot: string,
+  filePath: string,
+  maxBytes: number,
+): Buffer {
+  return readConfinedRegularFileDetails(dataRoot, filePath, maxBytes).buffer;
 }
 
 export interface ReportRead {
@@ -601,6 +640,104 @@ export function assignStableKeys(
 
 const NUMBERED_CELL_RE = /^\d+$/;
 
+/** Resolves the sibling status-log.tsv path in the folder the tracker path names. */
+export function resolveStatusLogPath(trackerPath: string): string {
+  return join(dirname(resolve(trackerPath)), "status-log.tsv");
+}
+
+export interface ExtractedTrackerRow {
+  lineIdx: number;
+  lineNo: number;
+  num: number;
+  key: string;
+  alias: string;
+  duplicateNum: boolean;
+  date: string;
+  company: string;
+  via: string;
+  role: string;
+  location: string;
+  url: string;
+  scoreText: string;
+  statusRaw: string;
+  pdfRaw: string;
+  pdfReady: boolean;
+  reportRaw: string;
+  reportLink: string | null;
+  notes: string;
+}
+
+/**
+ * Extracts all valid tracker rows using the exact same rules for both indexing
+ * (readers.ts) and file-first editing (writer.ts), so row ids, duplicate flags,
+ * and header/number handling can never diverge.
+ */
+export function extractTrackerTableRows(lines: readonly string[]): {
+  colmap: Record<string, number>;
+  rows: ExtractedTrackerRow[];
+  issueCount: number;
+} {
+  const colmap = engineTracker.resolveColumns(lines);
+  const hasTrackerHeader = lines.some((l) => engineTracker.isHeaderRow(l.trim()));
+  let inTrackerTable = !hasTrackerHeader;
+  let issueCount = 0;
+  const rows: ExtractedTrackerRow[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const trimmedLine = line.trim();
+    if (!trimmedLine.startsWith("|")) {
+      if (hasTrackerHeader) inTrackerTable = false;
+      continue;
+    }
+    if (engineTracker.isHeaderRow(trimmedLine)) {
+      inTrackerTable = true;
+      continue;
+    }
+    if (engineTracker.isSeparatorRow(trimmedLine)) {
+      continue;
+    }
+    const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
+    const numCell = cells[colmap.num ?? 1] ?? "";
+    if (!NUMBERED_CELL_RE.test(numCell)) {
+      if (inTrackerTable) issueCount += 1;
+      continue;
+    }
+    const parsed = engineTracker.parseTrackerRow(line, colmap);
+    if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
+      if (inTrackerTable) issueCount += 1;
+      continue;
+    }
+    const reportLink =
+      parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
+        ? parsed.report.trim()
+        : null;
+    rows.push({
+      lineIdx: i,
+      lineNo: i + 1,
+      num: parsed.num,
+      key: "",
+      alias: "",
+      duplicateNum: false,
+      date: parsed.date,
+      company: parsed.company,
+      via: parsed.via ?? "",
+      role: parsed.role,
+      location: parsed.location ?? "",
+      url: parsed.url,
+      scoreText: parsed.score,
+      statusRaw: parsed.status,
+      pdfRaw: parsed.pdf,
+      pdfReady: pdfIsReady(parsed.pdf),
+      reportRaw: parsed.report,
+      reportLink,
+      notes: parsed.notes,
+    });
+  }
+  assignStableKeys(rows);
+  return { colmap, rows, issueCount };
+}
+
 /** Reads tracker, status ledger, states.yml, and linked reports from disk. */
 export function readApplicationsWorkspace(options: {
   dataRoot: string;
@@ -642,72 +779,31 @@ export function readApplicationsWorkspace(options: {
     hash.update("\u0000");
 
     const lines = trackerText.split(/\r?\n/);
-    const colmap = engineTracker.resolveColumns(lines);
-    // Every valid tracker row is indexed, like the engine, even after a blank
-    // line or heading. Only rows of the applications table count as issues when
-    // their # cell is bad. Other markdown tables in the same file are ignored. Without a detected header, the legacy layout
-    // applies and every table row is treated as part of the tracker.
-    const hasTrackerHeader = lines.some((l) => engineTracker.isHeaderRow(l.trim()));
-    let inTrackerTable = !hasTrackerHeader;
+    const extracted = extractTrackerTableRows(lines);
+    issueCount += extracted.issueCount;
 
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i] ?? "";
-      const trimmedLine = line.trim();
-      if (!trimmedLine.startsWith("|")) {
-        // A blank line or any other line ends the applications table.
-        if (hasTrackerHeader) inTrackerTable = false;
-        continue;
-      }
-      if (engineTracker.isHeaderRow(trimmedLine)) {
-        inTrackerTable = true;
-        continue;
-      }
-      if (engineTracker.isSeparatorRow(trimmedLine)) {
-        continue;
-      }
-      const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
-      const numCell = cells[colmap.num ?? 1] ?? "";
-      // A row counts as a data row when its mapped # cell is a whole number.
-      // A cell that starts with a digit, minus, or plus but is not a plain
-      // whole number ("-1", "1.5", "3a") is a malformed number and an issue.
-      if (!NUMBERED_CELL_RE.test(numCell)) {
-        // Any other table row with a blank, letter, negative, or malformed #
-        // cell is a data row with a bad number, and is counted as an issue.
-        if (inTrackerTable) issueCount += 1;
-        continue;
-      }
-      const parsed = engineTracker.parseTrackerRow(line, colmap);
-      if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
-        if (inTrackerTable) issueCount += 1;
-        continue;
-      }
-      const canonicalStatus = resolveCanonicalState(parsed.status, states);
+    for (const row of extracted.rows) {
+      const canonicalStatus = resolveCanonicalState(row.statusRaw, states);
       const reportNumbers = engineTracker
-        .extractTrackerReportNumbers(parsed.report, parsed.notes)
+        .extractTrackerReportNumbers(row.reportRaw, row.notes)
         .filter((n) => Number.isSafeInteger(n) && n > 0);
       let reportFile: string | null = null;
       let reportText: string | null = null;
       let reportReadFailed = false;
-      const reportLink =
-        parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
-          ? parsed.report.trim()
-          : null;
       const reportTarget =
-        reportLink === null
+        row.reportLink === null
           ? null
-          : (engineTracker.firstLinkTarget(reportLink) ?? reportLink).trim();
-      if (parsed.report && parsed.report !== "-" && parsed.report !== "\u2014") {
-        // Key by the link target, not the label, so the same file is read once.
+          : (engineTracker.firstLinkTarget(row.reportLink) ?? row.reportLink).trim();
+      if (row.reportLink !== null) {
         const cacheKey =
-          (engineTracker.firstLinkTarget(parsed.report) === null ? "bare:" : "link:") +
-          (reportTarget ?? parsed.report.trim());
+          (engineTracker.firstLinkTarget(row.reportRaw) === null ? "bare:" : "link:") +
+          (reportTarget ?? row.reportRaw.trim());
         let report = reportCache.get(cacheKey);
         if (report === undefined) {
-          report = readConfinedReport(options.dataRoot, parsed.report);
+          report = readConfinedReport(options.dataRoot, row.reportRaw);
           reportCache.set(cacheKey, report);
         }
         if (report !== null && "unreadable" in report) {
-          // Keep whatever was stored for this row before; sync decides.
           reportReadFailed = true;
           issueCount += 1;
         } else if (report !== null && "skipped" in report) {
@@ -718,36 +814,35 @@ export function readApplicationsWorkspace(options: {
         }
       }
       rows.push({
-        key: "",
-        alias: "",
-        num: parsed.num,
-        lineNo: i + 1,
-        date: parsed.date,
-        company: parsed.company,
-        via: parsed.via ?? "",
-        role: parsed.role,
-        location: parsed.location ?? "",
-        url: parsed.url,
-        scoreText: parsed.score,
-        score: parseNumericScore(parsed.score),
-        statusRaw: parsed.status,
+        key: row.key,
+        alias: row.alias,
+        num: row.num,
+        lineNo: row.lineNo,
+        date: row.date,
+        company: row.company,
+        via: row.via,
+        role: row.role,
+        location: row.location,
+        url: row.url,
+        scoreText: row.scoreText,
+        score: parseNumericScore(row.scoreText),
+        statusRaw: row.statusRaw,
         statusId: canonicalStatus?.id ?? null,
         statusLabel: canonicalStatus?.label ?? null,
-        pdfReady: pdfIsReady(parsed.pdf),
+        pdfReady: row.pdfReady,
         reportNumbers,
         reportFile,
-        reportLink,
+        reportLink: row.reportLink,
         reportTarget,
         reportText,
         reportReadFailed,
-        notes: parsed.notes,
-        duplicateNum: false,
+        notes: row.notes,
+        duplicateNum: row.duplicateNum,
       });
     }
-    assignStableKeys(rows);
 
     // Sibling status-log.tsv in the folder the tracker path names, as the engine does.
-    const ledgerPath = join(dirname(resolve(trackerRes.path)), "status-log.tsv");
+    const ledgerPath = resolveStatusLogPath(trackerRes.path);
     // The ledger must also really live inside the data root, so a link cannot
     // bring in a file from outside the workspace.
     if (isPresent(ledgerPath) && !isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {

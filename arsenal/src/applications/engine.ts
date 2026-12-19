@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 // The engine is plain JavaScript with zero third-party deps here.
 import * as trackerParse from "../../../engine/tracker-parse.mjs";
+import * as dirLock from "../../../engine/lib/dir-lock.mjs";
 
 export interface RawTrackerRow {
   num: number;
@@ -25,7 +26,6 @@ export interface EngineTrackerParser {
   resolveColumns(lines: readonly string[]): Record<string, number>;
   parseTrackerRow(line: string, colmap?: Record<string, number>): RawTrackerRow | null;
   splitTrackerCells(line: string): string[];
-  trackerRowSeparator(line: string): string;
   isSeparatorRow(line: string): boolean;
   isHeaderRow(line: string): boolean;
   firstLinkTarget(value: string): string | null;
@@ -33,6 +33,58 @@ export interface EngineTrackerParser {
 }
 
 export const engineTracker = trackerParse as unknown as EngineTrackerParser;
+
+export interface DirLockHandle {
+  attempts: number;
+  waitMs: number;
+  staleRecovered: boolean;
+  release: () => void;
+}
+
+export interface EngineDirLock {
+  acquireDirLock(
+    lockDir: string,
+    options?: {
+      timeoutMs?: number;
+      retryMs?: number;
+      staleMs?: number;
+      owner?: Record<string, unknown>;
+      timeoutError?: () => Error;
+    },
+  ): Promise<DirLockHandle>;
+}
+
+export const engineDirLock = dirLock as unknown as EngineDirLock;
+
+/**
+ * Returns trailing annotation text after a YYYY-MM-DD date inside a Status cell
+ * (e.g. "Applied 2026-11-01 via referral" -> "via referral"), matching
+ * engine/tracker-utils.mjs statusTextAfterDate().
+ */
+export function statusTextAfterDate(input: string): string {
+  const withoutBoldOrLeading = input
+    .replace(/\*\*/g, "")
+    .trim()
+    .replace(LEADING_STATUS_DATE_RE, "");
+  return STATUS_DATE_RE.exec(withoutBoldOrLeading)?.[1]?.trim() ?? "";
+}
+
+/** True when entry already appears as a whole "; "-delimited segment in notes. */
+export function hasNoteEntry(notes: string, entry: string): boolean {
+  const target = entry.trim();
+  if (!target) return true;
+  return notes
+    .split(";")
+    .map((part) => part.trim())
+    .some((part) => part === target);
+}
+
+/** Prepends entry to a "; "-delimited Notes cell, matching engine/tracker-utils.mjs. */
+export function prependNote(existing: string, entry: string): string {
+  const clean = existing.trim();
+  if (!clean || clean === "-" || clean === "\u2014") return entry;
+  return `${entry}; ${clean}`;
+}
 
 export const canonicalStateSchema = z.object({
   id: z.string().min(1),

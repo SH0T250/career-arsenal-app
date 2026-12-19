@@ -871,13 +871,14 @@
 
 .apps-edit-select {
   width: 100%;
+  border-color: var(--faint);
 }
 
 .apps-textarea {
   width: 100%;
   min-height: 84px;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--faint);
   border-radius: var(--radius-sm);
   background: var(--ground);
   color: var(--ink);
@@ -968,6 +969,9 @@
 }
 
 .apps-save-button:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
   filter: brightness(1.06);
 }
 

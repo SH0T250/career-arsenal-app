@@ -65,21 +65,16 @@ afterEach(() => {
 describe("sanitizeTrackerCell", () => {
   it("strips control characters, flattens newlines, and replaces pipes in pipe tables", () => {
     const raw = "  Line one\r\nLine two | extra | pipe\x00\x07\x1f\x7f  ";
-    expect(sanitizeTrackerCell(raw, "|")).toBe("Line one Line two / extra / pipe");
-  });
-
-  it("neutralizes tabs in legacy TSV rows without altering pipes", () => {
-    const raw = "First\tsecond\nthird | kept";
-    expect(sanitizeTrackerCell(raw, "\t")).toBe("First second third | kept");
+    expect(sanitizeTrackerCell(raw)).toBe("Line one Line two / extra / pipe");
   });
 });
 
 describe("updateApplicationFile", () => {
-  it("updates status and notes atomically, appends to status-log.tsv, and preserves untouched lines", () => {
+  it("updates status and notes atomically, appends to status-log.tsv, and preserves untouched lines", async () => {
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
     const beforeLines = readFileSync(trackerPath, "utf8").split("\n");
 
-    const res = updateApplicationFile({
+    const res = await updateApplicationFile({
       dataRoot,
       engineDir,
       env: {},
@@ -110,7 +105,7 @@ describe("updateApplicationFile", () => {
     expect(ledgerLines.at(-1)).toBe("1\t2026-12-19\tApplied\tInterview\tweb\t");
   });
 
-  it("preserves Windows CRLF line endings across both applications.md and status-log.tsv", () => {
+  it("preserves Windows CRLF line endings across both applications.md and status-log.tsv", async () => {
     const crlfTracker = [
       "# Applications",
       "",
@@ -120,13 +115,15 @@ describe("updateApplicationFile", () => {
       "| 2 | 2026-11-06 | Paper Lantern | Direct | Product Analyst | 4.1/5 | Evaluated | no | - | Second note. |",
       "",
     ].join("\r\n");
-    const crlfLedger = "1\t2026-11-03\t-\tApplied\tset-status\tFirst";
+    // Real CRLF ledger with an unterminated final row to test both CRLF preservation and newline termination.
+    const crlfLedger =
+      "1\t2026-11-03\t-\tApplied\tset-status\tFirst\r\n2\t2026-11-06\t-\tEvaluated\tset-status\tSecond";
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({
       tracker: crlfTracker,
       ledger: crlfLedger,
     });
 
-    updateApplicationFile({
+    await updateApplicationFile({
       dataRoot,
       engineDir,
       env: {},
@@ -141,11 +138,75 @@ describe("updateApplicationFile", () => {
 
     const updatedLedger = readFileSync(ledgerPath, "utf8");
     expect(updatedLedger).toBe(
-      "1\t2026-11-03\t-\tApplied\tset-status\tFirst\n1\t2026-12-19\tApplied\tResponded\tweb\t\n",
+      "1\t2026-11-03\t-\tApplied\tset-status\tFirst\r\n2\t2026-11-06\t-\tEvaluated\tset-status\tSecond\r\n1\t2026-12-19\tApplied\tResponded\tweb\t\r\n",
     );
   });
 
-  it("creates status-log.tsv when missing and logs '-' for a non-canonical prior status", () => {
+  it("matches reader row extraction for rows after headings and ignores malformed # cells like 3a", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 3 | 2026-11-01 | Main Corp | Engineer | 4.0/5 | Applied | no | - | Main note |",
+      "| 3a | 2026-11-02 | Bad Num Corp | Engineer | 3.5/5 | Applied | no | - | Ignored by reader |",
+      "",
+      "## Archive",
+      "",
+      "| 8 | 2026-10-15 | Archive Corp | Analyst | 3.9/5 | Evaluated | no | - | Under heading |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+
+    // Row #3 must NOT collide with malformed "| 3a |".
+    const r3 = await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "3", notes: "Updated main" },
+    });
+    expect(r3.trackerChanged).toBe(true);
+
+    // Row #8 under "## Archive" must be editable just as readers.ts indexes it.
+    const r8 = await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "8", status: "Applied", notes: "Reopened from archive" },
+    });
+    expect(r8.trackerChanged).toBe(true);
+
+    const disk = readFileSync(trackerPath, "utf8");
+    expect(disk).toContain(
+      "| 3 | 2026-11-01 | Main Corp | Engineer | 4.0/5 | Applied | no | - | Updated main |",
+    );
+    expect(disk).toContain(
+      "| 8 | 2026-10-15 | Archive Corp | Analyst | 3.9/5 | Applied | no | - | Reopened from archive |",
+    );
+  });
+
+  it("preserves legacy annotation text after a status date when updating status only", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 5 | 2026-11-01 | Cedar Labs | Architect | 4.3/5 | Applied 2026-11-01 via referral | no | - | Initial note |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      now: () => new Date(2026, 11, 19, 12, 0, 0),
+      input: { id: "5", status: "Interview" },
+    });
+
+    const disk = readFileSync(trackerPath, "utf8");
+    expect(disk).toContain(
+      "| Interview | no | - | Applied 2026-11-01 via referral; Initial note |",
+    );
+  });
+
+  it("creates status-log.tsv when missing and logs '-' for a non-canonical prior status", async () => {
     const tracker = [
       "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
       "|---|------|---------|------|-------|--------|-----|--------|-------|",
@@ -154,7 +215,7 @@ describe("updateApplicationFile", () => {
     ].join("\n");
     const { dataRoot, ledgerPath } = makeTempWorkspace({ tracker });
 
-    const res = updateApplicationFile({
+    const res = await updateApplicationFile({
       dataRoot,
       engineDir,
       env: {},
@@ -166,11 +227,11 @@ describe("updateApplicationFile", () => {
     expect(readFileSync(ledgerPath, "utf8")).toBe("7\t2026-12-19\t-\tApplied\tweb\t\n");
   });
 
-  it("does not append to status-log.tsv when only notes change", () => {
+  it("does not append to status-log.tsv when only notes change", async () => {
     const { dataRoot, ledgerPath } = makeTempWorkspace({ seedDemo: true });
     const ledgerBefore = readFileSync(ledgerPath, "utf8");
 
-    const res = updateApplicationFile({
+    const res = await updateApplicationFile({
       dataRoot,
       engineDir,
       env: {},
@@ -182,24 +243,33 @@ describe("updateApplicationFile", () => {
     expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
   });
 
-  it("rejects non-canonical status values", () => {
+  it("rejects non-canonical status values and sanitized notes exceeding MAX_NOTES_LENGTH", async () => {
     const { dataRoot } = makeTempWorkspace({ seedDemo: true });
-    expect(() =>
+    await expect(
       updateApplicationFile({
         dataRoot,
         engineDir,
         env: {},
         input: { id: "1", status: "NotARealStatus" },
       }),
-    ).toThrow(ApplicationWriteError);
+    ).rejects.toThrow(ApplicationWriteError);
+
+    // 1000 pipes expand to 3000 chars (" / ") after sanitization -> rejected with 400.
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", notes: "a|".repeat(900) },
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "bad_body" });
   });
 
-  it("rejects stale expectedStatus or expectedNotes with 409 conflict without mutating disk", () => {
+  it("rejects stale expectedStatus or expectedNotes with 409 conflict without mutating disk", async () => {
     const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
     const before = readFileSync(trackerPath, "utf8");
 
-    let caught: unknown;
-    try {
+    await expect(
       updateApplicationFile({
         dataRoot,
         engineDir,
@@ -209,41 +279,32 @@ describe("updateApplicationFile", () => {
           status: "Offer",
           expectedStatus: "Evaluated",
         },
-      });
-    } catch (error) {
-      caught = error;
-    }
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
 
-    expect(caught).toBeInstanceOf(ApplicationWriteError);
-    expect((caught as ApplicationWriteError).status).toBe(409);
-    expect((caught as ApplicationWriteError).code).toBe("conflict");
     expect(readFileSync(trackerPath, "utf8")).toBe(before);
   });
 
-  it("rejects ambiguous bare duplicate numbers with 409 and edits cleanly by exact row key", () => {
+  it("rejects ambiguous bare duplicate numbers and identical-content duplicates, while allowing distinct duplicate keys", async () => {
     const dupTracker = [
       "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
       "|---|------|---------|------|-------|--------|-----|--------|-------|",
       "| 9 | 2026-11-01 | Alpha Corp | Engineer | 4.0/5 | Applied | no | - | First row |",
       "| 9 | 2026-11-02 | Beta Corp | Analyst | 3.8/5 | Evaluated | no | - | Second row |",
+      "| 10 | 2026-11-03 | Twin Corp | Engineer | 4.0/5 | Applied | no | - | Copy A |",
+      "| 10 | 2026-11-03 | Twin Corp | Engineer | 4.0/5 | Applied | no | - | Copy B |",
       "",
     ].join("\n");
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ tracker: dupTracker });
 
-    let caught: unknown;
-    try {
+    await expect(
       updateApplicationFile({
         dataRoot,
         engineDir,
         env: {},
         input: { id: "9", status: "Interview" },
-      });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(ApplicationWriteError);
-    expect((caught as ApplicationWriteError).status).toBe(409);
-    expect((caught as ApplicationWriteError).code).toBe("ambiguous_row");
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "ambiguous_row" });
 
     const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
     try {
@@ -253,7 +314,7 @@ describe("updateApplicationFile", () => {
         .get("Beta Corp") as { id: string } | undefined;
       expect(betaRow?.id).toMatch(/^9~[0-9a-f]{12}$/);
 
-      const res = updateApplicationFile({
+      const res = await updateApplicationFile({
         dataRoot,
         engineDir,
         env: {},
@@ -261,6 +322,20 @@ describe("updateApplicationFile", () => {
       });
       expect(res.trackerChanged).toBe(true);
       expect(res.statusLogged).toBe(false);
+
+      // Identical-content duplicates have order-dependent tie-breakers and must fail with 409.
+      const twinRows = wsDb.db
+        .prepare("SELECT id FROM main.applications WHERE company = ? ORDER BY id ASC")
+        .all("Twin Corp") as Array<{ id: string }>;
+      expect(twinRows.length).toBe(2);
+      await expect(
+        updateApplicationFile({
+          dataRoot,
+          engineDir,
+          env: {},
+          input: { id: twinRows[0]!.id, notes: "Should fail" },
+        }),
+      ).rejects.toMatchObject({ status: 409, code: "ambiguous_row" });
     } finally {
       wsDb.close();
     }
@@ -271,28 +346,74 @@ describe("updateApplicationFile", () => {
     expect(() => readFileSync(ledgerPath, "utf8")).toThrow();
   });
 
-  it("refuses to write when status-log.tsv is a symlink escaping dataRoot", () => {
+  it("rolls back applications.md if status-log.tsv write fails after tracker rename", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const before = readFileSync(trackerPath, "utf8");
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Offer", notes: "Should roll back" },
+        onBeforeLedgerWrite: () => {
+          throw new Error("Simulated ledger I/O failure");
+        },
+      }),
+    ).rejects.toThrow("Simulated ledger I/O failure");
+
+    // Tracker must be restored byte-for-byte to its prior content.
+    expect(readFileSync(trackerPath, "utf8")).toBe(before);
+  });
+
+  it("refuses to write inside engineDir", async () => {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-engine-guard-"));
+    created.push(base);
+    const fakeEngine = join(base, "engine");
+    mkdirSync(join(fakeEngine, "templates"), { recursive: true });
+    mkdirSync(join(fakeEngine, "data"), { recursive: true });
+    cpSync(join(engineDir, "templates", "states.yml"), join(fakeEngine, "templates", "states.yml"));
+    cpSync(join(demoDir, "data", "applications.md"), join(fakeEngine, "data", "applications.md"));
+
+    await expect(
+      updateApplicationFile({
+        dataRoot: fakeEngine,
+        engineDir: fakeEngine,
+        env: {},
+        input: { id: "1", status: "Offer" },
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "protected_path" });
+  });
+
+  it("refuses to write when status-log.tsv is a symlink escaping dataRoot or aliasing tracker", async () => {
     if (process.platform === "win32") return;
-    const { base, dataRoot, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const { base, dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
     const outsideFile = join(base, "outside.tsv");
     writeFileSync(outsideFile, "", "utf8");
     rmSync(ledgerPath, { force: true });
     symlinkSync(outsideFile, ledgerPath);
 
-    let caught: unknown;
-    try {
+    await expect(
       updateApplicationFile({
         dataRoot,
         engineDir,
         env: {},
         input: { id: "1", status: "Offer" },
-      });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(ApplicationWriteError);
-    expect((caught as ApplicationWriteError).status).toBe(403);
+      }),
+    ).rejects.toMatchObject({ status: 403 });
     expect(readFileSync(outsideFile, "utf8")).toBe("");
+
+    // Symlink status-log.tsv directly to applications.md (coincident target) -> 409.
+    rmSync(ledgerPath, { force: true });
+    symlinkSync(trackerPath, ledgerPath);
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Offer" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "workspace_error" });
   });
 
   it("serializes concurrent updateApplication calls without losing writes", async () => {

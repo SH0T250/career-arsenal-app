@@ -270,9 +270,10 @@ export function mountApplications(doc, options = {}) {
   /** @type {string | null} */
   let editFeedback = null;
   let editExternalConflict = false;
+  let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
   let editSaveSeq = 0;
 
-  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement } | null} */
+  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement } | null} */
   let activeEditRefs = null;
 
   let destroyed = false;
@@ -289,6 +290,19 @@ export function mountApplications(doc, options = {}) {
   section.setAttribute("aria-labelledby", "applications-heading");
   section.setAttribute("data-testid", "applications-page");
   section.setAttribute("data-detail-open", selectedId !== null ? "true" : "false");
+
+  const editLiveRegion = el(doc, "div", "sr-only", "");
+  editLiveRegion.setAttribute("role", "status");
+  editLiveRegion.setAttribute("aria-live", "polite");
+  editLiveRegion.setAttribute("aria-atomic", "true");
+  editLiveRegion.setAttribute("data-testid", "apps-edit-live");
+  section.append(editLiveRegion);
+
+  function announceEditStatus(/** @type {string} */ text) {
+    // Clear then set so repeated identical announcements are still spoken by assistive tech.
+    editLiveRegion.textContent = "";
+    editLiveRegion.textContent = text;
+  }
 
   const header = el(doc, "header", "apps-header");
   const headerTitles = el(doc, "div", "apps-header-titles");
@@ -993,6 +1007,7 @@ export function mountApplications(doc, options = {}) {
     editError = null;
     editFeedback = null;
     editExternalConflict = false;
+    editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
     editSaveSeq += 1;
     activeEditRefs = null;
   }
@@ -1067,7 +1082,8 @@ export function mountApplications(doc, options = {}) {
     if (activeEditRefs === null) return;
     const refs = activeEditRefs;
     const dirty = isEditDirty();
-    const overLimit = draftNotes.length > MAX_NOTES_LENGTH;
+    const notesDirty = draftNotes !== editBaselineNotes;
+    const overLimit = notesDirty && draftNotes.length > MAX_NOTES_LENGTH;
     refs.count.textContent = `${draftNotes.length} / ${MAX_NOTES_LENGTH}`;
     refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
     refs.select.disabled = editSaving;
@@ -1094,21 +1110,21 @@ export function mountApplications(doc, options = {}) {
       refs.statusBox.textContent = "";
     }
 
+    refs.conflictText.textContent = editConflictMessage;
     refs.conflictBox.hidden = !editExternalConflict;
   }
 
   async function saveDetailEdits() {
     if (editSaving || detailItem === null || editItemId !== detailItem.id) return;
     if (!isEditDirty()) return;
-    if (draftNotes.length > MAX_NOTES_LENGTH) {
+    const targetId = detailItem.id;
+    const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesChanged = draftNotes !== editBaselineNotes;
+    if (notesChanged && draftNotes.length > MAX_NOTES_LENGTH) {
       editError = `Notes must be at most ${MAX_NOTES_LENGTH} characters.`;
       syncEditControls();
       return;
     }
-
-    const targetId = detailItem.id;
-    const statusChanged = draftStatus !== "" && draftStatus !== editBaselineStatusId;
-    const notesChanged = draftNotes !== editBaselineNotes;
     /** @type {Record<string, string>} */
     const body = {
       id: targetId,
@@ -1147,20 +1163,25 @@ export function mountApplications(doc, options = {}) {
 
       if (!response.ok) {
         let message = "Could not save changes to the local workspace.";
+        let errorCode = "";
         if (
           payload !== null &&
           typeof payload === "object" &&
           "error" in payload &&
           payload.error !== null &&
-          typeof payload.error === "object" &&
-          "message" in payload.error &&
-          typeof payload.error.message === "string"
+          typeof payload.error === "object"
         ) {
-          message = payload.error.message;
+          if ("message" in payload.error && typeof payload.error.message === "string") {
+            message = payload.error.message;
+          }
+          if ("code" in payload.error && typeof payload.error.code === "string") {
+            errorCode = payload.error.code;
+          }
         }
         editSaving = false;
         editError = message;
-        if (response.status === 409) {
+        if (response.status === 409 && errorCode === "conflict") {
+          editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
           editExternalConflict = true;
         }
         syncEditControls();
@@ -1182,6 +1203,7 @@ export function mountApplications(doc, options = {}) {
       syncDraftFromDetail(payload.item, true);
       syncRowSelection();
       renderDetail();
+      announceEditStatus("Saved changes to applications.md.");
       void loadList({ background: true });
     } catch {
       if (destroyed || seq !== editSaveSeq) return;
@@ -1373,10 +1395,9 @@ export function mountApplications(doc, options = {}) {
     reloadDraftBtn.textContent = "Load latest";
     reloadDraftBtn.setAttribute("data-testid", "apps-edit-reload");
     reloadDraftBtn.addEventListener("click", () => {
-      if (detailItem === null) return;
+      if (selectedId === null) return;
       editFeedback = null;
-      syncDraftFromDetail(detailItem, true);
-      renderDetail();
+      void loadDetail(selectedId, { background: false });
     });
     conflictBox.append(conflictText, reloadDraftBtn);
     editForm.append(conflictBox);
@@ -1478,6 +1499,7 @@ export function mountApplications(doc, options = {}) {
       errorBox,
       statusBox,
       conflictBox,
+      conflictText,
     };
     syncEditControls();
 
@@ -1975,6 +1997,15 @@ export function mountApplications(doc, options = {}) {
       });
       if (destroyed || !detailGuard.isCurrent(seq)) return;
       if (response.status === 404 || response.status === 400) {
+        if (opts.background && detailItem !== null && (isEditDirty() || editSaving)) {
+          if (!editSaving) {
+            editConflictMessage =
+              "This application was removed or renumbered on disk. Your draft is preserved.";
+            editExternalConflict = true;
+            syncEditControls();
+          }
+          return;
+        }
         detailLoading = false;
         detailNotFound = true;
         detailError = null;
