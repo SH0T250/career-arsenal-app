@@ -1012,6 +1012,7 @@ export function mountApplications(doc, options = {}) {
   }
 
   function clearEditState() {
+    mountedStatesKey = "";
     editRowKey = null;
     editBaselineRevision = null;
     editBaselineStatusRaw = "";
@@ -1121,6 +1122,7 @@ export function mountApplications(doc, options = {}) {
     /** @type {ApplicationDetailItem} */ item,
   ) {
     const currentValue = draftStatus;
+    mountedStatesKey = states.length > 0 ? JSON.stringify(states) : "";
     selectEl.replaceChildren();
     if (item.statusId === null) {
       const placeholder = doc.createElement("option");
@@ -2435,6 +2437,16 @@ export function mountApplications(doc, options = {}) {
   /** @param {ApplicationsRouteUpdate} update */
   function applyRouteUpdate(update) {
     const prevId = selectedId;
+    if (prevId !== null && update.detailId !== prevId && editSaving) {
+      if (doc.defaultView !== null) {
+        const keepHash = hashForApplication(prevId);
+        if (doc.defaultView.location.hash !== keepHash) {
+          doc.defaultView.history.replaceState(null, "", keepHash);
+        }
+      }
+      announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+      return;
+    }
     if (
       prevId !== null &&
       update.detailId !== prevId &&
@@ -2639,7 +2651,12 @@ export function mountApplications(doc, options = {}) {
       }
     },
     canLeave() {
-      if (destroyed || !isEditDirty() || doc.defaultView === null) return true;
+      if (destroyed) return true;
+      if (editSaving) {
+        announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+        return false;
+      }
+      if (!isEditDirty() || doc.defaultView === null) return true;
       return doc.defaultView.confirm(
         "You have unsaved changes. Discard them and leave this application?",
       );

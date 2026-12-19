@@ -1,7 +1,12 @@
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { removeDocument, upsertDocument } from "../db/search.ts";
-import { canonicalStateSchema, isValidIsoDate, type CanonicalState } from "./engine.ts";
+import {
+  canonicalStateSchema,
+  isValidIsoDate,
+  resolveLedgerState,
+  type CanonicalState,
+} from "./engine.ts";
 import { readApplicationsWorkspace, TIE_BREAKER_ID_RE, type ParsedStatusEvent } from "./readers.ts";
 
 export const APPLICATION_DOC_TYPE = "application";
@@ -36,6 +41,15 @@ const previousReportSchema = z.object({
   report_target: z.string().nullable(),
   report_file: z.string().nullable(),
   report_text: z.string().nullable(),
+});
+const storedEventSchema = z.object({
+  num: z.number(),
+  date: z.string(),
+  from_state: z.string().nullable(),
+  to_state: z.string(),
+  source: z.string(),
+  note: z.string(),
+  line_no: z.number(),
 });
 
 function rollback(db: Database): void {
@@ -231,19 +245,51 @@ function syncLocked(
 
   const storedFingerprint = getMeta(db, META_FINGERPRINT);
   if (storedFingerprint === snapshot.fingerprint) {
+    const storedEventCount = snapshot.ledgerReadFailed
+      ? currentCounts(db).events
+      : snapshot.events.length;
     db.exec("COMMIT;");
     return {
       synced: false,
       skipped: true,
       rowCount: snapshot.rows.length,
-      eventCount: snapshot.events.length,
+      eventCount: storedEventCount,
       issueCount: snapshot.issueCount,
       syncedAt: getMeta(db, META_SYNCED_AT),
     };
   }
 
+  const eventsForSync: ParsedStatusEvent[] = snapshot.ledgerReadFailed
+    ? z
+        .array(storedEventSchema)
+        .parse(
+          db
+            .prepare(
+              "SELECT num, date, from_state, to_state, source, note, line_no FROM main.status_events ORDER BY id ASC",
+            )
+            .all(),
+        )
+        .map((row) => ({
+          num: row.num,
+          date: row.date,
+          fromState: row.from_state,
+          fromId:
+            row.from_state === null
+              ? null
+              : (resolveLedgerState(row.from_state, snapshot.states)?.id ?? null),
+          toState: row.to_state,
+          toId:
+            row.to_state === "-"
+              ? null
+              : (resolveLedgerState(row.to_state, snapshot.states)?.id ?? null),
+          source: row.source,
+          note: row.note,
+          lineNo: row.line_no,
+        }))
+    : snapshot.events;
+
   const eventsByNum = new Map<number, ParsedStatusEvent[]>();
-  for (const event of snapshot.events) {
+  for (const event of eventsForSync) {
     const list = eventsByNum.get(event.num);
     if (list) list.push(event);
     else eventsByNum.set(event.num, [event]);
@@ -278,7 +324,9 @@ function syncLocked(
       .map((row) => row.doc_id);
 
     db.exec("DELETE FROM main.applications;");
-    db.exec("DELETE FROM main.status_events;");
+    if (!snapshot.ledgerReadFailed) {
+      db.exec("DELETE FROM main.status_events;");
+    }
 
     const insertApp = db.prepare(`
       INSERT INTO main.applications (
@@ -369,18 +417,20 @@ function syncLocked(
       upsertDocument(db, { docType: APPLICATION_DOC_TYPE, docId, title, body });
     }
 
-    for (let i = 0; i < snapshot.events.length; i += 1) {
-      const event = snapshot.events[i]!;
-      insertEvent.run(
-        i + 1,
-        event.num,
-        event.date,
-        event.fromState,
-        event.toState,
-        event.source,
-        event.note,
-        event.lineNo,
-      );
+    if (!snapshot.ledgerReadFailed) {
+      for (let i = 0; i < snapshot.events.length; i += 1) {
+        const event = snapshot.events[i]!;
+        insertEvent.run(
+          i + 1,
+          event.num,
+          event.date,
+          event.fromState,
+          event.toState,
+          event.source,
+          event.note,
+          event.lineNo,
+        );
+      }
     }
 
     for (const staleId of existingDocIds) {
@@ -448,7 +498,7 @@ function syncLocked(
     synced: true,
     skipped: false,
     rowCount: snapshot.rows.length,
-    eventCount: snapshot.events.length,
+    eventCount: eventsForSync.length,
     issueCount: snapshot.issueCount,
     syncedAt,
   };

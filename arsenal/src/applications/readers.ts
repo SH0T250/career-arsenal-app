@@ -81,6 +81,8 @@ export interface WorkspaceApplicationsSnapshot {
   states: CanonicalState[];
   rows: ParsedApplicationRow[];
   events: ParsedStatusEvent[];
+  /** True when status-log.tsv exists (or escaped) but could not be read; keep stored events. */
+  ledgerReadFailed: boolean;
   issueCount: number;
   fingerprint: string;
   trackerFound: boolean;
@@ -982,6 +984,7 @@ export function readApplicationsWorkspace(options: {
   let trackerFound = false;
   const rows: ParsedApplicationRow[] = [];
   let events: ParsedStatusEvent[] = [];
+  let ledgerReadFailed = false;
   // Each report cell is read once per snapshot and shared by every row using it.
   const reportCache = new Map<string, ReportResult>();
 
@@ -1073,9 +1076,10 @@ export function readApplicationsWorkspace(options: {
     // bring in a file from outside the workspace.
     if (isPresent(ledgerPath) && !isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
       issueCount += 1;
+      ledgerReadFailed = true;
       hash.update("ledger:escaped\u0000");
     } else if (isPresent(ledgerPath)) {
-      let ledgerText: string | null;
+      let ledgerText: string | null = null;
       try {
         ledgerText = readConfinedRegularFile(
           options.dataRoot,
@@ -1084,10 +1088,16 @@ export function readApplicationsWorkspace(options: {
         ).toString("utf8");
       } catch (error) {
         // A dangling status-log.tsv link is an absent ledger, like the engine.
-        if (!isMissing(error)) throw error;
-        ledgerText = null;
+        // Any other ledger read failure is decoupled from tracker sync so
+        // tracker/notes updates still reconcile while preserving stored events.
+        if (!isMissing(error)) {
+          ledgerReadFailed = true;
+          issueCount += 1;
+        }
       }
-      if (ledgerText === null) {
+      if (ledgerReadFailed) {
+        hash.update("ledger:unreadable\u0000");
+      } else if (ledgerText === null) {
         hash.update("ledger:missing\u0000");
       } else {
         hash.update("ledger:present\u0000");
@@ -1125,6 +1135,7 @@ export function readApplicationsWorkspace(options: {
     states,
     rows,
     events,
+    ledgerReadFailed,
     issueCount,
     fingerprint: hash.digest("hex"),
     trackerFound,

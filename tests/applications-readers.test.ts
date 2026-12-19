@@ -8,6 +8,7 @@ import {
   resolveCanonicalState,
 } from "../arsenal/src/applications/engine.ts";
 import {
+  extractTrackerTableRows,
   MAX_REPORT_BYTES,
   parseStatusLogText,
   readApplicationsWorkspace,
@@ -237,5 +238,65 @@ describe("applications readers", () => {
     });
     expect(parsed.events[1]?.toState).toBe("-");
     expect(parsed.issueCount).toBe(4);
+  });
+});
+
+describe("round 13 and 14 tracker header, headerless table, and ledger decoupling", () => {
+  it("marks rows read-only when a tracker header has an escaped pipe, misses a required column, or uses a prototype key", () => {
+    const escapedHeader = [
+      "| # | Date | Company | Role | Score | Sta\\|tus | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+    ];
+    expect(extractTrackerTableRows(escapedHeader).rows[0]?.uneditableRow).toBe(true);
+
+    const missingScoreHeader = [
+      "| # | Date | Company | Role | Via | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-----|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | Direct | Applied | no | - | Note |",
+    ];
+    expect(extractTrackerTableRows(missingScoreHeader).rows[0]?.uneditableRow).toBe(true);
+
+    const prototypeLabelHeader = [
+      "| # | Date | Company | Role | Score | Status | constructor |",
+      "|---|------|---------|------|-------|--------|-------------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | extra |",
+    ];
+    expect(extractTrackerTableRows(prototypeLabelHeader).rows[0]?.uneditableRow).toBe(true);
+  });
+
+  it("does not parse a later leading-pipe GFM table after a blank line in a headerless tracker", () => {
+    const lines = [
+      "| 1 | 2026-11-01 | Northwind | Engineer | 4.2/5 | Applied | no | - | Tracked |",
+      "",
+      "| Item | Col2 | Col3 | Col4 | Col5 | Col6 | Col7 | Col8 | Col9 |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| 99 | 2026-11-02 | Unrelated | Summary | 4.0/5 | Applied | no | - | Not a tracker row |",
+    ];
+    const parsed = extractTrackerTableRows(lines);
+    expect(parsed.rows.map((r) => r.num)).toEqual([1]);
+  });
+
+  it("decouples ledger read failures from tracker reading so tracker rows still sync", () => {
+    const root = tempDir("arsenal-ledger-fail-");
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "applications.md"),
+      [
+        "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+        "|---|------|---------|------|-------|--------|-----|--------|-------|",
+        "| 1 | 2026-11-01 | Northwind | Engineer | 4.2/5 | Applied | no | - | Fresh note |",
+        "",
+      ].join("\n"),
+    );
+    // Make status-log.tsv a directory so reading it fails as a non-regular file.
+    mkdirSync(join(root, "data", "status-log.tsv"));
+
+    const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+    expect(snap.trackerFound).toBe(true);
+    expect(snap.ledgerReadFailed).toBe(true);
+    expect(snap.rows).toHaveLength(1);
+    expect(snap.rows[0]?.notes).toBe("Fresh note");
+    expect(snap.issueCount).toBeGreaterThanOrEqual(1);
   });
 });

@@ -219,3 +219,98 @@ test("preserves unsaved draft during SSE refresh, handles conflict error, and fi
     await srv.close();
   }
 });
+
+test("guards leaving Applications on unsaved draft, blocks discard during in-flight PATCH, and preserves Status select options on live refresh", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  const errors = watchErrors(page);
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#applications/1`);
+
+    await expect(page.getByTestId("apps-detail-title")).toHaveText("Northwind Labs");
+    const statusSelect = page.getByTestId("apps-edit-status");
+    const notesTextarea = page.getByTestId("apps-edit-notes");
+    const saveBtn = page.getByTestId("apps-edit-save");
+
+    // 1. Live list refresh with identical states must NOT replace Status <option> nodes.
+    await page.evaluate(() => {
+      const select = document.querySelector('[data-testid="apps-edit-status"]');
+      const firstOpt = select?.querySelector("option");
+      if (firstOpt) (firstOpt as unknown as { __marker?: string }).__marker = "kept";
+    });
+    const trackerPath = join(srv.dataRoot, "data", "applications.md");
+    const disk = readFileSync(trackerPath, "utf8").replace(
+      "Waiting on a decision in this demo.",
+      "Updated another row.",
+    );
+    writeFileSync(trackerPath, disk, "utf8");
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    await page.waitForTimeout(300);
+    const optionKept = await page.evaluate(() => {
+      const select = document.querySelector('[data-testid="apps-edit-status"]');
+      const firstOpt = select?.querySelector("option");
+      return (firstOpt as unknown as { __marker?: string } | null)?.__marker ?? null;
+    });
+    expect(optionKept).toBe("kept");
+
+    // 2. Unsaved draft prompts when leaving Applications for Overview; cancelling stays on Applications.
+    await notesTextarea.fill("Unsaved draft before leaving");
+    await expect(saveBtn).toBeEnabled();
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await page.locator('a[data-page="overview"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(notesTextarea).toHaveValue("Unsaved draft before leaving");
+
+    // 3. While a PATCH save is in flight, leaving Applications or switching rows must NOT show a discard dialog or clear state.
+    let releasePatch: (() => void) | null = null;
+    const patchStarted = new Promise<void>((resolve) => {
+      void page.route("**/api/applications/detail", async (route) => {
+        if (route.request().method() === "PATCH") {
+          resolve();
+          await new Promise<void>((done) => {
+            releasePatch = done;
+          });
+        }
+        await route.continue();
+      });
+    });
+
+    let unexpectedDialog = false;
+    const onDialog = (dialog: { dismiss: () => Promise<void> }): void => {
+      unexpectedDialog = true;
+      void dialog.dismiss();
+    };
+    page.on("dialog", onDialog);
+
+    await saveBtn.click();
+    await patchStarted;
+    await expect(saveBtn).toHaveText("Saving...");
+
+    // Attempt to leave Applications and attempt to open another row while PATCH is in flight.
+    await page.locator('a[data-page="overview"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.evaluate(() => {
+      window.location.hash = "#applications/2";
+    });
+    await expect(page).toHaveURL(/#applications\/1$/);
+    expect(unexpectedDialog).toBe(false);
+
+    page.off("dialog", onDialog);
+    if (releasePatch) (releasePatch as () => void)();
+
+    await expect(page.getByTestId("apps-edit-status-msg")).toContainText("Saved");
+    await expect(notesTextarea).toHaveValue("Unsaved draft before leaving");
+    await expect(statusSelect).toBeEnabled();
+
+    expect(errors.consoleErrors).toEqual([]);
+    expect(errors.pageErrors).toEqual([]);
+    const csp = await page.evaluate(
+      () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+    );
+    expect(csp).toEqual([]);
+  } finally {
+    await srv.close();
+  }
+});
