@@ -83,6 +83,8 @@ export interface WorkspaceApplicationsSnapshot {
   events: ParsedStatusEvent[];
   /** True when status-log.tsv exists (or escaped) but could not be read; keep stored events. */
   ledgerReadFailed: boolean;
+  /** True only for transient/I/O ledger read failures (not permanent escaped links) that should trigger retry. */
+  ledgerTransientError: boolean;
   issueCount: number;
   fingerprint: string;
   trackerFound: boolean;
@@ -794,8 +796,6 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const indentedNums: number[] = [];
   const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
-  let sawBlankAfterRows = false;
-  let sawAnyRow = false;
   let inUnrelatedTable = false;
   let issueCount = 0;
   const rows: ExtractedTrackerRow[] = [];
@@ -823,7 +823,6 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         indentedNums.push(indented.num);
       }
     }
-    if (trimmedLine.length === 0 && sawAnyRow) sawBlankAfterRows = true;
     if (!trimmedLine.startsWith("|")) {
       // A GFM table header may omit the leading pipe, for example "Metric | Count".
       if (
@@ -857,12 +856,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> }
     ).HEADER_ALIASES;
     const knownLabelCount = logicalLabels.filter((l) => Object.hasOwn(aliasTable, l)).length;
-    // A header whose labels include an unknown name is still a tracker header
-    // when it is followed by a delimiter and most labels are recognized.
-    const looseHeader =
-      nextIsDelimiter &&
-      knownLabelCount >= 4 &&
-      logicalLabels.some((l) => aliasTable[l] === "status");
+    // Any GFM header row with at least 4 known tracker labels is treated as a
+    // tracker header (even if Status is renamed or missing) so it never falls
+    // through into the default column map; unrecognized headers are marked
+    // read-only via activeHeaderUnmapped below.
+    const looseHeader = nextIsDelimiter && knownLabelCount >= 4;
     if (
       (engineTracker.isHeaderRow(trimmedLine) ||
         engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine)) ||
@@ -903,7 +901,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       continue;
     }
     if (
-      (!inTrackerTable || (!hasTrackerHeader && sawBlankAfterRows)) &&
+      (!inTrackerTable || !hasTrackerHeader) &&
       nextIsDelimiter &&
       logicalCellCount(line) === logicalCellCount(nextLine)
     ) {
@@ -929,7 +927,6 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
         ? parsed.report.trim()
         : null;
-    sawAnyRow = true;
     rows.push({
       lineIdx: i,
       lineNo: i + 1,
@@ -985,6 +982,7 @@ export function readApplicationsWorkspace(options: {
   const rows: ParsedApplicationRow[] = [];
   let events: ParsedStatusEvent[] = [];
   let ledgerReadFailed = false;
+  let ledgerTransientError = false;
   // Each report cell is read once per snapshot and shared by every row using it.
   const reportCache = new Map<string, ReportResult>();
 
@@ -1072,41 +1070,57 @@ export function readApplicationsWorkspace(options: {
 
     // Sibling status-log.tsv in the folder the tracker path names, as the engine does.
     const ledgerPath = resolveStatusLogPath(trackerRes.path);
-    // The ledger must also really live inside the data root, so a link cannot
-    // bring in a file from outside the workspace.
-    if (isPresent(ledgerPath) && !isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
-      issueCount += 1;
-      ledgerReadFailed = true;
-      hash.update("ledger:escaped\u0000");
-    } else if (isPresent(ledgerPath)) {
-      let ledgerText: string | null = null;
-      try {
-        ledgerText = readConfinedRegularFile(
-          options.dataRoot,
-          ledgerPath,
-          MAX_TRACKER_BYTES,
-        ).toString("utf8");
-      } catch (error) {
-        // A dangling status-log.tsv link is an absent ledger, like the engine.
-        // Any other ledger read failure is decoupled from tracker sync so
-        // tracker/notes updates still reconcile while preserving stored events.
-        if (!isMissing(error)) {
+    // Wrap both ledger metadata/confinement probes and the file read in one
+    // ledger-specific try/catch so an EIO/EACCES on status-log.tsv never aborts
+    // tracker/notes reconciliation.
+    let ledgerState: "missing" | "escaped" | "unreadable" | "present" = "missing";
+    let ledgerText: string | null = null;
+    try {
+      const present = isPresent(ledgerPath);
+      if (present) {
+        if (!isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
+          ledgerState = "escaped";
           ledgerReadFailed = true;
           issueCount += 1;
+        } else {
+          try {
+            ledgerText = readConfinedRegularFile(
+              options.dataRoot,
+              ledgerPath,
+              MAX_TRACKER_BYTES,
+            ).toString("utf8");
+            ledgerState = "present";
+          } catch (readErr) {
+            // A dangling status-log.tsv link is an absent ledger, like the engine.
+            if (isMissing(readErr)) {
+              ledgerState = "missing";
+            } else {
+              ledgerState = "unreadable";
+              ledgerReadFailed = true;
+              ledgerTransientError = true;
+              issueCount += 1;
+            }
+          }
         }
       }
-      if (ledgerReadFailed) {
-        hash.update("ledger:unreadable\u0000");
-      } else if (ledgerText === null) {
-        hash.update("ledger:missing\u0000");
-      } else {
-        hash.update("ledger:present\u0000");
-        hash.update(ledgerText);
-        hash.update("\u0000");
-        const parsedLedger = parseStatusLogText(ledgerText, states);
-        events = parsedLedger.events;
-        issueCount += parsedLedger.issueCount;
-      }
+    } catch {
+      ledgerState = "unreadable";
+      ledgerReadFailed = true;
+      ledgerTransientError = true;
+      issueCount += 1;
+    }
+
+    if (ledgerState === "escaped") {
+      hash.update("ledger:escaped\u0000");
+    } else if (ledgerState === "unreadable") {
+      hash.update("ledger:unreadable\u0000");
+    } else if (ledgerState === "present" && ledgerText !== null) {
+      hash.update("ledger:present\u0000");
+      hash.update(ledgerText);
+      hash.update("\u0000");
+      const parsedLedger = parseStatusLogText(ledgerText, states);
+      events = parsedLedger.events;
+      issueCount += parsedLedger.issueCount;
     } else {
       hash.update("ledger:missing\u0000");
     }
@@ -1136,6 +1150,7 @@ export function readApplicationsWorkspace(options: {
     rows,
     events,
     ledgerReadFailed,
+    ledgerTransientError,
     issueCount,
     fingerprint: hash.digest("hex"),
     trackerFound,

@@ -138,7 +138,9 @@ function route() {
     if (activePage?.canLeave && !activePage.canLeave()) {
       const stay = acceptedHash;
       if (typeof stay === "string" && window.location.hash !== stay) {
-        window.history.replaceState(null, "", stay);
+        // pushState restores the active hash without overwriting the previous
+        // history entry (such as the Applications list when Back was pressed).
+        window.history.pushState(null, "", stay);
       }
       return;
     }

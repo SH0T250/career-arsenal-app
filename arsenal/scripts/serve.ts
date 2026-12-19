@@ -56,6 +56,9 @@ const syncWorkspace = (): boolean => {
       );
       return false;
     }
+    if (result.ledgerReadFailed) {
+      return false;
+    }
     return true;
   } catch (error) {
     const code = systemCode(error);

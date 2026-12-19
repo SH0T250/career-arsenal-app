@@ -29,6 +29,8 @@ export interface SyncApplicationsResult {
   issueCount: number;
   syncedAt: string | null;
   error?: "read_failed";
+  /** True when status-log.tsv had a transient read error (tracker still synced; caller should retry). */
+  ledgerReadFailed?: boolean;
   /** System error code such as EACCES, never a path or message. */
   errorCode?: string;
 }
@@ -256,6 +258,7 @@ function syncLocked(
       eventCount: storedEventCount,
       issueCount: snapshot.issueCount,
       syncedAt: getMeta(db, META_SYNCED_AT),
+      ...(snapshot.ledgerTransientError ? { ledgerReadFailed: true } : {}),
     };
   }
 
@@ -501,5 +504,6 @@ function syncLocked(
     eventCount: eventsForSync.length,
     issueCount: snapshot.issueCount,
     syncedAt,
+    ...(snapshot.ledgerTransientError ? { ledgerReadFailed: true } : {}),
   };
 }

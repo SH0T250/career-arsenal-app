@@ -220,34 +220,68 @@ test("preserves unsaved draft during SSE refresh, handles conflict error, and fi
   }
 });
 
-test("guards leaving Applications on unsaved draft, blocks discard during in-flight PATCH, and preserves Status select options on live refresh", async ({
+test("guards leaving Applications on unsaved draft, blocks discard and preserves history during in-flight PATCH, and preserves Status select options on live refresh and delayed states", async ({
   page,
 }) => {
   const srv = await startEditableWorkspaceServer();
   const errors = watchErrors(page);
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${srv.url}/#applications/1`);
+
+    // Delay the initial /api/applications/states response so it arrives AFTER
+    // the list and detail panel have already mounted the identical options.
+    let releaseStates: (() => void) | null = null;
+    let statesIntercepted = false;
+    const statesDelivered = new Promise<void>((resolve) => {
+      void page.route("**/api/applications/states", async (route) => {
+        if (!statesIntercepted) {
+          statesIntercepted = true;
+          await new Promise<void>((done) => {
+            releaseStates = done;
+          });
+          await route.continue();
+          resolve();
+          return;
+        }
+        await route.continue();
+      });
+    });
+
+    // Navigate Overview -> Applications list -> row 1 so Back history is real.
+    await page.goto(`${srv.url}/#overview`);
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.getByText("Northwind Labs").first().click();
+    await expect(page).toHaveURL(/#applications\/1$/);
 
     await expect(page.getByTestId("apps-detail-title")).toHaveText("Northwind Labs");
     const statusSelect = page.getByTestId("apps-edit-status");
     const notesTextarea = page.getByTestId("apps-edit-notes");
     const saveBtn = page.getByTestId("apps-edit-save");
 
-    // 1. Live list refresh with identical states must NOT replace Status <option> nodes.
+    // Wait for SSE to be live BEFORE mutating disk.
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+
+    // Mark the first <option> node and verify BOTH delayed /states AND a real
+    // live SSE list refresh preserve that exact DOM node.
     await page.evaluate(() => {
       const select = document.querySelector('[data-testid="apps-edit-status"]');
       const firstOpt = select?.querySelector("option");
       if (firstOpt) (firstOpt as unknown as { __marker?: string }).__marker = "kept";
     });
+
+    if (releaseStates) (releaseStates as () => void)();
+    await statesDelivered;
+
     const trackerPath = join(srv.dataRoot, "data", "applications.md");
     const disk = readFileSync(trackerPath, "utf8").replace(
-      "Waiting on a decision in this demo.",
-      "Updated another row.",
+      "Blue Heron Analytics",
+      "Blue Heron Refreshed",
     );
     writeFileSync(trackerPath, disk, "utf8");
-    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
-    await page.waitForTimeout(300);
+    // Wait for visible proof that the live refresh actually ran and updated the list!
+    await expect(page.getByText("Blue Heron Refreshed")).toBeVisible();
+
     const optionKept = await page.evaluate(() => {
       const select = document.querySelector('[data-testid="apps-edit-status"]');
       const firstOpt = select?.querySelector("option");
@@ -255,15 +289,10 @@ test("guards leaving Applications on unsaved draft, blocks discard during in-fli
     });
     expect(optionKept).toBe("kept");
 
-    // 2. Unsaved draft prompts when leaving Applications for Overview; cancelling stays on Applications.
+    // 2. While a PATCH save is in flight, pressing Back must NOT show a discard dialog, clear state, or lose the Applications list history entry.
     await notesTextarea.fill("Unsaved draft before leaving");
     await expect(saveBtn).toBeEnabled();
-    page.once("dialog", (dialog) => void dialog.dismiss());
-    await page.locator('a[data-page="overview"]').click();
-    await expect(page).toHaveURL(/#applications\/1$/);
-    await expect(notesTextarea).toHaveValue("Unsaved draft before leaving");
 
-    // 3. While a PATCH save is in flight, leaving Applications or switching rows must NOT show a discard dialog or clear state.
     let releasePatch: (() => void) | null = null;
     const patchStarted = new Promise<void>((resolve) => {
       void page.route("**/api/applications/detail", async (route) => {
@@ -288,12 +317,8 @@ test("guards leaving Applications on unsaved draft, blocks discard during in-fli
     await patchStarted;
     await expect(saveBtn).toHaveText("Saving...");
 
-    // Attempt to leave Applications and attempt to open another row while PATCH is in flight.
-    await page.locator('a[data-page="overview"]').click();
-    await expect(page).toHaveURL(/#applications\/1$/);
-    await page.evaluate(() => {
-      window.location.hash = "#applications/2";
-    });
+    // Press browser Back during PATCH: must stay on #applications/1 with no dialog and preserve #applications in history.
+    await page.goBack();
     await expect(page).toHaveURL(/#applications\/1$/);
     expect(unexpectedDialog).toBe(false);
 
@@ -303,6 +328,19 @@ test("guards leaving Applications on unsaved draft, blocks discard during in-fli
     await expect(page.getByTestId("apps-edit-status-msg")).toContainText("Saved");
     await expect(notesTextarea).toHaveValue("Unsaved draft before leaving");
     await expect(statusSelect).toBeEnabled();
+
+    // After the save finishes, pressing Back returns to the preserved Applications list entry!
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+
+    // 3. Unsaved draft prompts when leaving Applications for Overview; cancelling stays on Applications.
+    await page.getByText("Northwind Labs").first().click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.getByTestId("apps-edit-notes").fill("Another unsaved draft");
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await page.locator('a[data-page="overview"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Another unsaved draft");
 
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);

@@ -1902,7 +1902,7 @@ export function mountApplications(doc, options = {}) {
         states = payload.states;
         renderStatusChips();
         if (activeEditRefs !== null && detailItem !== null) {
-          populateStatusSelectOptions(activeEditRefs.select, detailItem);
+          refreshMountedStatusSelect();
         }
       }
     } catch (error) {
@@ -2441,7 +2441,8 @@ export function mountApplications(doc, options = {}) {
       if (doc.defaultView !== null) {
         const keepHash = hashForApplication(prevId);
         if (doc.defaultView.location.hash !== keepHash) {
-          doc.defaultView.history.replaceState(null, "", keepHash);
+          // pushState preserves the earlier history entry when Back was pressed.
+          doc.defaultView.history.pushState(null, "", keepHash);
         }
       }
       announceEditStatus("A save is still in progress. Wait a moment before leaving.");
@@ -2456,7 +2457,7 @@ export function mountApplications(doc, options = {}) {
     ) {
       const keepHash = hashForApplication(prevId);
       if (doc.defaultView.location.hash !== keepHash) {
-        doc.defaultView.history.replaceState(null, "", keepHash);
+        doc.defaultView.history.pushState(null, "", keepHash);
       }
       return;
     }

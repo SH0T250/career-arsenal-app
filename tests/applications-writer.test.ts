@@ -1887,8 +1887,11 @@ describe("round 13 and 14 writer and recovery fixes", () => {
     const digest = (text: string): string =>
       createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
     const coreDigest = (line: string): string => {
-      const cells = line.split("|");
+      const trimmed = line.trimEnd();
+      const raw = trimmed.endsWith("|") ? trimmed.slice(0, -1) : trimmed;
+      const cells = raw.split("|");
       cells[targetRow.colmap.notes!] = "";
+      while (cells.length > 0 && cells.at(-1) === "") cells.pop();
       return digest(cells.join("|"));
     };
 
@@ -1940,5 +1943,146 @@ describe("round 13 and 14 writer and recovery fixes", () => {
     expect(existsSync(journalPath)).toBe(false);
     expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
     ws.close();
+  });
+});
+
+describe("round 15 review fixes", () => {
+  it("preserves recovery proof when clearing Notes on a row without a closing pipe", async () => {
+    const trackerBefore = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Northwind | Engineer | 4.2/5 | Applied | no | - | Keep note",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ tracker: trackerBefore });
+    const baselineLedger = "2\t2026-11-05\t-\tApplied\tset-status\tInit\n";
+    writeFileSync(ledgerPath, baselineLedger, "utf8");
+
+    // Simulate a crash between tracker commit and ledger commit using the real writer hook.
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "interview" },
+        onBeforeLedgerWrite: () => {
+          // Make ledger unreadable and fail before ledger rename so journal stays pending.
+          rmSync(ledgerPath);
+          mkdirSync(ledgerPath);
+          throw new Error("simulated crash before ledger commit");
+        },
+      }),
+    ).rejects.toThrow();
+
+    // Wait: onBeforeLedgerWrite rolled back applications.md unless rollback also failed, so
+    // re-create the exact post-tracker-commit state using the real journal format.
+    const committedTracker = trackerBefore.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committedTracker, "utf8");
+    const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
+    const beforeRow = extractTrackerTableRows(trackerBefore.split("\n")).rows[0]!;
+    const afterRow = extractTrackerTableRows(committedTracker.split("\n")).rows[0]!;
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const coreDigest = (line: string, notesCol: number): string => {
+      const trimmed = line.trimEnd();
+      const raw = trimmed.endsWith("|") ? trimmed.slice(0, -1) : trimmed;
+      const parts = raw.split("|");
+      parts[notesCol] = "";
+      while (parts.length > 0 && parts.at(-1) === "") parts.pop();
+      return digest(parts.join("|"));
+    };
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committedTracker),
+        beforeTrackerSha256: digest(trackerBefore),
+        targetAlias: afterRow.alias,
+        trackerLineSha256: digest(committedTracker.split("\n")[afterRow.lineIdx]!),
+        beforeTrackerCoreSha256: coreDigest(
+          trackerBefore.split("\n")[beforeRow.lineIdx]!,
+          beforeRow.colmap.notes!,
+        ),
+        trackerCoreSha256: coreDigest(
+          committedTracker.split("\n")[afterRow.lineIdx]!,
+          afterRow.colmap.notes!,
+        ),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: digest(baselineLedger),
+        beforeLedgerBytesLen: Buffer.byteLength(baselineLedger, "utf8"),
+      }),
+      "utf8",
+    );
+
+    // Clear Notes on row 1 (which adds a closing pipe!) while ledger is still broken.
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "" },
+    });
+    expect(readFileSync(trackerPath, "utf8")).toContain("| Interview | no | - | |");
+
+    // Restore ledger and run recovery: it must replay the status row, NOT quarantine!
+    rmSync(ledgerPath, { recursive: true });
+    writeFileSync(ledgerPath, baselineLedger, "utf8");
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(existsSync(journalPath)).toBe(false);
+    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+  });
+
+  it("discovers and replays an alternate pending journal after repairing a ledger symlink", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+    const baseline = readFileSync(ledgerPath, "utf8");
+
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    // Pending intent was written to .applications-tx.alt.json before the symlink was repaired.
+    const altJournal = join(dirname(trackerPath), ".applications-tx.alt.json");
+    writeFileSync(
+      altJournal,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committed),
+        beforeTrackerSha256: digest(original),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: digest(baseline),
+        beforeLedgerBytesLen: Buffer.byteLength(baseline, "utf8"),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(existsSync(altJournal)).toBe(false);
+    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+  });
+
+  it("supports a same-folder ledger symlink whose target filename contains spaces", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const spacedLedger = join(dirname(trackerPath), "status history.tsv");
+    writeFileSync(spacedLedger, readFileSync(ledgerPath, "utf8"), "utf8");
+    rmSync(ledgerPath);
+    try {
+      symlinkSync(spacedLedger, ledgerPath);
+    } catch {
+      return; // Skip on platforms without symlink privileges.
+    }
+
+    const res = await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", status: "interview" },
+    });
+    expect(res.statusLogged).toBe(true);
+    expect(readFileSync(spacedLedger, "utf8")).toContain("\tApplied\tInterview\tweb\t");
   });
 });

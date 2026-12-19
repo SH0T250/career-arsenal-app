@@ -263,6 +263,13 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
       "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | extra |",
     ];
     expect(extractTrackerTableRows(prototypeLabelHeader).rows[0]?.uneditableRow).toBe(true);
+
+    const renamedStatusHeader = [
+      "| # | Date | Company | Role | Score | Contact | Stage Name | PDF | Notes |",
+      "|---|------|---------|------|-------|---------|------------|-----|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Recruiter | Applied | no | Note |",
+    ];
+    expect(extractTrackerTableRows(renamedStatusHeader).rows[0]?.uneditableRow).toBe(true);
   });
 
   it("does not parse a later leading-pipe GFM table after a blank line in a headerless tracker", () => {
@@ -295,6 +302,7 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
     const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
     expect(snap.trackerFound).toBe(true);
     expect(snap.ledgerReadFailed).toBe(true);
+    expect(snap.ledgerTransientError).toBe(true);
     expect(snap.rows).toHaveLength(1);
     expect(snap.rows[0]?.notes).toBe("Fresh note");
     expect(snap.issueCount).toBeGreaterThanOrEqual(1);

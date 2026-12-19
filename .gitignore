@@ -55,6 +55,7 @@ arsenal/guard.local.json
 .arsenal/
 .applications-tx.json
 .applications-tx.alt.json
+.applications-tx.alt-*.json
 .applications-tx.unresolved.*.json
 *.db-wal
 *.db-shm
