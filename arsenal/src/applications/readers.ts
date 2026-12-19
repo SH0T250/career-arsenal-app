@@ -792,6 +792,8 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const indentedNums: number[] = [];
   const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
+  let sawBlankAfterRows = false;
+  let sawAnyRow = false;
   let inUnrelatedTable = false;
   let issueCount = 0;
   const rows: ExtractedTrackerRow[] = [];
@@ -819,6 +821,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         indentedNums.push(indented.num);
       }
     }
+    if (trimmedLine.length === 0 && sawAnyRow) sawBlankAfterRows = true;
     if (!trimmedLine.startsWith("|")) {
       // A GFM table header may omit the leading pipe, for example "Metric | Count".
       if (
@@ -870,14 +873,23 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       // not shift every later column.
       activeColmap = engineTracker.resolveColumns([logicalHeaderLine(trimmedLine)]);
       activeHeaderCellCount = logicalCellCount(line);
-      activeHeaderUnmapped = splitLogicalCells(trimmedLine).some((cell) => {
-        const label = cell.split("\\|").join("").trim().toLowerCase();
-        return (
-          label.length > 0 &&
-          (engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> })
-            .HEADER_ALIASES[label] == null
-        );
-      });
+      const recognizedHeader =
+        engineTracker.isHeaderRow(trimmedLine) ||
+        engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine));
+      activeHeaderUnmapped =
+        !recognizedHeader ||
+        trimmedLine.includes("\\|") ||
+        splitLogicalCells(trimmedLine).some((cell) => {
+          const label = cell.split("\\|").join("").trim().toLowerCase();
+          return (
+            label.length > 0 &&
+            !Object.hasOwn(
+              (engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> })
+                .HEADER_ALIASES,
+              label,
+            )
+          );
+        });
       continue;
     }
     if (
@@ -889,7 +901,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       continue;
     }
     if (
-      !inTrackerTable &&
+      (!inTrackerTable || (!hasTrackerHeader && sawBlankAfterRows)) &&
       nextIsDelimiter &&
       logicalCellCount(line) === logicalCellCount(nextLine)
     ) {
@@ -915,6 +927,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
         ? parsed.report.trim()
         : null;
+    sawAnyRow = true;
     rows.push({
       lineIdx: i,
       lineNo: i + 1,
