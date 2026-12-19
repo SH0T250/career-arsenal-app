@@ -1143,7 +1143,8 @@ export function mountApplications(doc, options = {}) {
     refs.count.textContent = `${draftNotes.length} / ${MAX_NOTES_LENGTH}`;
     refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
     refs.select.disabled = busy || !canEditStatus;
-    refs.textarea.disabled = busy || !canEditNotes;
+    refs.textarea.disabled = busy;
+    refs.textarea.readOnly = !canEditNotes;
     refs.reloadDraftBtn.disabled = busy;
     refs.saveBtn.disabled = !dirty || busy || overLimit || editIdentityLost;
     refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
@@ -1345,13 +1346,24 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /**
+   * Id used to re-fetch the open application in the background. A bare tracker
+   * number becomes ambiguous if a distinct duplicate appears, so use the stable
+   * row key captured when the editor loaded. An alias deep link keeps its own id
+   * so a stale alias still reports not found.
+   */
+  function backgroundDetailId() {
+    if (selectedId !== null && selectedId.includes("~")) return selectedId;
+    return editRowKey ?? selectedId;
+  }
+
   /** Fetches fresh detail without discarding the user's draft until the GET succeeds. */
   async function reloadLatestDetail() {
     if (reloadingLatest || selectedId === null) return;
     reloadingLatest = true;
     editError = null;
     syncEditControls();
-    const id = selectedId;
+    const id = backgroundDetailId() ?? selectedId;
     const { seq, signal } = detailGuard.next();
     try {
       const response = await fetchFn(
@@ -2505,7 +2517,7 @@ export function mountApplications(doc, options = {}) {
       if (destroyed) return;
       void loadList({ background: true });
       if (selectedId !== null && !selectedInvalid) {
-        void loadDetail(selectedId, { background: true });
+        void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
       }
     },
     destroy() {

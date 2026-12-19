@@ -1020,4 +1020,226 @@ describe("updateApplicationFile", () => {
     expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
     expect(() => readFileSync(journalPath, "utf8")).toThrow();
   });
+
+  it("allows clearing Notes and subsequent edits on a row without a closing pipe", async () => {
+    const noClosingPipe = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | NoPipe Co | Engineer | 4.2/5 | Applied | no | - | Initial note",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: noClosingPipe });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "" },
+    });
+
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", notes: "Second edit works" },
+    });
+    expect(readFileSync(trackerPath, "utf8")).toContain("Second edit works");
+  });
+
+  it("ignores unrelated GFM tables whose separator omits a closing pipe", async () => {
+    const trackerWithGfm = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+      "| Metric | Count",
+      "| --- | ---",
+      "| 88 | 12",
+      "",
+    ].join("\n");
+    const { dataRoot } = makeTempWorkspace({ tracker: trackerWithGfm });
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "88", status: "Applied" },
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "not_found" });
+  });
+
+  it("replays a repeated same-day status transition when ledger is still at pre-commit baseline", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const existingRow = "1\t2026-12-19\tApplied\tInterview\tweb\t";
+    const baselineLedger = existingRow + "\n";
+    writeFileSync(ledgerPath, baselineLedger, "utf8");
+
+    const committed = readFileSync(trackerPath, "utf8").replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+
+    const { createHash } = await import("node:crypto");
+    const trackerSha = createHash("sha256").update(Buffer.from(committed, "utf8")).digest("hex");
+    const beforeLedgerBuf = Buffer.from(baselineLedger, "utf8");
+    const beforeLedgerSha = createHash("sha256").update(beforeLedgerBuf).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: trackerSha,
+        ledgerName: "status-log.tsv",
+        ledgerRow: existingRow,
+        beforeLedgerSha256: beforeLedgerSha,
+        beforeLedgerBytesLen: beforeLedgerBuf.length,
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    const lines = readFileSync(ledgerPath, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(lines).toEqual([existingRow, existingRow]);
+  });
+});
+
+describe("round 7 recovery and confinement hardening", () => {
+  const sha = async (text: string): Promise<string> => {
+    const { createHash } = await import("node:crypto");
+    return createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+  };
+
+  async function aliasOfRow1(trackerPath: string): Promise<string> {
+    const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
+    const lines = readFileSync(trackerPath, "utf8").split(/\r?\n/);
+    const row = extractTrackerTableRows(lines).rows.find((r) => r.num === 1);
+    if (row === undefined) throw new Error("row 1 missing");
+    return row.alias;
+  }
+
+  it("keeps the intent journal when recovery cannot prove whether the tracker commit landed", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    // A later CLI edit moved the row on to a third status, so recovery cannot tell
+    // whether the interrupted web commit landed before that edit.
+    const thirdState = original.replace("| Applied |", "| Offer |");
+    writeFileSync(trackerPath, thirdState, "utf8");
+    const ledgerBefore = readFileSync(ledgerPath, "utf8");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: await sha(committed),
+        targetAlias: await aliasOfRow1(trackerPath),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: await sha(ledgerBefore),
+        beforeLedgerBytesLen: Buffer.byteLength(ledgerBefore, "utf8"),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    expect(readFileSync(journalPath, "utf8")).toContain('"version":1');
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
+    expect(readFileSync(trackerPath, "utf8")).toBe(thirdState);
+  });
+
+  it("replays the ledger append when a later edit changed notes but kept the committed status", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    const editedLater = committed.replace(
+      "Fictional application. A demo recruiter sent a scheduling note.",
+      "CLI changed the note later.",
+    );
+    expect(editedLater).not.toBe(committed);
+    writeFileSync(trackerPath, editedLater, "utf8");
+    const ledgerBefore = readFileSync(ledgerPath, "utf8");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: await sha(committed),
+        targetAlias: await aliasOfRow1(trackerPath),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: await sha(ledgerBefore),
+        beforeLedgerBytesLen: Buffer.byteLength(ledgerBefore, "utf8"),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    expect(() => readFileSync(journalPath, "utf8")).toThrow();
+    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+  });
+
+  it("drops the intent without appending when the row still shows the pre-edit status", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    const ledgerBefore = readFileSync(ledgerPath, "utf8");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: await sha(committed),
+        targetAlias: await aliasOfRow1(trackerPath),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: await sha(ledgerBefore),
+        beforeLedgerBytesLen: Buffer.byteLength(ledgerBefore, "utf8"),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    expect(() => readFileSync(journalPath, "utf8")).toThrow();
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
+  });
+
+  it("restores the process working directory after anchored commits", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const before = process.cwd();
+    await updateApplicationFile({
+      dataRoot,
+      engineDir,
+      env: {},
+      input: { id: "1", status: "Interview", notes: "Anchored write" },
+    });
+    expect(process.cwd()).toBe(before);
+    expect(readFileSync(trackerPath, "utf8")).toContain("Anchored write");
+  });
+
+  it("ignores unrelated tables whose separator uses single hyphens", async () => {
+    const tracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+      "| Metric | Count |",
+      "| :- | -: |",
+      "| 88 | 12 |",
+      "",
+    ].join("\n");
+    const { dataRoot } = makeTempWorkspace({ tracker });
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "88", status: "Applied" },
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "not_found" });
+  });
 });

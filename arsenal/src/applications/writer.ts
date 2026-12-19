@@ -59,6 +59,8 @@ export const MAX_NOTES_LENGTH = 2000;
  */
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_TEST = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/;
 
 /** Characters forbidden inside any canonical status label written to Markdown or TSV. */
 // eslint-disable-next-line no-control-regex
@@ -483,15 +485,19 @@ function stageTempFileConfined(options: {
   const tmpPath = join(dir, `.${targetName}.${process.pid}.${randomUUID()}.tmp`);
   const data =
     typeof options.content === "string" ? Buffer.from(options.content, "utf8") : options.content;
+  const tmpName = basename(tmpPath);
   let fd: number | null = null;
   let created = false;
+  let anchored: AnchoredDir | null = null;
+  const anchoredTmp = (): string => join(anchored === null ? dir : anchored.dirPath, tmpName);
   try {
+    anchored = anchorParentDir(options.parent);
     const flags =
       constants.O_WRONLY |
       constants.O_CREAT |
       constants.O_EXCL |
       (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0);
-    fd = openSync(tmpPath, flags, options.mode || 0o600);
+    fd = openSync(anchoredTmp(), flags, options.mode || 0o600);
     created = true;
     const fdStat = fstatSync(fd, { bigint: true });
     if (!fdStat.isFile()) {
@@ -501,7 +507,7 @@ function stageTempFileConfined(options: {
         "Staged temp file is not a regular file.",
       );
     }
-    const parentAfterOpen = statSync(realpathSync.native(dir), { bigint: true });
+    const parentAfterOpen = statSync(anchored.dirPath, { bigint: true });
     if (
       options.parent.parentIno !== 0n &&
       parentAfterOpen.ino !== 0n &&
@@ -536,34 +542,150 @@ function stageTempFileConfined(options: {
         // Keep original error.
       }
     }
-    if (created) {
+    if (created && anchored !== null) {
       try {
-        unlinkSync(tmpPath);
+        unlinkSync(anchoredTmp());
       } catch {
         // Best-effort temp cleanup.
       }
     }
     throw error;
+  } finally {
+    anchored?.close();
+  }
+}
+
+interface AnchoredDir {
+  /** Directory path bound to the verified directory object, not to a mutable pathname. */
+  dirPath: string;
+  close: () => void;
+}
+
+function parentIdentityMatches(parent: VerifiedParent, st: { dev: bigint; ino: bigint }): boolean {
+  if (parent.parentIno === 0n || st.ino === 0n) return true;
+  return st.dev === parent.parentDev && st.ino === parent.parentIno;
+}
+
+function directoryChangedError(): ApplicationWriteError {
+  return new ApplicationWriteError(
+    409,
+    "workspace_error",
+    "Target directory identity changed immediately before the file operation.",
+  );
+}
+
+function assertPlainChildName(name: string): void {
+  if (
+    name.length === 0 ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes("\0")
+  ) {
+    throw new ApplicationWriteError(
+      409,
+      "workspace_error",
+      "Refusing a file operation on a non-plain file name.",
+    );
+  }
+}
+
+/**
+ * Binds later file operations to the verified parent directory object.
+ *
+ * Node.js exposes no openat/renameat/unlinkat, so pathname operations can be
+ * redirected if the parent folder is swapped for a symlink or junction between
+ * the check and the operation. On Linux the returned path goes through
+ * /proc/self/fd/<fd>, which the kernel resolves from the open directory
+ * descriptor. On macOS and Windows the process synchronously changes into the
+ * verified directory and uses "." relative paths: the working directory refers
+ * to the directory object itself, so a later rename or replacement of the
+ * pathname does not redirect it, and an identity check right after chdir
+ * catches a swap that happened before it. All anchored operations are
+ * synchronous, so no other JavaScript runs while the working directory differs.
+ */
+function anchorParentDir(parent: VerifiedParent): AnchoredDir {
+  if (process.platform === "linux") {
+    const dirFd = openSync(
+      parent.parentRealPath,
+      constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0),
+    );
+    const close = (): void => {
+      try {
+        closeSync(dirFd);
+      } catch {
+        // Best-effort fd close.
+      }
+    };
+    try {
+      const dirStat = fstatSync(dirFd, { bigint: true });
+      if (!dirStat.isDirectory() || !parentIdentityMatches(parent, dirStat)) {
+        throw directoryChangedError();
+      }
+      const procPath = `/proc/self/fd/${dirFd}`;
+      const procStat = statSync(procPath, { bigint: true });
+      if (!parentIdentityMatches(parent, procStat)) {
+        throw directoryChangedError();
+      }
+      return { dirPath: procPath, close };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  }
+
+  const previousCwd = process.cwd();
+  try {
+    process.chdir(parent.parentRealPath);
+  } catch {
+    throw new ApplicationWriteError(
+      409,
+      "workspace_error",
+      "Target folder could not be entered for a confined file operation.",
+    );
+  }
+  const restore = (): void => {
+    try {
+      process.chdir(previousCwd);
+    } catch {
+      // Previous working directory vanished; nothing safer to restore.
+    }
+  };
+  try {
+    const here = statSync(".", { bigint: true });
+    if (!here.isDirectory() || !parentIdentityMatches(parent, here)) {
+      throw directoryChangedError();
+    }
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  return { dirPath: ".", close: restore };
+}
+
+function withAnchoredParentDir<T>(parent: VerifiedParent, fn: (dirPath: string) => T): T {
+  const anchored = anchorParentDir(parent);
+  try {
+    return fn(anchored.dirPath);
+  } finally {
+    anchored.close();
   }
 }
 
 function cleanupStagedTemp(staged: StagedTempFile | null): void {
   if (!staged) return;
   try {
-    const dirReal = realpathSync.native(staged.parent.parentRealPath);
-    const dirStat = statSync(dirReal, { bigint: true });
-    if (
-      staged.parent.parentIno !== 0n &&
-      dirStat.ino !== 0n &&
-      (dirStat.dev !== staged.parent.parentDev || dirStat.ino !== staged.parent.parentIno)
-    ) {
-      return;
-    }
-    const st = lstatSync(staged.tmpPath);
-    if (st.isSymbolicLink() || !st.isFile()) return;
-    unlinkSync(staged.tmpPath);
+    const tmpName = basename(staged.tmpPath);
+    assertPlainChildName(tmpName);
+    withAnchoredParentDir(staged.parent, (dirPath) => {
+      const anchoredTmp = join(dirPath, tmpName);
+      const st = lstatSync(anchoredTmp);
+      if (st.isSymbolicLink() || !st.isFile()) return;
+      unlinkSync(anchoredTmp);
+    });
   } catch {
-    // Already renamed or cleaned up.
+    // Already renamed or cleaned up, or the verified folder changed.
   }
 }
 
@@ -573,6 +695,9 @@ function commitStagedTemp(options: {
   staged: StagedTempFile;
 }): void {
   const { staged } = options;
+  const tmpName = basename(staged.tmpPath);
+  assertPlainChildName(tmpName);
+  assertPlainChildName(staged.targetName);
   const maxAttempts = process.platform === "win32" ? 4 : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     verifyParentAndTargetSafe(
@@ -583,20 +708,22 @@ function commitStagedTemp(options: {
       staged.expectedTarget,
       staged.configuredPath,
     );
-    const tmpLstat = lstatSync(staged.tmpPath);
-    if (
-      tmpLstat.isSymbolicLink() ||
-      !tmpLstat.isFile() ||
-      !isReallyInsideDataRoot(options.dataRoot, staged.tmpPath)
-    ) {
-      throw new ApplicationWriteError(
-        409,
-        "workspace_error",
-        "Staged temp file failed confinement check before rename.",
-      );
-    }
     try {
-      renameSync(staged.tmpPath, join(staged.parent.parentRealPath, staged.targetName));
+      // Both the staged temp and the destination are addressed through the
+      // verified directory object, so a swapped parent path or junction cannot
+      // redirect the rename (see anchorParentDir).
+      withAnchoredParentDir(staged.parent, (dirPath) => {
+        const anchoredTmp = join(dirPath, tmpName);
+        const tmpLstat = lstatSync(anchoredTmp);
+        if (tmpLstat.isSymbolicLink() || !tmpLstat.isFile()) {
+          throw new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Staged temp file failed confinement check before rename.",
+          );
+        }
+        renameSync(anchoredTmp, join(dirPath, staged.targetName));
+      });
       return;
     } catch (error) {
       const code = Reflect.get(Object(error), "code");
@@ -755,7 +882,7 @@ function isValidLedgerRow(row: string): boolean {
   if (!num || !/^[1-9]\d{0,15}$/.test(num)) return false;
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   if (!from || !to || source !== "web" || note === undefined) return false;
-  return ![from, to, note].some((field) => CONTROL_CHARS.test(field));
+  return ![from, to, note].some((field) => CONTROL_CHARS_TEST.test(field));
 }
 
 const txJournalSchema = z.object({
@@ -773,6 +900,7 @@ const txJournalSchema = z.object({
     .regex(/^[0-9a-f]{64}$/)
     .nullable()
     .optional(),
+  beforeLedgerBytesLen: z.number().int().min(0).max(MAX_TRACKER_BYTES).optional(),
   afterLedgerSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -793,6 +921,7 @@ function writeIntentJournal(options: {
   trackerLineSha256: string;
   ledgerRow: string;
   beforeLedgerSha256: string | null;
+  beforeLedgerBytesLen: number;
   afterLedgerSha256: string;
   stagedLedgerName: string;
 }): string {
@@ -819,6 +948,7 @@ function writeIntentJournal(options: {
     ledgerName: "status-log.tsv",
     ledgerRow: options.ledgerRow,
     beforeLedgerSha256: options.beforeLedgerSha256,
+    beforeLedgerBytesLen: options.beforeLedgerBytesLen,
     afterLedgerSha256: options.afterLedgerSha256,
     stagedLedgerName: options.stagedLedgerName,
   });
@@ -852,9 +982,23 @@ function writeIntentJournal(options: {
   return journalPath;
 }
 
-function unlinkQuietly(filePath: string): void {
+function unlinkQuietly(parentDir: string, filePath: string): void {
   try {
-    unlinkSync(filePath);
+    const name = basename(filePath);
+    assertPlainChildName(name);
+    const st = statSync(parentDir, { bigint: true });
+    if (!st.isDirectory()) return;
+    // Anchor to the directory object observed now, so a later path swap cannot
+    // redirect the unlink to a same-named file elsewhere.
+    withAnchoredParentDir(
+      { parentRealPath: parentDir, parentDev: st.dev, parentIno: st.ino },
+      (dirPath) => {
+        const child = join(dirPath, name);
+        const cst = lstatSync(child);
+        if (cst.isSymbolicLink() || !cst.isFile()) return;
+        unlinkSync(child);
+      },
+    );
   } catch {
     // Already removed.
   }
@@ -888,11 +1032,11 @@ function recoverInterruptedTransaction(options: {
   try {
     parsed = txJournalSchema.safeParse(JSON.parse(journalBytes.toString("utf8")));
   } catch {
-    unlinkQuietly(journalPath);
+    unlinkQuietly(dirname(journalPath), journalPath);
     return;
   }
   if (!parsed.success) {
-    unlinkQuietly(journalPath);
+    unlinkQuietly(dirname(journalPath), journalPath);
     return;
   }
 
@@ -909,22 +1053,39 @@ function recoverInterruptedTransaction(options: {
   );
   const trackerText = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
   const trackerPlainLines = splitPreservingEol(trackerText).map((seg) => seg.text);
-  let trackerMatches = sha256Hex(trackerDetails.buffer) === journal.trackerSha256;
-  if (
-    !trackerMatches &&
-    journal.targetAlias !== undefined &&
-    journal.trackerLineSha256 !== undefined
-  ) {
+  let trackerOutcome: "committed" | "not_committed" | "unresolved" =
+    sha256Hex(trackerDetails.buffer) === journal.trackerSha256 ? "committed" : "unresolved";
+  if (trackerOutcome !== "committed" && journal.targetAlias !== undefined) {
     const { rows: parsedRows } = extractTrackerTableRows(trackerPlainLines);
     const matchedRow = parsedRows.find((r) => r.alias === journal.targetAlias);
-    if (
-      matchedRow !== undefined &&
-      sha256Hex(Buffer.from(trackerPlainLines[matchedRow.lineIdx] ?? "", "utf8")) ===
-        journal.trackerLineSha256
-    ) {
-      trackerMatches = true;
+    if (matchedRow !== undefined) {
+      const parts = journal.ledgerRow.split("\t");
+      const expectedFromState = parts[2] ?? "";
+      const expectedToState = parts[3] ?? "";
+      const lineDigestMatches =
+        journal.trackerLineSha256 !== undefined &&
+        sha256Hex(Buffer.from(trackerPlainLines[matchedRow.lineIdx] ?? "", "utf8")) ===
+          journal.trackerLineSha256;
+      const states = loadCanonicalStates(options.engineDir);
+      const rowState = resolveCanonicalState(matchedRow.statusRaw, states);
+      const rowLabel = rowState === null ? "-" : rowState.label;
+      if (lineDigestMatches || (expectedToState.length > 0 && rowLabel === expectedToState)) {
+        // The committed row is intact, or a later edit changed other cells but
+        // left the committed status in place.
+        trackerOutcome = "committed";
+      } else if (expectedFromState.length > 0 && rowLabel === expectedFromState) {
+        // The row still shows the pre-edit status, so the tracker rename never
+        // landed (or was rolled back). Nothing to replay.
+        trackerOutcome = "not_committed";
+      }
     }
   }
+  if (trackerOutcome === "unresolved") {
+    // Cannot prove whether the tracker commit landed. Keep the intent journal
+    // so a later recovery can decide, and never append on a guess.
+    return;
+  }
+  const trackerMatches = trackerOutcome === "committed";
 
   let verifiedLedgerBase: string | null = null;
   if (trackerMatches) {
@@ -954,13 +1115,39 @@ function recoverInterruptedTransaction(options: {
       journal.afterLedgerSha256 !== undefined &&
       existingBytes !== null &&
       sha256Hex(existingBytes) === journal.afterLedgerSha256;
+    const stillAtBaseline =
+      (journal.beforeLedgerSha256 === null && existingBytes === null) ||
+      (typeof journal.beforeLedgerSha256 === "string" &&
+        existingBytes !== null &&
+        sha256Hex(existingBytes) === journal.beforeLedgerSha256);
     // Strip only CR (never trailing tabs, since TSV rows end with a tab before empty note).
-    // Check all lines so a subsequent CLI append does not cause duplicate replay.
-    const existingLines = (ledgerTarget.existingContent ?? "")
+    // When beforeLedgerBytesLen is recorded, inspect ONLY bytes appended after the pre-commit baseline
+    // so an earlier same-day identical transition cannot mask a missing append.
+    // Legacy journals without a recorded baseline length fall back to scanning the whole ledger.
+    let appendedTailText = ledgerTarget.existingContent ?? "";
+    let baselinePrefixIntact = true;
+    if (journal.beforeLedgerBytesLen !== undefined) {
+      const baselineLen = journal.beforeLedgerBytesLen;
+      if (existingBytes === null || existingBytes.length < baselineLen) {
+        // The ledger shrank below its recorded baseline, so offsets are meaningless.
+        appendedTailText = "";
+        baselinePrefixIntact = false;
+      } else {
+        appendedTailText = existingBytes.subarray(baselineLen).toString("utf8");
+        baselinePrefixIntact =
+          typeof journal.beforeLedgerSha256 !== "string" ||
+          sha256Hex(existingBytes.subarray(0, baselineLen)) === journal.beforeLedgerSha256;
+      }
+      if (baselineLen === 0 && journal.beforeLedgerSha256 === null) {
+        baselinePrefixIntact = true;
+      }
+    }
+    const appendedLines = appendedTailText
       .split("\n")
       .map((line) => line.replace(/\r$/, ""))
       .filter((line) => line.length > 0);
-    const alreadyCommittedByLine = existingLines.includes(journal.ledgerRow);
+    const alreadyCommittedByLine =
+      !stillAtBaseline && baselinePrefixIntact && appendedLines.includes(journal.ledgerRow);
 
     if (!alreadyCommittedByHash && !alreadyCommittedByLine) {
       const updatedLedger = buildUpdatedLedgerContent(
@@ -1003,13 +1190,13 @@ function recoverInterruptedTransaction(options: {
     try {
       const st = lstatSync(stagedPath);
       if (!st.isSymbolicLink() && st.isFile()) {
-        unlinkQuietly(stagedPath);
+        unlinkQuietly(dirname(stagedPath), stagedPath);
       }
     } catch {
       // Already cleaned up.
     }
   }
-  unlinkQuietly(journalPath);
+  unlinkQuietly(dirname(journalPath), journalPath);
 }
 
 /** True when the configured tracker path is confined inside dataRoot and not protected. */
@@ -1561,6 +1748,7 @@ export async function updateApplicationFile(
           beforeLedgerSha256: ledgerTarget?.expectedTarget?.content
             ? sha256Hex(ledgerTarget.expectedTarget.content)
             : null,
+          beforeLedgerBytesLen: ledgerTarget?.expectedTarget?.content?.length ?? 0,
           afterLedgerSha256: sha256Hex(Buffer.from(updatedLedger!, "utf8")),
           stagedLedgerName: basename(stagedLedger.tmpPath),
         });
@@ -1595,7 +1783,7 @@ export async function updateApplicationFile(
           stagedLedger = null;
           statusLogged = true;
           if (journalPath !== null) {
-            unlinkQuietly(journalPath);
+            unlinkQuietly(dirname(journalPath), journalPath);
             journalPath = null;
           }
         } catch (ledgerError) {
@@ -1608,7 +1796,7 @@ export async function updateApplicationFile(
               });
               stagedRollback = null;
               if (journalPath !== null) {
-                unlinkQuietly(journalPath);
+                unlinkQuietly(dirname(journalPath), journalPath);
                 journalPath = null;
               }
             } catch {
@@ -1698,19 +1886,26 @@ export async function updateApplication(
       }
     }
     if (syncResult === null) {
-      // Schedule background reconciliation so the UI does not stay stale indefinitely.
-      const timer = setTimeout(() => {
-        if (!options.db.isOpen) return;
-        try {
-          const recovered = syncApplications(options.db, syncOpts);
-          if (recovered.error !== "read_failed") {
-            options.liveHub?.broadcastRefresh();
+      // Schedule capped-backoff background reconciliation so the UI never stays stale indefinitely.
+      const scheduleBackgroundSync = (retryAttempt: number): void => {
+        const delayMs = Math.min(300 * 2 ** retryAttempt, 5_000);
+        const timer = setTimeout(() => {
+          if (!options.db.isOpen) return;
+          try {
+            const recovered = syncApplications(options.db, syncOpts);
+            if (recovered.error !== "read_failed") {
+              options.liveHub?.broadcastRefresh();
+              return;
+            }
+          } catch {
+            // Retry with capped backoff until SQLite recovers or closes.
           }
-        } catch {
-          // Best-effort background recovery.
-        }
-      }, 300);
-      timer.unref?.();
+          // Keep retrying with capped backoff until the index recovers or the database closes.
+          scheduleBackgroundSync(retryAttempt + 1);
+        }, delayMs);
+        timer.unref?.();
+      };
+      scheduleBackgroundSync(0);
       throw new ApplicationWriteError(
         500,
         "sync_failed",

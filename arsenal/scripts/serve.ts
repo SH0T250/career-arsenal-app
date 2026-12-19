@@ -113,16 +113,12 @@ const reconcileAndBroadcast = (attempt = 0): void => {
     liveHub.broadcastRefresh();
     return;
   }
-  if (attempt < 3) {
-    retryTimer = setTimeout(
-      () => {
-        retryTimer = null;
-        reconcileAndBroadcast(attempt + 1);
-      },
-      250 * (attempt + 1),
-    );
-    retryTimer.unref?.();
-  }
+  const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    reconcileAndBroadcast(attempt + 1);
+  }, delayMs);
+  retryTimer.unref?.();
 };
 
 const watcher = createWorkspaceWatcher({

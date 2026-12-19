@@ -31,27 +31,29 @@ Start the War Room against the fictional demo workspace.
 **Linux, macOS, and Git Bash**
 
 ```bash
-CAREER_OPS_ROOT=../demo npm start
+cp -R demo "${TMPDIR:-/tmp}/career-arsenal-demo"
+CAREER_OPS_ROOT="${TMPDIR:-/tmp}/career-arsenal-demo" npm start
 ```
 
 **Windows PowerShell**
 
 ```powershell
-$env:CAREER_OPS_ROOT = "../demo"
+Copy-Item -Recurse demo "$env:TEMP\career-arsenal-demo"
+$env:CAREER_OPS_ROOT = "$env:TEMP\career-arsenal-demo"
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving status or notes edits writes back to the active workspace's `applications.md` and `status-log.tsv`. Delete that copy when you are done, or copy `demo/` again to start fresh.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
-On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo.
+On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=...` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo.
 
 To use a port other than 7777, set `PORT` in the shell before you run `npm start`:
 
 ```bash
 # Linux, macOS, and Git Bash
-CAREER_OPS_ROOT=../demo PORT=8080 npm start
+CAREER_OPS_ROOT="${TMPDIR:-/tmp}/career-arsenal-demo" PORT=8080 npm start
 ```
 
 ```powershell

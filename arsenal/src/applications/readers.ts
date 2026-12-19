@@ -740,6 +740,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
 
   const outsideFences = isOutsideFences(normalizedLines);
   const unfencedLines = normalizedLines.filter((_, idx) => outsideFences[idx]);
+  const gfmSeparatorRe = /^\|?\s*:?-+?:?\s*(?:\|\s*:?-+?:?\s*)*\|?$/;
+  const logicalCellCount = (rawLine: string): number =>
+    rawLine.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").length;
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
   let activeHeaderCellCount: number | null = null;
@@ -766,14 +769,17 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       inTrackerTable = true;
       inUnrelatedTable = false;
       activeColmap = engineTracker.resolveColumns([trimmedLine]);
-      activeHeaderCellCount = engineTracker.splitTrackerCells(line).length;
+      activeHeaderCellCount = logicalCellCount(line);
       continue;
     }
-    if (engineTracker.isSeparatorRow(trimmedLine)) {
+    if (engineTracker.isSeparatorRow(trimmedLine) || gfmSeparatorRe.test(trimmedLine)) {
       continue;
     }
     const nextTrimmed = (normalizedLines[i + 1] ?? "").trim();
-    if (nextTrimmed.startsWith("|") && engineTracker.isSeparatorRow(nextTrimmed)) {
+    if (
+      (nextTrimmed.startsWith("|") && engineTracker.isSeparatorRow(nextTrimmed)) ||
+      gfmSeparatorRe.test(nextTrimmed)
+    ) {
       inTrackerTable = false;
       inUnrelatedTable = true;
       continue;
@@ -819,8 +825,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       colmap: { ...activeColmap },
       uneditableRow:
         line.includes("\\|") ||
-        (activeHeaderCellCount !== null &&
-          engineTracker.splitTrackerCells(line).length !== activeHeaderCellCount),
+        (activeHeaderCellCount !== null && logicalCellCount(line) !== activeHeaderCellCount),
     });
   }
   assignStableKeys(rows);
