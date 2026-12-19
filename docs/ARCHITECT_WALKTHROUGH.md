@@ -805,7 +805,21 @@ A visitor should see what the app looks like and be able to run it in under a mi
 
 ## PR 6. Overview
 
-Not started. This section will be written when that pull request is built.
+### What changed
+
+- **Overview API (`GET /api/overview`):** Added `arsenal/src/applications/overview.ts` and registered `GET /api/overview` in `arsenal/src/server/applications-routes.ts`. The endpoint reads strictly from the local SQLite index inside a single read snapshot (`BEGIN` / `COMMIT`), validates its output with Zod, sets `Cache-Control: no-store`, and refuses query parameters or write methods.
+- **Pipeline data model:** Computes portfolio KPIs (active roles, total roles, interviews, offers, last-7-day activity, average score, top score), canonical status breakdown with percentage shares, a prioritized needs-attention queue (offers, interviews, responses, evaluated roles, 14+ day follow-ups, and recent applications), and a recent activity feed from `status_events` with safe fallback to tracker rows when no status log exists. Ambiguous duplicate tracker numbers in the status log are flagged instead of guessing a link.
+- **War Room Overview page:** Replaced the placeholder in `arsenal/public/js/pages/overview.js` with a full command center backed by `arsenal/public/js/overview-model.js` and `arsenal/public/css/overview.css`. Uses the existing War Room design tokens across all six accents, native `<progress>` bars for pipeline breakdown (zero inline styles, strict CSP preserved), deep links to `#applications/<id>`, empty/loading/error states with retry, focus preservation, and live SSE refresh with `AbortController` and request-sequence guards.
+- **Tests:** Added `tests/overview-query.test.ts`, `tests/overview-ui.test.ts`, and `e2e/overview.spec.ts`, and updated the static shell allowlists and routing assertions.
+
+### Why
+
+Overview is the default landing page of the War Room. Before this PR it was a placeholder card. Now every item in the left navigation rail is a real, live-updating view backed by the local SQLite index.
+
+### How to explain it in an interview
+
+- "We compute the entire Overview payload inside one SQLite read transaction so KPIs, status bars, next actions, and recent activity never mix two workspace syncs."
+- "Even the visual breakdown bars keep our strict Content Security Policy intact: we use native `<progress>` elements styled by semantic `data-tone` attributes instead of setting inline widths in JavaScript."
 
 ## PR 7. Profile tabs
 

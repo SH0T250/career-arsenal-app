@@ -9,6 +9,7 @@ describe("design shell source", () => {
     expect(publicCodeFiles()).toEqual([
       "css/applications.css",
       "css/fonts.css",
+      "css/overview.css",
       "css/settings.css",
       "css/shell.css",
       "css/tokens.css",
@@ -19,6 +20,7 @@ describe("design shell source", () => {
       "js/icons.js",
       "js/live.js",
       "js/nav.js",
+      "js/overview-model.js",
       "js/pages/applications.js",
       "js/pages/overview.js",
       "js/pages/settings.js",

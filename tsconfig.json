@@ -22,6 +22,7 @@
   "exclude": [
     "tests/design-tokens.test.ts",
     "tests/applications-ui.test.ts",
+    "tests/overview-ui.test.ts",
     "tests/router.test.ts",
     "tests/settings-model.test.ts",
     "e2e/**",
