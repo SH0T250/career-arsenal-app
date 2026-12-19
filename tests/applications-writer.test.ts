@@ -11,12 +11,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
-import { computeRowRevision } from "../arsenal/src/applications/readers.ts";
+import { queryApplicationDetail } from "../arsenal/src/applications/query.ts";
+import { computeRowRevision, TIE_BREAKER_ID_RE } from "../arsenal/src/applications/readers.ts";
 import {
   ApplicationWriteError,
   computeTrackerLockDir,
   createWriteQueue,
   MAX_NOTES_LENGTH,
+  recoverPendingApplicationTransaction,
   sanitizeTrackerCell,
   updateApplication,
   updateApplicationFile,
@@ -945,5 +947,77 @@ describe("updateApplicationFile", () => {
     const updated = readFileSync(trackerPath, "utf8");
     expect(updated).toContain("| Real Co | Engineer | 4.2/5 | Applied | no | - | Tab here |");
     expect(updated).toContain("| Example Co | Example | 4.0/5 | Applied | no | - | Example |");
+  });
+
+  it("refuses to edit rows containing escaped pipes so shifted columns are never overwritten", async () => {
+    const escapedTracker = [
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Alpha \\| Beta | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: escapedTracker });
+
+    await expect(
+      updateApplicationFile({
+        dataRoot,
+        engineDir,
+        env: {},
+        input: { id: "1", status: "Interview" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "uneditable_row" });
+
+    expect(readFileSync(trackerPath, "utf8")).toBe(escapedTracker);
+  });
+
+  it("does not misclassify an all-digit 12-hex row hash as a tie-breaker and respects writable: false", () => {
+    expect(TIE_BREAKER_ID_RE.test("12~483920175562")).toBe(false);
+    expect(TIE_BREAKER_ID_RE.test("12~483920175562~2")).toBe(true);
+
+    const { dataRoot } = makeTempWorkspace({ seedDemo: true });
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
+      const writableDetail = queryApplicationDetail(wsDb.db, {
+        rawQuery: { id: "1" },
+        writable: true,
+      });
+      expect(writableDetail?.item.canEditStatus).toBe(true);
+      expect(writableDetail?.item.canEditNotes).toBe(true);
+
+      const readonlyDetail = queryApplicationDetail(wsDb.db, {
+        rawQuery: { id: "1" },
+        writable: false,
+      });
+      expect(readonlyDetail?.item.canEditStatus).toBe(false);
+      expect(readonlyDetail?.item.canEditNotes).toBe(false);
+    } finally {
+      wsDb.close();
+    }
+  });
+
+  it("replays an interrupted transaction on startup via recoverPendingApplicationTransaction", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const committed = readFileSync(trackerPath, "utf8").replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+
+    const { createHash } = await import("node:crypto");
+    const sha = createHash("sha256").update(Buffer.from(committed, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: sha,
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+    expect(() => readFileSync(journalPath, "utf8")).toThrow();
   });
 });

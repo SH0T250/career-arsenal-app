@@ -14,6 +14,7 @@ import {
   applicationUpdateBodySchema,
   ApplicationWriteError,
   createWriteQueue,
+  isWorkspaceTrackerWritable,
   updateApplication,
 } from "../applications/writer.ts";
 import { HttpError, readJson, sendJson, type Route } from "./app.ts";
@@ -117,7 +118,14 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     ensureOpen(options.db);
     let payload;
     try {
-      payload = queryApplicationDetail(options.db, { rawQuery });
+      const writable =
+        options.workspace !== undefined &&
+        isWorkspaceTrackerWritable({
+          dataRoot: options.workspace.dataRoot,
+          engineDir: options.workspace.engineDir,
+          ...(options.workspace.env ? { env: options.workspace.env } : {}),
+        });
+      payload = queryApplicationDetail(options.db, { rawQuery, writable });
     } catch (error) {
       rethrowQuery(error);
     }

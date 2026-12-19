@@ -518,6 +518,7 @@ export function queryApplicationDetail(
   db: Database,
   options: {
     rawQuery: Record<string, string>;
+    writable?: boolean;
   },
 ): ApplicationDetailResponse | null {
   return withReadSnapshot(db, () => {
@@ -578,10 +579,12 @@ export function queryApplicationDetail(
         report,
         historyAmbiguous: duplicate,
         canEditStatus:
+          options.writable !== false &&
           !duplicate &&
           !loadAliasSet(db, META_AMBIGUOUS_ALIASES).has(row.alias) &&
           !loadAliasSet(db, META_NO_STATUS_ALIASES).has(row.alias),
         canEditNotes:
+          options.writable !== false &&
           !loadAliasSet(db, META_AMBIGUOUS_ALIASES).has(row.alias) &&
           !loadAliasSet(db, META_NO_NOTES_ALIASES).has(row.alias),
         history: eventRows.map((event) => ({

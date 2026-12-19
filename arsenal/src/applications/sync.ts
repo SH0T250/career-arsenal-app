@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { removeDocument, upsertDocument } from "../db/search.ts";
 import { canonicalStateSchema, isValidIsoDate, type CanonicalState } from "./engine.ts";
-import { readApplicationsWorkspace, type ParsedStatusEvent } from "./readers.ts";
+import { readApplicationsWorkspace, TIE_BREAKER_ID_RE, type ParsedStatusEvent } from "./readers.ts";
 
 export const APPLICATION_DOC_TYPE = "application";
 
@@ -416,7 +416,11 @@ function syncLocked(
     const ambiguousAliases = snapshot.rows
       .filter((row) => {
         const base = row.alias.split("~").slice(0, 2).join("~");
-        return (baseAliasCounts.get(base) ?? 0) > 1 || /~\d+$/.test(row.alias);
+        return (
+          row.uneditableRow ||
+          (baseAliasCounts.get(base) ?? 0) > 1 ||
+          TIE_BREAKER_ID_RE.test(row.alias)
+        );
       })
       .map((row) => row.alias);
     setMeta(db, META_AMBIGUOUS_ALIASES, JSON.stringify(ambiguousAliases));

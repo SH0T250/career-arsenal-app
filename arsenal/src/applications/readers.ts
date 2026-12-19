@@ -27,6 +27,9 @@ export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
 export const SYNC_LOGIC_VERSION = "v5-cols";
 
+/** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
+export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
+
 export interface ParsedApplicationRow {
   /** Stable public id: the tracker number, or "num~hash" for a row sharing its number. */
   key: string;
@@ -59,6 +62,7 @@ export interface ParsedApplicationRow {
   duplicateNum: boolean;
   hasStatusColumn: boolean;
   hasNotesColumn: boolean;
+  uneditableRow: boolean;
 }
 
 export interface ParsedStatusEvent {
@@ -684,6 +688,7 @@ export interface ExtractedTrackerRow {
   reportLink: string | null;
   notes: string;
   colmap: Record<string, number>;
+  uneditableRow: boolean;
 }
 
 /**
@@ -737,6 +742,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const unfencedLines = normalizedLines.filter((_, idx) => outsideFences[idx]);
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
+  let activeHeaderCellCount: number | null = null;
   const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
@@ -760,6 +766,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       inTrackerTable = true;
       inUnrelatedTable = false;
       activeColmap = engineTracker.resolveColumns([trimmedLine]);
+      activeHeaderCellCount = engineTracker.splitTrackerCells(line).length;
       continue;
     }
     if (engineTracker.isSeparatorRow(trimmedLine)) {
@@ -810,6 +817,10 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       reportLink,
       notes: parsed.notes,
       colmap: { ...activeColmap },
+      uneditableRow:
+        line.includes("\\|") ||
+        (activeHeaderCellCount !== null &&
+          engineTracker.splitTrackerCells(line).length !== activeHeaderCellCount),
     });
   }
   assignStableKeys(rows);
@@ -918,6 +929,7 @@ export function readApplicationsWorkspace(options: {
         duplicateNum: row.duplicateNum,
         hasStatusColumn: row.colmap.status !== undefined,
         hasNotesColumn: row.colmap.notes !== undefined,
+        uneditableRow: row.uneditableRow,
       });
     }
 

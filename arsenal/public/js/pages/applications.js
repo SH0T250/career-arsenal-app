@@ -252,6 +252,8 @@ export function mountApplications(doc, options = {}) {
   let detailError = null;
   /** @type {string | null} */
   let lastDetailSnapshot = null;
+  /** @type {string | null} */
+  let renderedDetailSnapshot = null;
   let pendingDetailFocus = selectedId !== null;
 
   let foregroundDetailInFlight = false;
@@ -1163,6 +1165,9 @@ export function mountApplications(doc, options = {}) {
       refs.statusBox.textContent = editFeedback;
     } else if (dirty) {
       refs.statusBox.textContent = "Unsaved changes";
+    } else if (!canEditStatus && !canEditNotes) {
+      refs.statusBox.textContent =
+        "Editing is unavailable for this application in the current workspace.";
     } else if (!canEditStatus || !canEditNotes) {
       refs.statusBox.textContent = !canEditStatus
         ? "Status editing disabled for this row."
@@ -1173,6 +1178,37 @@ export function mountApplications(doc, options = {}) {
 
     refs.conflictText.textContent = editConflictMessage;
     refs.conflictBox.hidden = !editExternalConflict;
+  }
+
+  /** Restores keyboard focus to the first enabled editor control if focus was displaced. */
+  function focusEditorFallback() {
+    const active = doc.activeElement;
+    const displaced =
+      active === null ||
+      active === doc.body ||
+      (active instanceof HTMLButtonElement && active.disabled) ||
+      (active instanceof HTMLInputElement && active.disabled) ||
+      (active instanceof HTMLTextAreaElement && active.disabled) ||
+      (active instanceof HTMLSelectElement && active.disabled);
+    if (!displaced) return;
+    if (activeEditRefs !== null) {
+      const candidates = [
+        activeEditRefs.textarea,
+        activeEditRefs.select,
+        activeEditRefs.resetBtn,
+        activeEditRefs.reloadDraftBtn,
+      ];
+      for (const node of candidates) {
+        if (!node.disabled && node.isConnected) {
+          node.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
+    const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
+    if (titleEl instanceof HTMLElement) {
+      titleEl.focus({ preventScroll: true });
+    }
   }
 
   async function saveDetailEdits() {
@@ -1197,14 +1233,13 @@ export function mountApplications(doc, options = {}) {
       syncEditControls();
       return;
     }
-    /** @type {Record<string, string>} */
-    const body = { id: targetId };
-    if (editBaselineRevision !== null) {
-      body.expectedRevision = editBaselineRevision;
-    } else {
-      body.expectedStatus = editBaselineStatusRaw;
-      body.expectedNotes = editBaselineNotes;
+    if (editBaselineRevision === null) {
+      editError = "Missing row revision token. Reload the application before saving.";
+      syncEditControls();
+      return;
     }
+    /** @type {Record<string, string>} */
+    const body = { id: targetId, expectedRevision: editBaselineRevision };
     if (statusChanged) body.status = draftStatus;
     if (notesChanged) body.notes = draftNotes;
 
@@ -1279,44 +1314,33 @@ export function mountApplications(doc, options = {}) {
       detailItem = payload.item;
       canonicalSelectedId = payload.item.id;
       lastDetailSnapshot = JSON.stringify(payload.item);
+      renderedDetailSnapshot = lastDetailSnapshot;
       editSaving = false;
       editFeedback = "Saved to applications.md.";
       syncDraftFromDetail(payload.item, true);
       syncRowSelection();
       renderDetail();
-      // Keep keyboard focus inside the editor instead of dropping to body when Save becomes disabled.
-      if (
-        activeEditRefs !== null &&
-        (doc.activeElement === null || doc.activeElement === doc.body)
-      ) {
-        activeEditRefs.textarea.focus({ preventScroll: true });
-      }
+      focusEditorFallback();
       announceEditStatus("Saved changes to applications.md.");
       void loadList({ background: true });
-      if (
-        pendingBackgroundDetailRefresh &&
-        !destroyed &&
-        selectedId === targetId &&
-        !selectedInvalid &&
-        !foregroundDetailInFlight
-      ) {
-        pendingBackgroundDetailRefresh = false;
-        void loadDetail(targetId, { background: true });
-      }
     } catch {
       if (destroyed || seq !== editSaveSeq) return;
-      editSaving = false;
       editError = "Could not reach the local War Room server.";
-      syncEditControls();
-      if (
-        pendingBackgroundDetailRefresh &&
-        !destroyed &&
-        selectedId === targetId &&
-        !selectedInvalid &&
-        !foregroundDetailInFlight
-      ) {
-        pendingBackgroundDetailRefresh = false;
-        void loadDetail(targetId, { background: true });
+    } finally {
+      if (!destroyed && seq === editSaveSeq) {
+        editSaving = false;
+        syncEditControls();
+        focusEditorFallback();
+        if (
+          pendingBackgroundDetailRefresh &&
+          selectedId !== null &&
+          !selectedInvalid &&
+          !foregroundDetailInFlight &&
+          !reloadingLatest
+        ) {
+          pendingBackgroundDetailRefresh = false;
+          void loadDetail(selectedId, { background: true });
+        }
       }
     }
   }
@@ -1362,21 +1386,23 @@ export function mountApplications(doc, options = {}) {
       detailItem = payload.item;
       canonicalSelectedId = payload.item.id;
       lastDetailSnapshot = JSON.stringify(payload.item);
+      renderedDetailSnapshot = lastDetailSnapshot;
       reloadingLatest = false;
       editFeedback = null;
       syncDraftFromDetail(payload.item, true);
       syncRowSelection();
       renderDetail();
-      if (activeEditRefs !== null) {
-        activeEditRefs.textarea.focus({ preventScroll: true });
-      }
+      focusEditorFallback();
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
       editError = "Could not reach the local War Room server. Your draft is preserved.";
       syncEditControls();
     } finally {
       reloadingLatest = false;
-      if (!destroyed && detailItem !== null) syncEditControls();
+      if (!destroyed && detailItem !== null) {
+        syncEditControls();
+        focusEditorFallback();
+      }
       if (
         pendingBackgroundDetailRefresh &&
         !destroyed &&
@@ -1569,7 +1595,7 @@ export function mountApplications(doc, options = {}) {
     const reloadDraftBtn = doc.createElement("button");
     reloadDraftBtn.type = "button";
     reloadDraftBtn.className = "apps-edit-notice-btn";
-    reloadDraftBtn.textContent = "Load latest";
+    reloadDraftBtn.textContent = "Discard draft & reload";
     reloadDraftBtn.setAttribute("data-testid", "apps-edit-reload");
     reloadDraftBtn.addEventListener("click", () => {
       void reloadLatestDetail();
@@ -1652,11 +1678,10 @@ export function mountApplications(doc, options = {}) {
       editFeedback = null;
       const latest = pendingDiskDetail ?? detailItem;
       detailItem = latest;
+      renderedDetailSnapshot = JSON.stringify(latest);
       syncDraftFromDetail(latest, true);
       renderDetail();
-      if (activeEditRefs !== null) {
-        activeEditRefs.textarea.focus({ preventScroll: true });
-      }
+      focusEditorFallback();
     });
 
     const statusBox = el(doc, "span", "apps-edit-status-msg", "");
@@ -2164,6 +2189,7 @@ export function mountApplications(doc, options = {}) {
       detailError = null;
       detailItem = null;
       lastDetailSnapshot = null;
+      renderedDetailSnapshot = null;
       renderDetail();
     }
 
@@ -2249,7 +2275,11 @@ export function mountApplications(doc, options = {}) {
       detailNotFound = false;
       detailError = null;
 
-      if (opts.background && nextSnapshot === lastDetailSnapshot) {
+      if (
+        opts.background &&
+        nextSnapshot === lastDetailSnapshot &&
+        nextSnapshot === renderedDetailSnapshot
+      ) {
         if (editIdentityLost && editRowKey !== null && incomingKey === editRowKey) {
           editIdentityLost = false;
           syncDraftFromDetail(payload.item, false);
@@ -2264,6 +2294,7 @@ export function mountApplications(doc, options = {}) {
         syncEditControls();
         return;
       }
+      renderedDetailSnapshot = nextSnapshot;
       renderDetail();
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;

@@ -179,6 +179,7 @@ test("preserves unsaved draft during SSE refresh, handles conflict error, and fi
     const notesTextarea = page.getByTestId("apps-edit-notes");
     const saveBtn = page.getByTestId("apps-edit-save");
 
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
     await notesTextarea.fill("My unsaved draft in progress");
     await expect(saveBtn).toBeEnabled();
 

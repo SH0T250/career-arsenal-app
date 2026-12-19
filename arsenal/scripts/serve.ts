@@ -1,4 +1,5 @@
 import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
+import { recoverPendingApplicationTransaction } from "../src/applications/writer.ts";
 import { syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
@@ -132,6 +133,17 @@ const watcher = createWorkspaceWatcher({
     reconcileAndBroadcast(0);
   },
 });
+
+// Replay any interrupted two-file commit before the initial index build.
+try {
+  await recoverPendingApplicationTransaction({
+    dataRoot: config.dataRoot,
+    engineDir: config.engineDir,
+  });
+} catch (error) {
+  const code = systemCode(error);
+  console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+}
 
 // Initial index build before accepting HTTP traffic.
 syncWorkspace();

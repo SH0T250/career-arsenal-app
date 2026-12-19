@@ -46,6 +46,7 @@ import {
   readConfinedRegularFileDetails,
   resolveConfinedTrackerPath,
   resolveStatusLogPath,
+  TIE_BREAKER_ID_RE,
 } from "./readers.ts";
 import { syncApplications } from "./sync.ts";
 
@@ -64,8 +65,6 @@ const CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 const UNSAFE_STATUS_LABEL_RE = /[\r\n\t|\x00-\x1F\x7F-\x9F]/;
 
 const BARE_NUMBER_RE = /^\d+$/;
-/** Matches an order-dependent duplicate tie-breaker like "9~abcdef123456~2". */
-const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
 
 /** Strict UTF-8 decoder that preserves any leading BOM (\uFEFF) intact. */
 const utf8StrictPreserveBom = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -339,6 +338,7 @@ function verifyParentAndTargetSafe(
   expected: VerifiedParent,
   targetName: string,
   expectedTarget: ExpectedTargetIdentity | null,
+  configuredPath?: string,
 ): void {
   const currentParentReal = realpathSync.native(expected.parentRealPath);
   if (!isReallyInsideDataRoot(dataRoot, currentParentReal)) {
@@ -362,6 +362,36 @@ function verifyParentAndTargetSafe(
     );
   }
   const finalTarget = join(currentParentReal, targetName);
+  if (configuredPath !== undefined) {
+    try {
+      if (expectedTarget !== null) {
+        const resolvedConfigured = realpathSync.native(configuredPath);
+        if (!isSamePath(resolvedConfigured, finalTarget)) {
+          throw new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Configured file alias changed target during write; refusing to overwrite.",
+          );
+        }
+      } else {
+        const resolvedConfiguredParent = realpathSync.native(dirname(resolve(configuredPath)));
+        if (!isSamePath(resolvedConfiguredParent, currentParentReal)) {
+          throw new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Configured folder alias changed target during write; refusing to create file.",
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof ApplicationWriteError) throw error;
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Configured target path could not be verified during write.",
+      );
+    }
+  }
   try {
     const targetLstat = lstatSync(finalTarget, { bigint: true });
     if (targetLstat.isSymbolicLink() || !targetLstat.isFile()) {
@@ -426,6 +456,7 @@ interface StagedTempFile {
   targetName: string;
   parent: VerifiedParent;
   expectedTarget: ExpectedTargetIdentity | null;
+  configuredPath?: string;
 }
 
 /** Stages a temp file inside the verified parent directory and fsyncs it before any rename. */
@@ -433,6 +464,7 @@ function stageTempFileConfined(options: {
   dataRoot: string;
   engineDir: string;
   targetPath: string;
+  configuredPath?: string;
   content: string | Buffer;
   mode: number;
   parent: VerifiedParent;
@@ -446,6 +478,7 @@ function stageTempFileConfined(options: {
     options.parent,
     targetName,
     options.expectedTarget,
+    options.configuredPath,
   );
   const tmpPath = join(dir, `.${targetName}.${process.pid}.${randomUUID()}.tmp`);
   const data =
@@ -493,6 +526,7 @@ function stageTempFileConfined(options: {
       targetName,
       parent: options.parent,
       expectedTarget: options.expectedTarget,
+      ...(options.configuredPath ? { configuredPath: options.configuredPath } : {}),
     };
   } catch (error) {
     if (fd !== null) {
@@ -547,7 +581,20 @@ function commitStagedTemp(options: {
       staged.parent,
       staged.targetName,
       staged.expectedTarget,
+      staged.configuredPath,
     );
+    const tmpLstat = lstatSync(staged.tmpPath);
+    if (
+      tmpLstat.isSymbolicLink() ||
+      !tmpLstat.isFile() ||
+      !isReallyInsideDataRoot(options.dataRoot, staged.tmpPath)
+    ) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Staged temp file failed confinement check before rename.",
+      );
+    }
     try {
       renameSync(staged.tmpPath, join(staged.parent.parentRealPath, staged.targetName));
       return;
@@ -698,7 +745,8 @@ export function computeTrackerLockDir(
 }
 
 const TX_JOURNAL_NAME = ".applications-tx.json";
-const STAGED_LEDGER_TMP_RE = /^\.status-log\.tsv\.\d+\.[0-9a-f-]{36}\.tmp$/;
+const STAGED_LEDGER_TMP_RE = /^\.[A-Za-z0-9._-]+\.\d+\.[0-9a-f-]{36}\.tmp$/;
+const MAX_JOURNAL_BYTES = 16_384;
 function isValidLedgerRow(row: string): boolean {
   if (row.includes("\r") || row.includes("\n")) return false;
   const parts = row.split("\t");
@@ -713,9 +761,18 @@ function isValidLedgerRow(row: string): boolean {
 const txJournalSchema = z.object({
   version: z.literal(1),
   trackerSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  trackerLine: z.string().min(1).max(8192).optional(),
+  targetAlias: z.string().min(1).max(64).optional(),
+  trackerLineSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   ledgerName: z.literal("status-log.tsv"),
   ledgerRow: z.string().min(1).max(2048).refine(isValidLedgerRow, "invalid ledger row"),
+  beforeLedgerSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
   afterLedgerSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -732,8 +789,10 @@ function writeIntentJournal(options: {
   engineDir: string;
   parent: VerifiedParent;
   trackerSha256: string;
-  trackerLine: string;
+  targetAlias: string;
+  trackerLineSha256: string;
   ledgerRow: string;
+  beforeLedgerSha256: string | null;
   afterLedgerSha256: string;
   stagedLedgerName: string;
 }): string {
@@ -752,15 +811,25 @@ function writeIntentJournal(options: {
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
-  const payload = JSON.stringify({
+  const journalObj = txJournalSchema.parse({
     version: 1,
     trackerSha256: options.trackerSha256,
-    trackerLine: options.trackerLine,
+    targetAlias: options.targetAlias,
+    trackerLineSha256: options.trackerLineSha256,
     ledgerName: "status-log.tsv",
     ledgerRow: options.ledgerRow,
+    beforeLedgerSha256: options.beforeLedgerSha256,
     afterLedgerSha256: options.afterLedgerSha256,
     stagedLedgerName: options.stagedLedgerName,
   });
+  const payload = JSON.stringify(journalObj);
+  if (Buffer.byteLength(payload, "utf8") > MAX_JOURNAL_BYTES) {
+    throw new ApplicationWriteError(
+      500,
+      "workspace_error",
+      "Transaction intent journal exceeded maximum size before commit.",
+    );
+  }
   const staged = stageTempFileConfined({
     dataRoot: options.dataRoot,
     engineDir: options.engineDir,
@@ -839,11 +908,25 @@ function recoverInterruptedTransaction(options: {
     MAX_TRACKER_BYTES,
   );
   const trackerText = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
-  const trackerLines = trackerText.split(/\r?\n/);
-  const trackerMatches =
-    sha256Hex(trackerDetails.buffer) === journal.trackerSha256 ||
-    (journal.trackerLine !== undefined && trackerLines.includes(journal.trackerLine));
+  const trackerPlainLines = splitPreservingEol(trackerText).map((seg) => seg.text);
+  let trackerMatches = sha256Hex(trackerDetails.buffer) === journal.trackerSha256;
+  if (
+    !trackerMatches &&
+    journal.targetAlias !== undefined &&
+    journal.trackerLineSha256 !== undefined
+  ) {
+    const { rows: parsedRows } = extractTrackerTableRows(trackerPlainLines);
+    const matchedRow = parsedRows.find((r) => r.alias === journal.targetAlias);
+    if (
+      matchedRow !== undefined &&
+      sha256Hex(Buffer.from(trackerPlainLines[matchedRow.lineIdx] ?? "", "utf8")) ===
+        journal.trackerLineSha256
+    ) {
+      trackerMatches = true;
+    }
+  }
 
+  let verifiedLedgerBase: string | null = null;
   if (trackerMatches) {
     const ledgerPath = resolveStatusLogPath(options.trackerPath);
     const ledgerTarget = resolveConfinedLedgerTarget(
@@ -851,6 +934,7 @@ function recoverInterruptedTransaction(options: {
       options.engineDir,
       ledgerPath,
     );
+    verifiedLedgerBase = basename(ledgerTarget.realPath);
     const sameFileId =
       ledgerTarget.expectedTarget !== null &&
       ledgerTarget.expectedTarget.ino !== 0n &&
@@ -871,11 +955,12 @@ function recoverInterruptedTransaction(options: {
       existingBytes !== null &&
       sha256Hex(existingBytes) === journal.afterLedgerSha256;
     // Strip only CR (never trailing tabs, since TSV rows end with a tab before empty note).
+    // Check all lines so a subsequent CLI append does not cause duplicate replay.
     const existingLines = (ledgerTarget.existingContent ?? "")
       .split("\n")
       .map((line) => line.replace(/\r$/, ""))
       .filter((line) => line.length > 0);
-    const alreadyCommittedByLine = existingLines.at(-1) === journal.ledgerRow;
+    const alreadyCommittedByLine = existingLines.includes(journal.ledgerRow);
 
     if (!alreadyCommittedByHash && !alreadyCommittedByLine) {
       const updatedLedger = buildUpdatedLedgerContent(
@@ -913,7 +998,8 @@ function recoverInterruptedTransaction(options: {
   }
 
   // Only remove the intent journal and verified staged temp after recovery succeeds or is no longer needed.
-  if (stagedPath !== null) {
+  const ledgerPrefix = `.${verifiedLedgerBase ?? "status-log.tsv"}.`;
+  if (stagedPath !== null && basename(stagedPath).startsWith(ledgerPrefix)) {
     try {
       const st = lstatSync(stagedPath);
       if (!st.isSymbolicLink() && st.isFile()) {
@@ -924,6 +1010,81 @@ function recoverInterruptedTransaction(options: {
     }
   }
   unlinkQuietly(journalPath);
+}
+
+/** True when the configured tracker path is confined inside dataRoot and not protected. */
+export function isWorkspaceTrackerWritable(options: {
+  dataRoot: string;
+  engineDir: string;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  try {
+    const trackerRes = resolveConfinedTrackerPath({
+      dataRoot: options.dataRoot,
+      engineDir: options.engineDir,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    if (trackerRes.kind !== "ok" || !trackerRes.exists) return false;
+    const realPath = realpathSync.native(trackerRes.path);
+    if (!isReallyInsideDataRoot(options.dataRoot, realPath)) return false;
+    assertNotProtectedTarget(options.engineDir, realPath);
+    const configuredParentReal = realpathSync.native(dirname(resolve(trackerRes.path)));
+    const realParent = realpathSync.native(dirname(realPath));
+    return isSamePath(configuredParentReal, realParent);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Acquires the shared CLI tracker lock and replays any interrupted two-file
+ * commit left in .applications-tx.json. Safe to call on server startup.
+ */
+export async function recoverPendingApplicationTransaction(options: {
+  dataRoot: string;
+  engineDir: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  if (!isWorkspaceTrackerWritable(options)) return;
+  const trackerRes = resolveConfinedTrackerPath({
+    dataRoot: options.dataRoot,
+    engineDir: options.engineDir,
+    ...(options.env ? { env: options.env } : {}),
+  });
+  if (trackerRes.kind !== "ok" || !trackerRes.exists) return;
+  const trackerParentReal = realpathSync.native(dirname(realpathSync.native(trackerRes.path)));
+  const journalPath = join(trackerParentReal, TX_JOURNAL_NAME);
+  try {
+    lstatSync(journalPath);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  const lockDir = computeTrackerLockDir(
+    trackerRes.path,
+    options.env ?? process.env,
+    options.engineDir,
+  );
+  const lock = await engineDirLock.acquireDirLock(lockDir, {
+    timeoutMs: 10_000,
+    retryMs: 50,
+    staleMs: 10 * 60_000,
+    owner: { source: "web" },
+  });
+  try {
+    recoverInterruptedTransaction({
+      dataRoot: options.dataRoot,
+      engineDir: options.engineDir,
+      trackerPath: trackerRes.path,
+      trackerParentReal,
+    });
+  } finally {
+    try {
+      lock.release();
+    } catch {
+      // Best-effort lock release.
+    }
+  }
 }
 
 export interface UpdateApplicationFileOptions {
@@ -1149,6 +1310,13 @@ export async function updateApplicationFile(
         "Multiple identical rows share this tracker number and cannot be edited unambiguously.",
       );
     }
+    if (target.uneditableRow) {
+      throw new ApplicationWriteError(
+        409,
+        "uneditable_row",
+        "This row contains an escaped pipe or mismatched column count and cannot be edited safely in place.",
+      );
+    }
 
     const rowColmap = target.colmap;
     if (options.input.status !== undefined && rowColmap.status === undefined) {
@@ -1323,11 +1491,16 @@ export async function updateApplicationFile(
     const updatedTrackerBytes =
       trackerChanged && updatedTracker !== null ? Buffer.from(updatedTracker, "utf8") : null;
     try {
+      const ledgerConfiguredPath =
+        shouldLogStatus && ledgerTarget !== null
+          ? resolveStatusLogPath(trackerRes.path)
+          : undefined;
       if (trackerChanged && updatedTrackerBytes !== null) {
         stagedTracker = stageTempFileConfined({
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
           targetPath: trackerDetails.realPath,
+          configuredPath: trackerRes.path,
           content: updatedTrackerBytes,
           mode: trackerDetails.mode || 0o600,
           parent: trackerParent,
@@ -1339,6 +1512,7 @@ export async function updateApplicationFile(
           dataRoot: options.dataRoot,
           engineDir: options.engineDir,
           targetPath: ledgerTarget.realPath,
+          ...(ledgerConfiguredPath ? { configuredPath: ledgerConfiguredPath } : {}),
           content: updatedLedger,
           mode: ledgerTarget.mode || 0o600,
           parent: ledgerTarget.parent,
@@ -1350,6 +1524,7 @@ export async function updateApplicationFile(
             dataRoot: options.dataRoot,
             engineDir: options.engineDir,
             targetPath: trackerDetails.realPath,
+            configuredPath: trackerRes.path,
             content: trackerDetails.buffer,
             mode: trackerDetails.mode || 0o600,
             parent: trackerParent,
@@ -1380,8 +1555,12 @@ export async function updateApplicationFile(
           engineDir: options.engineDir,
           parent: trackerParent,
           trackerSha256: sha256Hex(updatedTrackerBytes),
-          trackerLine: segments[target.lineIdx]!.text,
+          targetAlias: target.alias,
+          trackerLineSha256: sha256Hex(Buffer.from(segments[target.lineIdx]!.text, "utf8")),
           ledgerRow: pendingLedgerRow,
+          beforeLedgerSha256: ledgerTarget?.expectedTarget?.content
+            ? sha256Hex(ledgerTarget.expectedTarget.content)
+            : null,
           afterLedgerSha256: sha256Hex(Buffer.from(updatedLedger!, "utf8")),
           stagedLedgerName: basename(stagedLedger.tmpPath),
         });
