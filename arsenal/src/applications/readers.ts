@@ -629,9 +629,11 @@ export function assignStableKeys(
     reportLink: string | null;
     notes: string;
   }>,
+  extraNums: readonly number[] = [],
 ): void {
   const counts = new Map<number, number>();
   for (const row of rows) counts.set(row.num, (counts.get(row.num) ?? 0) + 1);
+  for (const num of extraNums) counts.set(num, (counts.get(num) ?? 0) + 1);
   const seen = new Map<string, number>();
   for (const row of rows) {
     const dup = (counts.get(row.num) ?? 0) > 1;
@@ -743,12 +745,18 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const gfmSeparatorRe = /^\|?\s*:?-+?:?\s*(?:\|\s*:?-+?:?\s*)*\|?$/;
   const startsOtherBlock = (trimmed: string): boolean =>
     /^#{1,6}(\s|$)/.test(trimmed) ||
-    /^([-*_]\s*){3,}$/.test(trimmed) ||
+    /^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(trimmed) ||
     trimmed.startsWith(">") ||
     /^([-*+]|\d+[.)])\s/.test(trimmed);
   const isDelimiterLine = (trimmed: string): boolean =>
     engineTracker.isSeparatorRow(trimmed) || gfmSeparatorRe.test(trimmed);
   // Count unescaped pipes only, so an escaped pipe inside a cell is not a column.
+  const logicalHeaderLine = (trimmed: string): string =>
+    "| " +
+    splitLogicalCells(trimmed)
+      .map((c) => c.split("\\|").join("/"))
+      .join(" | ") +
+    " |";
   const splitLogicalCells = (rawLine: string): string[] => {
     let text = rawLine.trim();
     if (text.startsWith("|")) text = text.slice(1);
@@ -780,7 +788,8 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
   let activeHeaderCellCount: number | null = null;
-  let activeHeaderHasEscapedPipe = false;
+  let activeHeaderUnmapped = false;
+  const indentedNums: number[] = [];
   const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
@@ -802,6 +811,14 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     // horizontal rule or setext underline, never a table delimiter.
     const nextIsDelimiter =
       nextOutside && nextTrimmed.includes("|") && isDelimiterLine(nextTrimmed);
+    if (/^[ \t]+\|/.test(line) && !inUnrelatedTable) {
+      // The CLI recognizes indented tracker rows. Count them for duplicate
+      // numbers even though the browser never edits them.
+      const indented = engineTracker.parseTrackerRow(line.trimStart(), activeColmap);
+      if (indented && Number.isSafeInteger(indented.num) && indented.num > 0) {
+        indentedNums.push(indented.num);
+      }
+    }
     if (!trimmedLine.startsWith("|")) {
       // A GFM table header may omit the leading pipe, for example "Metric | Count".
       if (
@@ -826,12 +843,41 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     }
     // Inside an unrelated table, a body row that happens to contain tracker
     // column labels is still part of that table, not a new tracker header.
-    if (engineTracker.isHeaderRow(trimmedLine) && !(inUnrelatedTable && !nextIsDelimiter)) {
+    // GFM tables are separated by a blank line or another block, so a header
+    // shaped body row inside an unrelated table never starts the tracker.
+    const logicalLabels = splitLogicalCells(trimmedLine).map((c) =>
+      c.split("\\|").join("").trim().toLowerCase(),
+    );
+    const aliasTable = (
+      engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> }
+    ).HEADER_ALIASES;
+    const knownLabelCount = logicalLabels.filter((l) => aliasTable[l] != null).length;
+    // A header whose labels include an unknown name is still a tracker header
+    // when it is followed by a delimiter and most labels are recognized.
+    const looseHeader =
+      nextIsDelimiter &&
+      knownLabelCount >= 4 &&
+      logicalLabels.some((l) => aliasTable[l] === "status");
+    if (
+      (engineTracker.isHeaderRow(trimmedLine) ||
+        engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine)) ||
+        looseHeader) &&
+      !inUnrelatedTable
+    ) {
       inTrackerTable = true;
       inUnrelatedTable = false;
-      activeColmap = engineTracker.resolveColumns([trimmedLine]);
+      // Map columns from logical cells so an escaped pipe in a header label does
+      // not shift every later column.
+      activeColmap = engineTracker.resolveColumns([logicalHeaderLine(trimmedLine)]);
       activeHeaderCellCount = logicalCellCount(line);
-      activeHeaderHasEscapedPipe = trimmedLine.includes("\\|");
+      activeHeaderUnmapped = splitLogicalCells(trimmedLine).some((cell) => {
+        const label = cell.split("\\|").join("").trim().toLowerCase();
+        return (
+          label.length > 0 &&
+          (engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> })
+            .HEADER_ALIASES[label] == null
+        );
+      });
       continue;
     }
     if (
@@ -842,7 +888,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     ) {
       continue;
     }
-    if (nextIsDelimiter && logicalCellCount(line) === logicalCellCount(nextLine)) {
+    if (
+      !inTrackerTable &&
+      nextIsDelimiter &&
+      logicalCellCount(line) === logicalCellCount(nextLine)
+    ) {
       inTrackerTable = false;
       inUnrelatedTable = true;
       continue;
@@ -888,11 +938,13 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       colmap: { ...activeColmap },
       uneditableRow:
         line.includes("\\|") ||
-        activeHeaderHasEscapedPipe ||
-        (activeHeaderCellCount !== null && logicalCellCount(line) !== activeHeaderCellCount),
+        activeHeaderUnmapped ||
+        (activeHeaderCellCount !== null
+          ? logicalCellCount(line) !== activeHeaderCellCount
+          : logicalCellCount(line) !== Object.keys(activeColmap).length),
     });
   }
-  assignStableKeys(rows);
+  assignStableKeys(rows, indentedNums);
   return { colmap: defaultColmap, rows, issueCount };
 }
 

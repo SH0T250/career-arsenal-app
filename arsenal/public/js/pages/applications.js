@@ -201,6 +201,7 @@ export function mountApplications(doc, options = {}) {
   let filters = createDefaultFilters();
   /** @type {StateSummary[]} */
   let states = [];
+  let statesRetriedForEditor = false;
   /** @type {ApplicationsSummary} */
   let summary = { total: 0, byStatus: {}, active: 0, interviewing: 0, offers: 0 };
   /** @type {ApplicationListItem[]} */
@@ -1103,6 +1104,12 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  function refreshMountedStatusSelect() {
+    if (activeEditRefs !== null && detailItem !== null && states.length > 0) {
+      populateStatusSelectOptions(activeEditRefs.select, detailItem);
+    }
+  }
+
   /** Populates the status <select> options from canonical states without losing selection. */
   function populateStatusSelectOptions(
     /** @type {HTMLSelectElement} */ selectEl,
@@ -1763,7 +1770,8 @@ export function mountApplications(doc, options = {}) {
     actionsRow.append(saveBtn, resetBtn, statusBox);
     editForm.append(actionsRow);
 
-    if (states.length === 0) {
+    if (states.length === 0 && !statesRetriedForEditor) {
+      statesRetriedForEditor = true;
       // The earlier states request may have failed; try again so the selector
       // is not left with only the current value.
       void loadStates();
@@ -2060,6 +2068,7 @@ export function mountApplications(doc, options = {}) {
       summary = payload.summary;
       if (Array.isArray(payload.states) && payload.states.length > 0) {
         states = payload.states;
+        refreshMountedStatusSelect();
       }
       items = payload.items;
       loadedQueryKey = requestQueryKey;
@@ -2189,6 +2198,7 @@ export function mountApplications(doc, options = {}) {
         issues = rebuilt.issues;
         if (Array.isArray(rebuilt.states) && rebuilt.states.length > 0) {
           states = rebuilt.states;
+          refreshMountedStatusSelect();
         }
         loadedSyncedAt = rebuilt.syncedAt;
         syncedAt = rebuilt.syncedAt;
@@ -2420,6 +2430,19 @@ export function mountApplications(doc, options = {}) {
   /** @param {ApplicationsRouteUpdate} update */
   function applyRouteUpdate(update) {
     const prevId = selectedId;
+    if (
+      prevId !== null &&
+      update.detailId !== prevId &&
+      isEditDirty() &&
+      doc.defaultView !== null &&
+      !doc.defaultView.confirm("You have unsaved changes. Discard them and leave this application?")
+    ) {
+      const keepHash = hashForApplication(prevId);
+      if (doc.defaultView.location.hash !== keepHash) {
+        doc.defaultView.history.replaceState(null, "", keepHash);
+      }
+      return;
+    }
     const prevCanonical = canonicalSelectedId;
     const prevInvalid = selectedInvalid;
     selectedId = update.detailId;

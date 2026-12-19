@@ -689,8 +689,13 @@ function cleanupStagedTemp(staged: StagedTempFile | null): void {
     assertPlainChildName(tmpName);
     withAnchoredParentDir(staged.parent, (dirPath) => {
       const anchoredTmp = join(dirPath, tmpName);
-      const st = lstatSync(anchoredTmp);
+      const st = lstatSync(anchoredTmp, { bigint: true });
       if (st.isSymbolicLink() || !st.isFile()) return;
+      // Only remove the temp file this writer staged.
+      const own = staged.stagedIdentity;
+      if (own.ino !== 0n && st.ino !== 0n && (st.dev !== own.dev || st.ino !== own.ino)) return;
+      if (st.size !== BigInt(own.content.length)) return;
+      if (Buffer.compare(readFileSync(anchoredTmp), own.content) !== 0) return;
       unlinkSync(anchoredTmp);
     });
   } catch {
@@ -910,14 +915,6 @@ const TX_JOURNAL_ALT_NAME = ".applications-tx.alt.json";
  * may itself be named .applications-tx.json, so the journal moves to an
  * alternate name whenever the default name is one of those source files.
  */
-function realpathOrSelf(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return path;
-  }
-}
-
 function journalNameFor(trackerPath: string): string {
   const ledgerPath = resolveStatusLogPath(trackerPath);
   const names = [basename(trackerPath), basename(ledgerPath)];
@@ -948,13 +945,16 @@ function isValidLedgerRow(row: string): boolean {
 // A row the ledger reader accepts, written by the web app or by the CLI.
 function isReadableLedgerRow(row: string): boolean {
   if (row.includes("\r") || row.includes("\n")) return false;
-  const parts = row.split("\t");
-  if (parts.length !== 6) return false;
-  const [num, date, from, to, source, note] = parts;
+  // Mirror parseStatusLogText: trim the line and each cell, and accept five
+  // fields when the trailing note is omitted.
+  const trimmed = row.trim();
+  if (!trimmed || trimmed.startsWith("#")) return false;
+  const parts = trimmed.split("\t").map((cell) => cell.trim());
+  if (parts.length < 5) return false;
+  const [num, date, from, to] = parts;
   if (!num || !/^[1-9]\d{0,15}$/.test(num)) return false;
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
-  if (!from || !to || !source || note === undefined) return false;
-  return ![from, to, source, note].some((field) => CONTROL_CHARS_TEST.test(field));
+  return Boolean(from && to);
 }
 
 const txJournalSchema = z.object({
@@ -1099,11 +1099,14 @@ function writeIntentJournal(options: {
   } finally {
     cleanupStagedTemp(staged);
   }
+  // Record the identity of the published journal itself. A hard link shares the
+  // staged file's identity, but the exclusive-create fallback is a new file.
+  const published = lstatSync(journalPath, { bigint: true });
   return {
     path: journalPath,
     identity: {
-      dev: staged.stagedIdentity.dev,
-      ino: staged.stagedIdentity.ino,
+      dev: published.dev,
+      ino: published.ino,
       content: Buffer.from(payload, "utf8"),
     },
   };
@@ -1116,15 +1119,18 @@ const TX_JOURNAL_QUARANTINE_PREFIX = ".applications-tx.unresolved.";
  * intent that cannot be reconciled after external edits never blocks every
  * later status change. The quarantined copy is kept for manual inspection.
  */
-function stagedIsOwned(stagedPath: string, afterLedgerSha256: string | undefined): boolean {
+function stagedOwnedIdentity(
+  stagedPath: string,
+  afterLedgerSha256: string | undefined,
+): { dev: bigint; ino: bigint; content: Buffer } | null {
   try {
-    const st = lstatSync(stagedPath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_TRACKER_BYTES) return false;
-    return (
-      afterLedgerSha256 !== undefined && sha256Hex(readFileSync(stagedPath)) === afterLedgerSha256
-    );
+    const st = lstatSync(stagedPath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile() || st.size > BigInt(MAX_TRACKER_BYTES)) return null;
+    const content = readFileSync(stagedPath);
+    if (afterLedgerSha256 === undefined || sha256Hex(content) !== afterLedgerSha256) return null;
+    return { dev: st.dev, ino: st.ino, content };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1216,10 +1222,7 @@ function recoverInterruptedTransaction(options: {
   trackerPath: string;
   trackerParentReal: string;
 }): void {
-  const journalPath = join(
-    options.trackerParentReal,
-    journalNameFor(realpathOrSelf(options.trackerPath)),
-  );
+  const journalPath = join(options.trackerParentReal, journalNameFor(options.trackerPath));
   let journalParent: VerifiedParent;
   try {
     const parentReal = realpathSync.native(options.trackerParentReal);
@@ -1260,16 +1263,15 @@ function recoverInterruptedTransaction(options: {
   let journalBytes: Buffer;
   let journalIdentity: { dev: bigint; ino: bigint; content: Buffer } | undefined;
   try {
-    const st = lstatSync(journalPath);
+    const st = lstatSync(journalPath, { bigint: true });
     if (st.isSymbolicLink() || !st.isFile()) {
       return;
     }
-    if (st.size > MAX_JOURNAL_BYTES) {
+    if (st.size > BigInt(MAX_JOURNAL_BYTES)) {
       // Not a journal this writer could have produced. Move it aside so it
       // cannot block every later status change, but only if it is still the
       // same file that was just inspected.
-      const ost = lstatSync(journalPath, { bigint: true });
-      quarantineJournal(journalParent, journalPath, { dev: ost.dev, ino: ost.ino });
+      quarantineJournal(journalParent, journalPath, { dev: st.dev, ino: st.ino });
       return;
     }
     // Read through one descriptor so the bytes and the identity describe the
@@ -1353,8 +1355,10 @@ function recoverInterruptedTransaction(options: {
       ledgerAtBaseline = false;
     }
     if (ledgerAtBaseline) {
-      if (stagedPath !== null && stagedIsOwned(stagedPath, journal.afterLedgerSha256)) {
-        unlinkQuietly(journalParent, stagedPath);
+      const owned =
+        stagedPath !== null ? stagedOwnedIdentity(stagedPath, journal.afterLedgerSha256) : null;
+      if (stagedPath !== null && owned !== null) {
+        unlinkQuietly(journalParent, stagedPath, owned);
       }
       unlinkQuietly(journalParent, journalPath, journalIdentity);
     } else {
@@ -1445,10 +1449,23 @@ function recoverInterruptedTransaction(options: {
         baselinePrefixIntact = true;
       }
     }
+    // If the baseline ended mid-line, bytes after it continue that line and are
+    // not a new ledger row.
+    let baselineEndedMidLine = false;
+    if (
+      journal.beforeLedgerBytesLen !== undefined &&
+      journal.beforeLedgerBytesLen > 0 &&
+      existingBytes !== null &&
+      existingBytes.length >= journal.beforeLedgerBytesLen &&
+      existingBytes[journal.beforeLedgerBytesLen - 1] !== 0x0a
+    ) {
+      baselineEndedMidLine = true;
+    }
     const appendedLines = appendedTailText
       .split("\n")
       .map((line) => line.replace(/\r$/, ""))
       .filter((line) => line.length > 0);
+    if (baselineEndedMidLine) appendedLines.shift();
     // A later CLI edit can independently make the same transition and write the
     // same tracker bytes with its own ledger source (for example set-status).
     // Treat an appended row with the same number, date, from, and to as the
@@ -1458,7 +1475,10 @@ function recoverInterruptedTransaction(options: {
     const intentDate = intentParts[1] ?? "";
     const sameTransition = (line: string): boolean => {
       if (!isReadableLedgerRow(line)) return false;
-      const parts = line.split("\t");
+      const parts = line
+        .trim()
+        .split("\t")
+        .map((cell) => cell.trim());
       // A matching transition on another date may be a later, separate change.
       // Count only a same-date row as proof; a different date is ambiguous.
       if ((parts[1] ?? "") !== intentDate) return false;
@@ -1475,7 +1495,10 @@ function recoverInterruptedTransaction(options: {
       baselinePrefixIntact &&
       appendedLines.some((line) => {
         if (!isReadableLedgerRow(line)) return false;
-        const parts = line.split("\t");
+        const parts = line
+          .trim()
+          .split("\t")
+          .map((cell) => cell.trim());
         return (
           [parts[0] ?? "", parts[2] ?? "", parts[3] ?? ""].join("\t") === intentKey &&
           (parts[1] ?? "") !== intentDate
@@ -1538,8 +1561,9 @@ function recoverInterruptedTransaction(options: {
       if (!st.isSymbolicLink() && st.isFile() && st.size <= MAX_TRACKER_BYTES) {
         // Only remove the temp file this transaction staged: its bytes are the
         // ledger content recorded in the journal.
-        if (sha256Hex(readFileSync(stagedPath)) === journal.afterLedgerSha256) {
-          unlinkQuietly(journalParent, stagedPath);
+        const owned = stagedOwnedIdentity(stagedPath, journal.afterLedgerSha256);
+        if (owned !== null) {
+          unlinkQuietly(journalParent, stagedPath, owned);
         }
       }
     } catch {
@@ -1600,7 +1624,7 @@ export async function recoverPendingApplicationTransaction(options: {
     if (!isSamePath(configuredParentReal, realParent)) return;
   }
   const trackerParentReal = realpathSync.native(dirname(realpathSync.native(trackerRes.path)));
-  const journalPath = join(trackerParentReal, journalNameFor(realpathOrSelf(trackerRes.path)));
+  const journalPath = join(trackerParentReal, journalNameFor(trackerRes.path));
   try {
     lstatSync(journalPath);
   } catch (error) {
@@ -1808,6 +1832,7 @@ export async function updateApplicationFile(
     }
 
     // Complete any interrupted two-file commit left by a crashed process.
+    let notesRecoveryError: unknown = null;
     try {
       recoverInterruptedTransaction({
         dataRoot: options.dataRoot,
@@ -1816,9 +1841,12 @@ export async function updateApplicationFile(
         trackerParentReal: trackerDetails.parentRealPath,
       });
     } catch (error) {
-      // A notes-only save does not touch the ledger, so a ledger recovery
-      // failure must not block it. Status changes still surface the failure.
+      // Status changes always surface a recovery failure. A notes-only save may
+      // continue only when no intent journal is left, or when the pending intent
+      // belongs to a different row, so rewriting this row cannot destroy the
+      // evidence recovery needs.
       if (options.input.status !== undefined) throw error;
+      notesRecoveryError = error;
     }
 
     const originalContent = decodeUtf8Strict(trackerDetails.buffer, "applications.md");
@@ -1851,6 +1879,36 @@ export async function updateApplicationFile(
       );
     }
     const target = matches[0]!;
+    if (notesRecoveryError !== null) {
+      const pendingPath = join(trackerDetails.parentRealPath, journalNameFor(trackerRes.path));
+      let pendingRaw: string | null = null;
+      try {
+        const pst = lstatSync(pendingPath);
+        if (pst.isFile() && !pst.isSymbolicLink() && pst.size <= MAX_JOURNAL_BYTES) {
+          pendingRaw = readFileSync(pendingPath, "utf8");
+        } else {
+          pendingRaw = "";
+        }
+      } catch (error) {
+        if (!isMissing(error)) throw notesRecoveryError;
+      }
+      if (pendingRaw !== null) {
+        let otherRow = false;
+        try {
+          const parsedPending = txJournalSchema.safeParse(JSON.parse(pendingRaw));
+          if (parsedPending.success) {
+            const pendingNum = parsedPending.data.ledgerRow.split("\t")[0];
+            otherRow =
+              pendingNum !== String(target.num) &&
+              (parsedPending.data.targetAlias === undefined ||
+                parsedPending.data.targetAlias !== target.alias);
+          }
+        } catch {
+          otherRow = false;
+        }
+        if (!otherRow) throw notesRecoveryError;
+      }
+    }
 
     const baseAlias = target.alias.split("~").slice(0, 2).join("~");
     const sameBaseAlias = editableRows.filter(
@@ -2295,7 +2353,7 @@ export async function updateApplication(
     }
     if (syncResult === null) {
       // Schedule capped-backoff background reconciliation so the UI never stays stale indefinitely.
-      // Only one retry loop runs at a time, so repeated failed saves cannot stack
+      // Only one retry loop runs at a time, so repeated failed saves cannot pile up
       // synchronous SQLite work.
       const scheduleBackgroundSync = (retryAttempt: number): void => {
         const delayMs = Math.min(300 * 2 ** retryAttempt, 5_000);

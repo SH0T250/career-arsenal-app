@@ -1609,9 +1609,9 @@ describe("round 12 review fixes", () => {
     expect(extractTrackerTableRows(headingAfter.split("\n")).rows.map((r) => r.num)).toEqual([1]);
   });
 
-  it("keeps tracker rows read-only when the header contains an escaped pipe", async () => {
+  it("keeps tracker rows read-only when an escaped pipe hides an unknown header label", async () => {
     const tracker = [
-      "| # | Date | Company | Ro\\|le | Score | Status | PDF | Report | Notes |",
+      "| # | Date | Company | Custom\\|Label | Score | Status | PDF | Report | Notes |",
       "|---|------|---------|------|-------|--------|-----|--------|-------|",
       "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
       "",
