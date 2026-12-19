@@ -436,6 +436,8 @@ export function mountOverview(doc, options = {}) {
   /** @type {string | null} */
   let errorMessage = null;
   let destroyed = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let loadingAnnounceTimer = null;
 
   const renderBanner = () => {
     bannerSlot.replaceChildren();
@@ -564,11 +566,13 @@ export function mountOverview(doc, options = {}) {
       loading = true;
       errorMessage = null;
       render();
-      queueMicrotask(() => {
+      if (loadingAnnounceTimer !== null) clearTimeout(loadingAnnounceTimer);
+      loadingAnnounceTimer = setTimeout(() => {
+        loadingAnnounceTimer = null;
         if (!destroyed && loading && currentData === null && liveRegion.isConnected) {
           liveRegion.textContent = "Loading overview.";
         }
-      });
+      }, 0);
     }
 
     try {
@@ -586,6 +590,10 @@ export function mountOverview(doc, options = {}) {
       if (!guard.isCurrent(seq) || destroyed) return;
       if (!isValidOverviewResponse(payload)) {
         throw new Error("Received an unexpected overview payload.");
+      }
+      if (loadingAnnounceTimer !== null) {
+        clearTimeout(loadingAnnounceTimer);
+        loadingAnnounceTimer = null;
       }
       currentData = payload;
       loading = false;
@@ -614,6 +622,10 @@ export function mountOverview(doc, options = {}) {
     },
     destroy: () => {
       destroyed = true;
+      if (loadingAnnounceTimer !== null) {
+        clearTimeout(loadingAnnounceTimer);
+        loadingAnnounceTimer = null;
+      }
       guard.cancel();
     },
   };

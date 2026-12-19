@@ -261,7 +261,7 @@ describe("queryOverview", () => {
     writeFileSync(
       join(dir, "data", "status-log.tsv"),
       [
-        "1\t2026-12-15\t-\tApplied\tset-status\tWrong initial date",
+        "1\t2026-12-15\tEvaluated\tApplied\tset-status\tWrong initial date",
         "1\t2026-12-18\tApplied\tInterview\tweb\tAccidental interview",
         "1\t2026-12-01\t-\tApplied\tcorrection\tFix applied date to Dec 1",
         "1\t2026-12-18\tInterview\t-\tweb\tUndo accidental interview",
@@ -272,10 +272,10 @@ describe("queryOverview", () => {
 
     // Local Dec 19 evening (8 p.m. local time): cutoff7d is Dec 12, today is Dec 19.
     const res = queryOverview(db, { now: () => new Date(2026, 11, 19, 20, 0, 0) });
-    // Correction replaced Dec 15 Applied in place (now Dec 1), and "-" popped Dec 18 Interview.
+    // Correction replaced Dec 15 Applied in place (preserving Evaluated -> Applied), and "-" popped Dec 18 Interview.
     expect(res.kpis.recent7d).toBe(0);
-    expect(res.activity.map((ev) => [ev.date, ev.to, ev.source])).toEqual([
-      ["2026-12-01", "Applied", "correction"],
+    expect(res.activity.map((ev) => [ev.date, ev.from, ev.to, ev.source])).toEqual([
+      ["2026-12-01", "Evaluated", "Applied", "correction"],
     ]);
   });
 

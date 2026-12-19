@@ -304,17 +304,24 @@ test("overlapping refreshes resolve safely so the latest response always wins", 
     await page.goto(srv.url);
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
 
+    // Track Chromium aborting the stale /api/overview request via AbortController.
+    const staleAborted = page.waitForEvent("requestfailed", (req) =>
+      req.url().includes("/api/overview"),
+    );
+
     // Trigger stale refresh (req #2) and wait until it is actively in flight.
     await page.locator("#refresh-button").click();
     await staleEntered;
 
-    // Trigger newer refresh (req #3) while req #2 is blocked.
+    // Trigger newer refresh (req #3) while req #2 is blocked: req #2 must abort, req #3 wins.
     await page.locator("#refresh-button").click();
+    await staleAborted;
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
 
-    // Release the delayed stale response (99) and confirm it never overwrites 7.
+    // Release the delayed stale response (99), flush a browser macrotask, and confirm 7 stays.
     if (releaseStale) (releaseStale as () => void)();
     await staleFulfilled;
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
   } finally {
     await srv.close();

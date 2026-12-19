@@ -179,11 +179,16 @@ function replaySurvivingEvents(events: readonly StatusEventRow[]): StatusEventRo
       stack.pop();
       continue;
     }
-    if (ev.source.trim().toLowerCase() === "correction") {
+    if (ev.source === "correction") {
       let replaced = false;
       for (let i = stack.length - 1; i >= 0; i -= 1) {
-        if (stack[i]?.to_state === ev.to_state) {
-          stack[i] = ev;
+        const existing = stack[i];
+        if (existing && existing.to_state === ev.to_state) {
+          const preservedFrom =
+            ev.from_state !== null && ev.from_state.trim() !== "" && ev.from_state.trim() !== "-"
+              ? ev.from_state
+              : existing.from_state;
+          stack[i] = { ...ev, from_state: preservedFrom };
           replaced = true;
           break;
         }
