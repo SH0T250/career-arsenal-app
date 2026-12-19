@@ -899,6 +899,11 @@
   border-color: var(--accent);
 }
 
+.apps-textarea:read-only {
+  opacity: 0.75;
+  cursor: default;
+}
+
 .apps-textarea:disabled,
 .apps-edit-select:disabled {
   opacity: 0.6;

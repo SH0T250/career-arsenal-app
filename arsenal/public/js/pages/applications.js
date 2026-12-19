@@ -1703,12 +1703,14 @@ export function mountApplications(doc, options = {}) {
       "apps-edit-count",
       `${draftNotes.length} / ${MAX_NOTES_LENGTH}`,
     );
+    notesCount.id = "apps-edit-count";
     notesCount.setAttribute("data-testid", "apps-edit-count");
     notesLabelRow.append(notesLabel, notesCount);
 
     const notesTextarea = doc.createElement("textarea");
     notesTextarea.className = "apps-textarea";
     notesTextarea.id = "apps-edit-notes";
+    notesTextarea.setAttribute("aria-describedby", "apps-edit-count");
     notesTextarea.rows = 3;
     notesTextarea.maxLength = MAX_NOTES_LENGTH;
     notesTextarea.placeholder = "Add notes for this application...";
@@ -1761,6 +1763,11 @@ export function mountApplications(doc, options = {}) {
     actionsRow.append(saveBtn, resetBtn, statusBox);
     editForm.append(actionsRow);
 
+    if (states.length === 0) {
+      // The earlier states request may have failed; try again so the selector
+      // is not left with only the current value.
+      void loadStates();
+    }
     activeEditRefs = {
       select: statusSelect,
       textarea: notesTextarea,

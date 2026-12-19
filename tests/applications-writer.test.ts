@@ -1,5 +1,6 @@
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1537,6 +1538,88 @@ describe("round 10 review fixes", () => {
         }),
       ).rejects.toMatchObject({ status: 404, code: "not_found" });
     }
+    expect(readFileSync(trackerPath, "utf8")).toBe(tracker);
+  });
+});
+
+describe("round 12 review fixes", () => {
+  it("sets aside a pre-edit tracker intent when the ledger changed after the crash", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const original = readFileSync(trackerPath, "utf8");
+    const committed = original.replace("| Applied |", "| Interview |");
+    const ledgerBefore = readFileSync(ledgerPath, "utf8");
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committed),
+        beforeTrackerSha256: digest(original),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: digest(ledgerBefore),
+        beforeLedgerBytesLen: Buffer.byteLength(ledgerBefore, "utf8"),
+      }),
+      "utf8",
+    );
+    // A later CLI change appended a row and a reversal restored the tracker.
+    writeFileSync(
+      ledgerPath,
+      ledgerBefore.replace(/\n?$/, "\n") + "1\t2026-12-19\tApplied\tInterview\tset-status\t\n",
+      "utf8",
+    );
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(existsSync(journalPath)).toBe(false);
+    const moved = readdirSync(dirname(trackerPath)).filter((n) =>
+      n.startsWith(".applications-tx.unresolved."),
+    );
+    expect(moved).toHaveLength(1);
+  });
+
+  it("does not treat tracker-like rows inside an unrelated table as applications", async () => {
+    const tracker = [
+      "| Metric | Label |",
+      "| --- | --- |",
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "| 88 | 2026-11-01 | Other Co | Engineer | 4.2/5 | Applied | no | - | Other |",
+      "",
+      "## Real tracker",
+      "",
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+    ].join("\n");
+    const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
+    const rows = extractTrackerTableRows(tracker.split("\n")).rows;
+    expect(rows.map((r) => r.num)).toEqual([1]);
+    const headingAfter = [
+      "| Metric | Label |",
+      "| --- | --- |",
+      "plain",
+      "## Applications",
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+    ].join("\n");
+    expect(extractTrackerTableRows(headingAfter.split("\n")).rows.map((r) => r.num)).toEqual([1]);
+  });
+
+  it("keeps tracker rows read-only when the header contains an escaped pipe", async () => {
+    const tracker = [
+      "| # | Date | Company | Ro\\|le | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Note |",
+      "",
+    ].join("\n");
+    const { dataRoot, trackerPath } = makeTempWorkspace({ tracker });
+    await expect(
+      updateApplicationFile({ dataRoot, engineDir, env: {}, input: { id: "1", notes: "x" } }),
+    ).rejects.toBeInstanceOf(Error);
     expect(readFileSync(trackerPath, "utf8")).toBe(tracker);
   });
 });

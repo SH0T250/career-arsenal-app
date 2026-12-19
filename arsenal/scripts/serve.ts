@@ -216,6 +216,10 @@ const server = await startServer({
   }),
   onBeforeClose: () => {
     clearSyncRetry();
+    if (recoveryRetryTimer !== null) {
+      clearTimeout(recoveryRetryTimer);
+      recoveryRetryTimer = null;
+    }
     watcher.close();
     liveHub.close();
   },

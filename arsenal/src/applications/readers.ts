@@ -741,9 +741,13 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const outsideFences = isOutsideFences(normalizedLines);
   const unfencedLines = normalizedLines.filter((_, idx) => outsideFences[idx]);
   const gfmSeparatorRe = /^\|?\s*:?-+?:?\s*(?:\|\s*:?-+?:?\s*)*\|?$/;
+  const startsOtherBlock = (trimmed: string): boolean =>
+    /^#{1,6}(\s|$)/.test(trimmed) ||
+    /^([-*_]\s*){3,}$/.test(trimmed) ||
+    trimmed.startsWith(">") ||
+    /^([-*+]|\d+[.)])\s/.test(trimmed);
   const isDelimiterLine = (trimmed: string): boolean =>
     engineTracker.isSeparatorRow(trimmed) || gfmSeparatorRe.test(trimmed);
-  // Count unescaped pipes only, so an escaped pipe inside a cell is not a column.
   // Count unescaped pipes only, so an escaped pipe inside a cell is not a column.
   const splitLogicalCells = (rawLine: string): string[] => {
     let text = rawLine.trim();
@@ -776,6 +780,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
   let activeHeaderCellCount: number | null = null;
+  let activeHeaderHasEscapedPipe = false;
   const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
@@ -808,26 +813,33 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         inUnrelatedTable = true;
         continue;
       }
-      // Body or delimiter lines of an unrelated table may omit the leading
-      // pipe (for example "--- | ---" or "77 | 3"). Keep that table's state
-      // until a line without any pipe ends it.
-      // A GFM table ends at a blank line, so any non-blank line without a
-      // leading pipe (including a one-cell body row) stays inside it.
-      if (inUnrelatedTable && trimmedLine.length > 0) {
+      // A GFM table ends at a blank line or at the start of another block,
+      // such as a heading, a horizontal rule, or a blockquote. Any other
+      // non-blank line without a leading pipe (including a one-cell body row)
+      // stays inside the unrelated table.
+      if (inUnrelatedTable && trimmedLine.length > 0 && !startsOtherBlock(trimmedLine)) {
         continue;
       }
       if (hasTrackerHeader) inTrackerTable = false;
       inUnrelatedTable = false;
       continue;
     }
-    if (engineTracker.isHeaderRow(trimmedLine)) {
+    // Inside an unrelated table, a body row that happens to contain tracker
+    // column labels is still part of that table, not a new tracker header.
+    if (engineTracker.isHeaderRow(trimmedLine) && !(inUnrelatedTable && !nextIsDelimiter)) {
       inTrackerTable = true;
       inUnrelatedTable = false;
       activeColmap = engineTracker.resolveColumns([trimmedLine]);
       activeHeaderCellCount = logicalCellCount(line);
+      activeHeaderHasEscapedPipe = trimmedLine.includes("\\|");
       continue;
     }
-    if (isDelimiterLine(trimmedLine)) {
+    if (
+      isDelimiterLine(trimmedLine) &&
+      (inUnrelatedTable ||
+        activeHeaderCellCount === null ||
+        logicalCellCount(line) === activeHeaderCellCount)
+    ) {
       continue;
     }
     if (nextIsDelimiter && logicalCellCount(line) === logicalCellCount(nextLine)) {
@@ -876,6 +888,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       colmap: { ...activeColmap },
       uneditableRow:
         line.includes("\\|") ||
+        activeHeaderHasEscapedPipe ||
         (activeHeaderCellCount !== null && logicalCellCount(line) !== activeHeaderCellCount),
     });
   }
