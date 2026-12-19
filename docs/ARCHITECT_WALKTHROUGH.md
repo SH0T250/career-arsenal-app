@@ -12,7 +12,7 @@ You can read this section without knowing how to program. It uses this repositor
 
 ### The words
 
-**GitHub** is a website that stores a project and shows its history. It is also the place where people propose changes and where robots run checks. This project lives at `https://github.com/SH0T250/career-arsenal-app`. The repository is private. Private means only the people you invite can see it.
+**GitHub** is a website that stores a project and shows its history. It is also the place where people propose changes and where robots run checks. This project lives at `https://github.com/SH0T250/career-arsenal-app`. The repository is public, so anyone can see it. It was private at the start of the project and became public on 15 December 2026.
 
 **A repository** (often shortened to "repo") is the project folder plus its history. The folder holds the files. The history holds every saved change, who saved it, and the message they wrote. Cloning the repository copies both the files and the history onto your computer.
 
@@ -820,6 +820,24 @@ Overview is the default landing page of the War Room. Before this PR it was a pl
 
 - "We compute the entire Overview payload inside one SQLite read transaction so KPIs, status bars, next actions, and recent activity never mix two workspace syncs."
 - "Even the visual breakdown bars keep our strict Content Security Policy intact: we use native `<progress>` elements styled by semantic `data-tone` attributes instead of setting inline widths in JavaScript."
+
+## Docs note. v0.1.0 release prep
+
+This pull request prepares the first tagged release, `v0.1.0`. It changes no app code. It does not create the tag or publish the release. That happens only after the owner approves it.
+
+### What changed
+
+- The root package version in `package.json` and `package-lock.json` moved from `0.0.0` to `0.1.0`, so the files match the planned release number.
+- A new screenshot, `docs/assets/war-room-overview.png`, shows the live Overview page from the fictional `demo/` workspace. It was captured at a 1440x900 desktop size with double pixel density, like the Applications and Settings screenshots, and saved without metadata.
+- `README.md` now leads with the Overview screenshot. The Overview bullet in "What works today" describes the real page instead of the old placeholder, and `GET /api/overview` is listed under the read-only API. Quick Start now says the War Room opens on Overview, shows the custom port example as two short commands, and says one-line installers and packaged downloads are planned rather than tied to the first release. The credits now say the imported engine version is recorded in `arsenal/UPSTREAM_VERSION`, as `NOTICE` itself explains. The Documentation list links the new changelog.
+- The roadmap now says Overview has shipped and that editing application status and notes is next, followed by profile tabs. The numbered plan below still lists Profile tabs as PR 7 and Edit mode as PR 20. On 19 December 2026 the owner chose to build status and notes editing before Profile tabs, so the README follows that newer choice.
+- A new `CHANGELOG.md` lists what the `v0.1.0` release includes, in plain English. Its heading says `Unreleased`, because the tag and the GitHub Release are not published yet. The release date is added when they are published.
+- The glossary entry for GitHub said the repository is private. It now says the repository is public.
+- No Latest Release badge was added, because a badge would show "release not found" until the release is published.
+
+### Why
+
+The front page on GitHub should show the app as it is today, and the first release should come with notes that say exactly what it contains.
 
 ## PR 7. Profile tabs
 
