@@ -787,6 +787,22 @@ PR 5 is split into two pull requests so each half stays focused and easy to revi
 - **Search input:** The page tracks the query of the foreground load and of any background refresh in flight, and whether the list shows an error. Typing back to the applied search reloads when the list is in an error state or a background refresh for a different query is in flight, so clearing a failed search recovers. A trailing space while the same trimmed query is loading does not reload or reset paging. A background refresh whose query no longer matches the current search box does not commit its results.
 - **Announcements:** The **Show more** error lives in one persistent `role="status"` element in the count bar. It is updated in place and cleared after a successful **Show more** or an unchanged refresh.
 
+## Docs note. GitHub README and screenshots
+
+This pull request polishes how the repository looks on GitHub. It changes no app code.
+
+### What changed
+
+- `README.md` now opens with the logo, a one-line description, and badges for CI, the Node.js version, and the MIT license. The old Latest Release badge was removed because no release has been published yet.
+- The placeholder picture is replaced by two real screenshots taken from the fictional `demo/` workspace: `docs/assets/war-room-applications.png` (the Applications page with a detail panel open) and `docs/assets/war-room-settings.png` (the Settings page with the six accents). Both were captured at a 1440x900 desktop size with double pixel density, so they stay sharp on high-resolution screens, and both were compressed to stay small.
+- Quick Start now uses `npm ci`, which installs exactly the versions in the lockfile, and shows how to start the app against the demo workspace on Linux, macOS, and Windows PowerShell.
+- New short sections list what works today, why the app is local-first, the project layout, and an honest roadmap. Features that are not built yet are described as coming later.
+- GitHub repository topics are a repository setting, not a file, so this pull request cannot add them. The planned topics are `job-search`, `local-first`, `sqlite`, `typescript`, `career`, `dashboard`, `nodejs`, `open-source`, and `playwright`. They still need to be applied on GitHub, because the token used for this work is not allowed to change repository settings.
+
+### Why
+
+A visitor should see what the app looks like and be able to run it in under a minute, without reading anything that overstates what is built.
+
 ## PR 6. Overview
 
 Not started. This section will be written when that pull request is built.
