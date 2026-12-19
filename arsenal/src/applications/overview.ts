@@ -127,8 +127,11 @@ type AppOverviewRow = z.infer<typeof appOverviewRowSchema>;
 type StatusEventRow = z.infer<typeof statusEventOverviewRowSchema>;
 
 function cutoffIsoDate(now: Date, days: number): string {
-  const utc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days);
-  return new Date(utc).toISOString().slice(0, 10);
+  const local = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+  const year = String(local.getFullYear()).padStart(4, "0");
+  const month = String(local.getMonth() + 1).padStart(2, "0");
+  const day = String(local.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 /** Validates both YYYY-MM-DD shape and real calendar date (rejects e.g. 2026-02-30). */
@@ -156,9 +159,10 @@ function effectiveIsoDate(row: AppOverviewRow): string | null {
 }
 
 /**
- * Replays status-log retractions per tracker number in file order (matching
- * sync.ts replayObservations): an entry whose to_state is "-" retracts the
- * most recent surviving event for that tracker number.
+ * Replays status-log retractions and corrections per tracker number in file
+ * order (matching sync.ts resolveAppliedDate / engine replayObservations):
+ * a "-" to_state pops the latest surviving event, and a "correction" source
+ * replaces the latest surviving event with the same to_state in place.
  */
 function replaySurvivingEvents(events: readonly StatusEventRow[]): StatusEventRow[] {
   const byNum = new Map<number, StatusEventRow[]>();
@@ -173,6 +177,18 @@ function replaySurvivingEvents(events: readonly StatusEventRow[]): StatusEventRo
     }
     if (ev.to_state.trim() === "-") {
       stack.pop();
+      continue;
+    }
+    if (ev.source.trim().toLowerCase() === "correction") {
+      let replaced = false;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]?.to_state === ev.to_state) {
+          stack[i] = ev;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) stack.push(ev);
       continue;
     }
     stack.push(ev);

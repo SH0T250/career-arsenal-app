@@ -563,8 +563,12 @@ export function mountOverview(doc, options = {}) {
     if (!wasLoaded) {
       loading = true;
       errorMessage = null;
-      liveRegion.textContent = "Loading overview.";
       render();
+      queueMicrotask(() => {
+        if (!destroyed && loading && currentData === null && liveRegion.isConnected) {
+          liveRegion.textContent = "Loading overview.";
+        }
+      });
     }
 
     try {

@@ -244,6 +244,65 @@ describe("queryOverview", () => {
     expect(res.activity[0]?.applicationId).toBeNull();
   });
 
+  it("replays correction entries in place so subsequent retractions undo the right event", () => {
+    const { dir, db } = setupWorkspace({ seedDemo: false });
+    mkdirSync(join(dir, "data"), { recursive: true });
+    writeFileSync(
+      join(dir, "data", "applications.md"),
+      [
+        "# Applications",
+        "",
+        "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+        "|---|------|---------|-----|------|-------|--------|-----|--------|-------|",
+        "| 1 | 2026-12-01 | Northwind Labs | Direct | Eng | 4.0/5 | Applied | no | - | Submitted |",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "data", "status-log.tsv"),
+      [
+        "1\t2026-12-15\t-\tApplied\tset-status\tWrong initial date",
+        "1\t2026-12-18\tApplied\tInterview\tweb\tAccidental interview",
+        "1\t2026-12-01\t-\tApplied\tcorrection\tFix applied date to Dec 1",
+        "1\t2026-12-18\tInterview\t-\tweb\tUndo accidental interview",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    syncApplications(db, { dataRoot: dir, engineDir, env: {} });
+
+    // Local Dec 19 evening (8 p.m. local time): cutoff7d is Dec 12, today is Dec 19.
+    const res = queryOverview(db, { now: () => new Date(2026, 11, 19, 20, 0, 0) });
+    // Correction replaced Dec 15 Applied in place (now Dec 1), and "-" popped Dec 18 Interview.
+    expect(res.kpis.recent7d).toBe(0);
+    expect(res.activity.map((ev) => [ev.date, ev.to, ev.source])).toEqual([
+      ["2026-12-01", "Applied", "correction"],
+    ]);
+  });
+
+  it("uses local calendar dates for 7-day and 14-day cutoffs during late evening hours", () => {
+    const { dir, db } = setupWorkspace({ seedDemo: false });
+    mkdirSync(join(dir, "data"), { recursive: true });
+    writeFileSync(
+      join(dir, "data", "applications.md"),
+      [
+        "# Applications",
+        "",
+        "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+        "|---|------|---------|-----|------|-------|--------|-----|--------|-------|",
+        "| 1 | 2026-12-12 | Edge Seven | Direct | Eng | 4.0/5 | Evaluated | no | - | Exactly 7 days ago |",
+        "| 2 | 2026-12-06 | Edge Thirteen | Direct | Eng | 4.0/5 | Applied | no | - | 13 days ago |",
+      ].join("\n"),
+      "utf8",
+    );
+    syncApplications(db, { dataRoot: dir, engineDir, env: {} });
+
+    // 20:00 local on Dec 19 (which would be Dec 20 in UTC for Americas timezones).
+    const res = queryOverview(db, { now: () => new Date(2026, 11, 19, 20, 0, 0) });
+    expect(res.kpis.recent7d).toBe(1);
+    const app2 = res.attention.find((a) => a.num === 2);
+    expect(app2?.reasonCode).toBe("applied_recent");
+  });
+
   it("marks status events for duplicate tracker numbers as ambiguous with null applicationId", () => {
     const { dir, db } = setupWorkspace({ seedDemo: false });
     mkdirSync(join(dir, "data"), { recursive: true });

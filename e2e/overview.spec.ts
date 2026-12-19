@@ -251,27 +251,41 @@ test("overlapping refreshes resolve safely so the latest response always wins", 
   const srv = await startWorkspaceServer({ withDemo: true });
   try {
     let calls = 0;
+    let markStaleEntered: (() => void) | null = null;
+    const staleEntered = new Promise<void>((resolve) => {
+      markStaleEntered = resolve;
+    });
     let releaseStale: (() => void) | null = null;
     const staleGate = new Promise<void>((resolve) => {
       releaseStale = resolve;
     });
+    let markStaleFulfilled: (() => void) | null = null;
+    const staleFulfilled = new Promise<void>((resolve) => {
+      markStaleFulfilled = resolve;
+    });
 
     await page.route("**/api/overview", async (route) => {
-      calls += 1;
+      const reqNum = ++calls;
       const response = await route.fetch();
       const json = await response.json();
-      if (calls === 2) {
-        // Stale refresh: delayed until after call #3 completes.
+      if (reqNum === 2) {
+        // Stale refresh: notify test we entered, then block until after call #3 renders.
+        if (markStaleEntered) (markStaleEntered as () => void)();
         await staleGate;
         json.kpis.active = 99;
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify(json),
-        });
+        await route
+          .fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify(json),
+          })
+          .catch(() => {
+            // Expected when AbortController already cancelled the stale request.
+          });
+        if (markStaleFulfilled) (markStaleFulfilled as () => void)();
         return;
       }
-      if (calls === 3) {
+      if (reqNum === 3) {
         json.kpis.active = 7;
         await route.fulfill({
           status: 200,
@@ -290,14 +304,17 @@ test("overlapping refreshes resolve safely so the latest response always wins", 
     await page.goto(srv.url);
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
 
-    // Trigger stale refresh (call #2), then immediately trigger newer refresh (call #3).
+    // Trigger stale refresh (req #2) and wait until it is actively in flight.
     await page.locator("#refresh-button").click();
+    await staleEntered;
+
+    // Trigger newer refresh (req #3) while req #2 is blocked.
     await page.locator("#refresh-button").click();
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
 
     // Release the delayed stale response (99) and confirm it never overwrites 7.
     if (releaseStale) (releaseStale as () => void)();
-    await page.waitForTimeout(150);
+    await staleFulfilled;
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("7");
   } finally {
     await srv.close();
