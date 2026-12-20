@@ -233,16 +233,23 @@ function route() {
     landedSessionIndex !== null && acceptedSessionIndex !== null
       ? landedSessionIndex === acceptedSessionIndex + 1
       : !wasTraversal;
-  if (landedNavIndex === null && freshPush) {
-    // A freshly pushed entry sits one step after the entry the user was on,
-    // even when abandoned forward entries left gaps in older numbering.
-    stampNavIndex(currentNavIndex + 1);
-  }
   const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
-  // replaceState fixes the address without adding a history entry or firing hashchange again.
-  if (window.location.hash !== parsed.hash) {
-    window.history.replaceState(window.history.state, "", parsed.hash);
-  }
+  // Stamping and canonicalizing rewrite the landed entry, so both wait until
+  // the navigation is accepted. A refused Back or Forward then leaves an older
+  // entry's stored index and address exactly as they were.
+  const stampIfFreshPush = () => {
+    if (landedNavIndex === null && freshPush) {
+      // A freshly pushed entry sits one step after the entry the user was on,
+      // even when abandoned forward entries left gaps in older numbering.
+      stampNavIndex(currentNavIndex + 1);
+    }
+  };
+  const canonicalizeHash = () => {
+    // replaceState fixes the address without adding a history entry or firing hashchange again.
+    if (window.location.hash !== parsed.hash) {
+      window.history.replaceState(window.history.state, "", parsed.hash);
+    }
+  };
   const item = NAV_ITEMS.find((entry) => entry.id === parsed.page);
   if (!item) throw new Error(`No menu entry for page ${parsed.page}.`);
   const label = item.label;
@@ -271,6 +278,8 @@ function route() {
     if (activePage?.destroy) activePage.destroy();
     activePage = mountPage(parsed);
   }
+  stampIfFreshPush();
+  canonicalizeHash();
   acceptedHash = window.location.hash;
   currentNavIndex = readNavIndex() ?? currentNavIndex;
   if (landedSessionIndex !== null) acceptedSessionIndex = landedSessionIndex;

@@ -8,7 +8,6 @@ import {
   lstatSync,
   openSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   readSync,
   realpathSync,
@@ -33,6 +32,7 @@ import {
   loadTrackerLockPrefix,
   openForRead,
   prependNote,
+  readBoundedFromFd,
   resolveCanonicalState,
   statusTextAfterDate,
   type CanonicalState,
@@ -730,7 +730,13 @@ function cleanupStagedTemp(staged: StagedTempFile | null): void {
       const own = staged.stagedIdentity;
       if (own.ino !== 0n && st.ino !== 0n && (st.dev !== own.dev || st.ino !== own.ino)) return;
       if (st.size !== BigInt(own.content.length)) return;
-      if (Buffer.compare(readFileSync(anchoredTmp), own.content) !== 0) return;
+      let anchoredContent: Buffer;
+      try {
+        anchoredContent = readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES);
+      } catch {
+        return;
+      }
+      if (Buffer.compare(anchoredContent, own.content) !== 0) return;
       unlinkSync(anchoredTmp);
     });
   } catch {
@@ -785,7 +791,10 @@ function commitStagedTemp(options: {
         }
         if (
           tmpLstat.size !== BigInt(expectedStaged.content.length) ||
-          Buffer.compare(readFileSync(anchoredTmp), expectedStaged.content) !== 0
+          Buffer.compare(
+            readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES),
+            expectedStaged.content,
+          ) !== 0
         ) {
           throw new ApplicationWriteError(
             409,
@@ -821,6 +830,62 @@ function commitStagedTemp(options: {
   }
 }
 
+/** Resolves a ledger path whose file is absent (missing, or a dangling link). */
+function missingLedgerTarget(
+  dataRoot: string,
+  engineDir: string,
+  ledgerPath: string,
+): ResolvedLedgerTarget {
+  if (!isReallyInsideDataRoot(dataRoot, ledgerPath)) {
+    throw new ApplicationWriteError(
+      403,
+      "workspace_error",
+      "Status ledger path resolves outside the workspace.",
+    );
+  }
+  const parentRealPath = realpathSync.native(dirname(ledgerPath));
+  if (!isReallyInsideDataRoot(dataRoot, parentRealPath)) {
+    throw new ApplicationWriteError(
+      403,
+      "workspace_error",
+      "Status ledger folder resolves outside the workspace.",
+    );
+  }
+  assertNotProtectedTarget(engineDir, parentRealPath);
+  const pStats = statSync(parentRealPath, { bigint: true });
+  const resolvedNew = join(parentRealPath, basename(ledgerPath));
+  assertNotProtectedTarget(engineDir, resolvedNew);
+  return {
+    realPath: resolvedNew,
+    expectedTarget: null,
+    mode: 0o600,
+    parent: {
+      parentRealPath,
+      parentDev: pStats.dev,
+      parentIno: pStats.ino,
+    },
+    existingContent: null,
+  };
+}
+
+/**
+ * Reads a regular file through one non-blocking, no-follow descriptor, so a
+ * path swapped for a named pipe after an lstat check can never block the
+ * server, and a swapped symlink is refused. Throws ENOTFILE for non-regular files.
+ */
+function readRegularFileNoFollow(filePath: string, maxBytes: number): Buffer {
+  const fd = openForRead(filePath, true);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw Object.assign(new Error("Not a regular file"), { code: "ENOTFILE" });
+    }
+    return readBoundedFromFd(fd, maxBytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 interface ResolvedLedgerTarget {
   realPath: string;
   expectedTarget: ExpectedTargetIdentity | null;
@@ -834,40 +899,12 @@ function resolveConfinedLedgerTarget(
   engineDir: string,
   ledgerPath: string,
 ): ResolvedLedgerTarget {
+  let initialLedger: ReturnType<typeof lstatSync> | null;
   try {
-    lstatSync(ledgerPath);
+    initialLedger = lstatSync(ledgerPath);
   } catch (error) {
     if (isMissing(error)) {
-      if (!isReallyInsideDataRoot(dataRoot, ledgerPath)) {
-        throw new ApplicationWriteError(
-          403,
-          "workspace_error",
-          "Status ledger path resolves outside the workspace.",
-        );
-      }
-      const parentRealPath = realpathSync.native(dirname(ledgerPath));
-      if (!isReallyInsideDataRoot(dataRoot, parentRealPath)) {
-        throw new ApplicationWriteError(
-          403,
-          "workspace_error",
-          "Status ledger folder resolves outside the workspace.",
-        );
-      }
-      assertNotProtectedTarget(engineDir, parentRealPath);
-      const pStats = statSync(parentRealPath, { bigint: true });
-      const resolvedNew = join(parentRealPath, basename(ledgerPath));
-      assertNotProtectedTarget(engineDir, resolvedNew);
-      return {
-        realPath: resolvedNew,
-        expectedTarget: null,
-        mode: 0o600,
-        parent: {
-          parentRealPath,
-          parentDev: pStats.dev,
-          parentIno: pStats.ino,
-        },
-        existingContent: null,
-      };
+      return missingLedgerTarget(dataRoot, engineDir, ledgerPath);
     }
     throw error;
   }
@@ -891,10 +928,18 @@ function resolveConfinedLedgerTarget(
         "Status ledger exceeds the 16 MB workspace limit.",
       );
     }
-    if (code === "ENOENT" || code === "ENOTFILE") {
-      // The ledger existed at lstat but vanished or became non-regular before
-      // the verified read. Treat the race as a concurrent change so recovery
-      // retries instead of leaving the pending journal until the next write.
+    if (code === "ENOENT" && initialLedger?.isSymbolicLink()) {
+      // A dangling status-log.tsv link is an absent ledger, as the readers treat it.
+      return missingLedgerTarget(dataRoot, engineDir, ledgerPath);
+    }
+    if (
+      (code === "ENOENT" || code === "ENOTFILE") &&
+      initialLedger !== null &&
+      initialLedger.isFile()
+    ) {
+      // The ledger was a regular file at lstat but vanished or became
+      // non-regular before the verified read. Treat the race as a concurrent
+      // change so recovery retries instead of leaving the journal pending.
       const raced = new ApplicationWriteError(
         409,
         "workspace_error",
@@ -903,6 +948,8 @@ function resolveConfinedLedgerTarget(
       raced.fsCode = String(code);
       throw raced;
     }
+    // A ledger that was already a directory, pipe, or other non-regular file is
+    // a permanent workspace problem, not a race.
     throw error;
   }
   assertNotProtectedTarget(engineDir, details.realPath);
@@ -1360,7 +1407,7 @@ function stagedOwnedIdentity(
     if (expectedIno !== 0n && st.ino !== 0n && (st.dev !== expectedDev || st.ino !== expectedIno)) {
       return null;
     }
-    const content = readFileSync(stagedPath);
+    const content = readRegularFileNoFollow(stagedPath, MAX_TRACKER_BYTES);
     if (sha256Hex(content) !== afterLedgerSha256) return null;
     return { dev: st.dev, ino: st.ino, content };
   } catch {
@@ -1398,7 +1445,17 @@ function quarantineJournal(
       }
       if (expected.content !== undefined) {
         if (cst.size !== BigInt(expected.content.length)) return;
-        if (Buffer.compare(readFileSync(child), expected.content) !== 0) return;
+        let childContent: Buffer;
+        try {
+          childContent = readRegularFileNoFollow(
+            child,
+            Math.max(MAX_TRACKER_BYTES, MAX_JOURNAL_BYTES),
+          );
+        } catch (error) {
+          if (isMissing(error) || Reflect.get(Object(error), "code") === "ENOTFILE") return;
+          throw error;
+        }
+        if (Buffer.compare(childContent, expected.content) !== 0) return;
       }
     }
     if (recheckJsonPrefix) {
@@ -1465,7 +1522,17 @@ function unlinkVerifiedFile(
           return;
         }
         if (cst.size !== BigInt(expected.content.length)) return;
-        if (Buffer.compare(readFileSync(child), expected.content) !== 0) return;
+        let childContent: Buffer;
+        try {
+          childContent = readRegularFileNoFollow(
+            child,
+            Math.max(MAX_TRACKER_BYTES, MAX_JOURNAL_BYTES),
+          );
+        } catch (error) {
+          if (isMissing(error) || Reflect.get(Object(error), "code") === "ENOTFILE") return;
+          throw error;
+        }
+        if (Buffer.compare(childContent, expected.content) !== 0) return;
       }
       unlinkSync(child);
     });
@@ -2209,7 +2276,7 @@ export async function updateApplicationFile(
         try {
           const pst = lstatSync(pendingPath);
           if (pst.isFile() && !pst.isSymbolicLink() && pst.size <= MAX_JOURNAL_BYTES) {
-            pendingRaw = readFileSync(pendingPath, "utf8");
+            pendingRaw = readRegularFileNoFollow(pendingPath, MAX_JOURNAL_BYTES).toString("utf8");
           } else {
             pendingRaw = "";
           }
@@ -2574,14 +2641,27 @@ export async function updateApplicationFile(
             engineDir: options.engineDir,
             staged: stagedTracker,
           });
-        } catch (trackerCommitError) {
+        } catch (statOrCommitError) {
           // The tracker rename did not happen, so this intent is void. Remove
           // only the journal this save installed.
           if (journal !== null) {
             unlinkQuietly(trackerParent, journal.path, journal.identity);
             journal = null;
           }
-          throw trackerCommitError;
+          if (
+            !(statOrCommitError instanceof ApplicationWriteError) &&
+            Reflect.get(Object(statOrCommitError), "code") === "ENOENT"
+          ) {
+            // The staged temp vanished before the commit helper could wrap it.
+            const vanished = new ApplicationWriteError(
+              409,
+              "workspace_error",
+              "Staged temp file or destination disappeared before rename.",
+            );
+            vanished.fsCode = "ENOENT";
+            throw vanished;
+          }
+          throw statOrCommitError;
         }
         stagedTracker = null;
         if (stagedRollback !== null && installedStat !== null) {

@@ -87,6 +87,55 @@ describe("round 22 reader findings", () => {
   });
 });
 
+describe("round 23 reader findings", () => {
+  it("does not list a five-cell escaped-pipe fragment under a ten-column header", () => {
+    for (const fragment of [
+      "| 5 | 2026-01-02 | Beta \\| Team | x | Dev |",
+      "| Beta \\| Team | 5 | 2026-01-02 | x | Dev |",
+    ]) {
+      const lines = fragment.startsWith("| Beta")
+        ? [
+            "| Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+            sep,
+            "| Alpha | 1 | 2026-01-01 | x | Dev | 4 | Applied | | | |",
+            fragment,
+          ]
+        : [header, sep, "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | | | |", fragment];
+      const result = extractTrackerTableRows(lines);
+      expect(result.rows.map((row) => row.num)).toEqual([1]);
+    }
+  });
+
+  it("keeps a headerless row when a four-space indented header example comes before it", () => {
+    const result = extractTrackerTableRows([
+      "    | Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "    |---|---|---|---|---|---|---|---|---|---|",
+      "",
+      "| 1 | 2026-01-01 | Alpha | Dev | 4 | Applied | no | - | note |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
+  });
+
+  it("keeps ledger sources distinct by case", () => {
+    const root = tempDir();
+    mkdirSync(join(root, "data"));
+    writeFileSync(
+      join(root, "data", "applications.md"),
+      [header, sep, "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | | | |", ""].join("\n"),
+    );
+    writeFileSync(
+      join(root, "data", "status-log.tsv"),
+      "1\t2026-01-02\tApplied\tInterview\tweb\t\n",
+    );
+    const snap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+    expect(snap.ledgerSource).not.toBeNull();
+    if (process.platform === "win32" && snap.ledgerSource !== null) {
+      // realpath keeps the on-disk spelling, so the key is not folded to lower case.
+      expect(snap.ledgerSource.endsWith("status-log.tsv")).toBe(true);
+    }
+  });
+});
+
 describe("round 22 recovery findings", () => {
   it("does not hang when a journal candidate is a named pipe", async () => {
     if (process.platform === "win32") return;

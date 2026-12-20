@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v10-cols";
+export const SYNC_LOGIC_VERSION = "v11-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -864,7 +864,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   // "Contact \| Status" never creates a phantom Status column.
   const isLogicalHeaderRow = (trimmed: string): boolean =>
     engineTracker.isHeaderRow(logicalHeaderLine(trimmed));
-  const hasTrackerHeader = unfencedLines.some((l) => isLogicalHeaderRow(l.trim()));
+  // Four or more leading spaces (or a tab) make an indented code block, not a table.
+  const isIndentedCodeLine = (l: string): boolean => /^(?: {4,}|\t)/.test(l);
+  const hasTrackerHeader = unfencedLines.some(
+    (l) => !isIndentedCodeLine(l) && isLogicalHeaderRow(l.trim()),
+  );
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
   let issueCount = 0;
@@ -947,7 +951,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     // (catching renamed Status or extra columns without pulling 4- or 5-column
     // summary tables into the tracker).
     const looseHeader = nextIsDelimiter && logicalLabels.length >= 6 && knownLabelCount >= 5;
-    if ((isLogicalHeaderRow(trimmedLine) || looseHeader) && !inUnrelatedTable) {
+    if (
+      (isLogicalHeaderRow(trimmedLine) || looseHeader) &&
+      !inUnrelatedTable &&
+      !isIndentedCodeLine(line)
+    ) {
       inTrackerTable = true;
       inUnrelatedTable = false;
       // Map columns from logical cells, checking for duplicate canonical labels
@@ -1040,7 +1048,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     const recoveredFromLogical =
       logicalNum !== null && (!parsed || parsed.num !== logicalNum || line.includes("\\|"));
     const rowNum = recoveredFromLogical && logicalNum !== null ? logicalNum : parsed!.num;
-    if (recoveredFromLogical && logicalCellCount(line) < 5) {
+    // Compare against the active table width: a header's logical cell count, or
+    // the highest mapped column for a headerless tracker. A shorter escaped-pipe
+    // fragment is not a tracker row, matching the engine's width guard.
+    const expectedLogicalWidth = activeHeaderCellCount ?? Math.max(...Object.values(activeColmap));
+    if (recoveredFromLogical && logicalCellCount(line) < expectedLogicalWidth) {
       // A short escaped-pipe fragment is not a tracker row.
       if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0) {
         indentedNums.push(parsed.num);
@@ -1243,9 +1255,6 @@ export function readApplicationsWorkspace(options: {
       // other failure leaves the source unknown, so cached events are not reused.
       ledgerSource = isMissing(sourceErr) ? resolve(ledgerPath) : null;
     }
-    if (ledgerSource !== null && process.platform === "win32") {
-      ledgerSource = ledgerSource.toLowerCase();
-    }
     // Only genuine transient I/O errors should trigger backoff retries; permanent
     // conditions (escaped link, oversized file, directory/non-regular file, ELOOP)
     // must not spin a retry loop.
@@ -1287,10 +1296,7 @@ export function readApplicationsWorkspace(options: {
             );
             ledgerText = ledgerDetails.buffer.toString("utf8");
             // Provenance comes from the verified read itself, not an earlier lookup.
-            ledgerSource =
-              process.platform === "win32"
-                ? ledgerDetails.realPath.toLowerCase()
-                : ledgerDetails.realPath;
+            ledgerSource = ledgerDetails.realPath;
             ledgerState = "present";
           } catch (readErr) {
             // A dangling status-log.tsv link is an absent ledger, like the engine.
@@ -1302,8 +1308,7 @@ export function readApplicationsWorkspace(options: {
               // source changes and cached events from the old ledger are not reused.
               try {
                 const afterFailure = realpathSync.native(ledgerPath);
-                ledgerSource =
-                  process.platform === "win32" ? afterFailure.toLowerCase() : afterFailure;
+                ledgerSource = afterFailure;
               } catch {
                 ledgerSource = null;
               }

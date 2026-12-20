@@ -280,12 +280,15 @@ export function mountApplications(doc, options = {}) {
   let editFeedback = null;
   let editExternalConflict = false;
   let editIdentityLost = false;
+  // Set when a save or Reload confirmed on disk that the row is gone. The index
+  // behind background GETs can lag, so those responses never clear this.
+  let editIdentityLostConfirmed = false;
   let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
   let editSaveSeq = 0;
   /**
    * Values this editor committed to disk when the save reported sync_failed,
    * kept until a refresh returns the new revision. Null otherwise.
-   * @type {{ statusId: string; notes: string; prevNotes: string; statusChanged: boolean } | null}
+   * @type {{ statusId: string; notes: string; prevNotes: string; prevStatusRaw: string; statusChanged: boolean; notesChanged: boolean; canEditNotes: boolean } | null}
    */
   let committedUnsyncedEdit = null;
 
@@ -306,21 +309,46 @@ export function mountApplications(doc, options = {}) {
   }
 
   /**
-   * True when disk notes are the committed notes, possibly with a legacy status
-   * annotation the writer moved in front during a status change.
-   * @param {string} diskNotes
-   * @param {{ notes: string; prevNotes: string; statusChanged: boolean }} committed
+   * Legacy annotation after a date in a Status cell, as engine statusTextAfterDate reads it.
+   * @param {string} statusRaw
    */
-  function notesMatchCommittedEdit(diskNotes, committed) {
-    if (diskNotes === committed.notes || diskNotes === sanitizeNotesLikeWriter(committed.notes)) {
-      return true;
+  function statusAnnotationLikeEngine(statusRaw) {
+    const text = statusRaw
+      .replace(/\*\*/g, "")
+      .trim()
+      .replace(/^\d{4}-\d{2}-\d{2}\b[\s,:\u2013\u2014-]*/, "");
+    const match = text.match(
+      /\s*(?:[-\u2013\u2014,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?(.*)$/i,
+    );
+    return match ? (match[1] ?? "").trim() : "";
+  }
+
+  /**
+   * Exact Notes value the writer stores for the committed edit, including a
+   * legacy status annotation moved in front during a status change.
+   * @param {{ notes: string; prevNotes: string; prevStatusRaw: string; statusChanged: boolean; notesChanged: boolean; canEditNotes: boolean }} committed
+   */
+  function expectedCommittedNotes(committed) {
+    if (!committed.canEditNotes) return committed.prevNotes;
+    let desired = committed.notesChanged
+      ? sanitizeNotesLikeWriter(committed.notes)
+      : committed.prevNotes;
+    if (committed.statusChanged) {
+      const annotation = sanitizeNotesLikeWriter(committed.prevStatusRaw);
+      if (statusAnnotationLikeEngine(committed.prevStatusRaw) !== "") {
+        const kept = desired.trim();
+        const present =
+          kept === annotation ||
+          kept.startsWith(`${annotation}; `) ||
+          kept.endsWith(`; ${annotation}`) ||
+          kept.includes(`; ${annotation}; `);
+        if (!present) {
+          desired =
+            kept && kept !== "\u2014" && kept !== "-" ? `${annotation}; ${kept}` : annotation;
+        }
+      }
     }
-    if (!committed.statusChanged) return false;
-    const base =
-      committed.notes !== committed.prevNotes
-        ? sanitizeNotesLikeWriter(committed.notes)
-        : committed.prevNotes;
-    return diskNotes.endsWith(`; ${base}`) || (base === "" && diskNotes.length > 0);
+    return desired;
   }
 
   /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement; reloadDraftBtn: HTMLButtonElement } | null} */
@@ -1119,6 +1147,7 @@ export function mountApplications(doc, options = {}) {
     editFeedback = null;
     editExternalConflict = false;
     editIdentityLost = false;
+    editIdentityLostConfirmed = false;
     editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
     committedUnsyncedEdit = null;
     editLiveRegion.textContent = "";
@@ -1158,6 +1187,7 @@ export function mountApplications(doc, options = {}) {
       editError = null;
       editExternalConflict = false;
       editIdentityLost = false;
+      editIdentityLostConfirmed = false;
       if (!force) editFeedback = null;
       return;
     }
@@ -1173,6 +1203,7 @@ export function mountApplications(doc, options = {}) {
       editExternalConflict = false;
       // The same row is recognized again and no draft is pending, so saving is safe.
       editIdentityLost = false;
+      editIdentityLostConfirmed = false;
       return;
     }
     const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
@@ -1184,12 +1215,18 @@ export function mountApplications(doc, options = {}) {
       editBaselineRevision === null &&
       rev !== null &&
       (item.statusId ?? "") === committedUnsyncedEdit.statusId &&
-      notesMatchCommittedEdit(item.notes, committedUnsyncedEdit)
+      item.notes === expectedCommittedNotes(committedUnsyncedEdit)
     ) {
       // A save committed to disk but its index sync failed, and a newer draft
       // started before the refresh. The disk row holds exactly that committed
       // edit, so adopt its revision and stored values as the baseline and keep
       // the newer draft instead of reporting an external change.
+      // Fields the newer draft left untouched follow the committed disk values,
+      // so the next save does not write back stale notes or status.
+      if (draftNotes === committedUnsyncedEdit.notes) draftNotes = item.notes;
+      if (draftStatus === "" || draftStatus === committedUnsyncedEdit.statusId) {
+        draftStatus = item.statusId ?? draftStatus;
+      }
       editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
       editBaselineStatusId = item.statusId ?? "";
@@ -1216,15 +1253,17 @@ export function mountApplications(doc, options = {}) {
       const wasConflict = editExternalConflict;
       pendingDiskDetail = item;
       editExternalConflict = true;
-      editIdentityLost = capabilityConflict;
+      editIdentityLost = capabilityConflict || editIdentityLostConfirmed;
       editConflictMessage = capabilityConflict
         ? "This field can no longer be edited because the tracker layout changed on disk. Your draft is preserved."
         : "Updated on disk while you were editing. Your draft is preserved.";
       if (!wasConflict) announceEditStatus(editConflictMessage);
     } else {
       pendingDiskDetail = null;
-      editExternalConflict = false;
-      editIdentityLost = false;
+      if (!editIdentityLostConfirmed) {
+        editExternalConflict = false;
+        editIdentityLost = false;
+      }
     }
   }
 
@@ -1478,7 +1517,10 @@ export function mountApplications(doc, options = {}) {
             statusId: draftStatus !== "" ? draftStatus : editBaselineStatusId,
             notes: draftNotes,
             prevNotes: editBaselineNotes,
+            prevStatusRaw: editBaselineStatusRaw,
             statusChanged: draftStatus !== "" && draftStatus !== editBaselineStatusId,
+            notesChanged: draftNotes !== editBaselineNotes,
+            canEditNotes: detailItem.canEditNotes !== false,
           };
           editBaselineStatusId = draftStatus;
           editBaselineNotes = draftNotes;
@@ -1496,6 +1538,7 @@ export function mountApplications(doc, options = {}) {
             "This application was removed or renumbered on disk. Your draft is preserved.";
           editExternalConflict = true;
           editIdentityLost = true;
+          editIdentityLostConfirmed = true;
         }
         if (response.status === 409 && errorCode === "conflict") {
           editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
@@ -1600,6 +1643,8 @@ export function mountApplications(doc, options = {}) {
           "This application was removed or renumbered on disk. Your draft is preserved.";
         editExternalConflict = true;
         editIdentityLost = true;
+        editIdentityLostConfirmed = true;
+        announceEditStatus(editConflictMessage);
         reloadingLatest = false;
         syncEditControls();
         return;
@@ -2560,7 +2605,12 @@ export function mountApplications(doc, options = {}) {
         nextSnapshot === lastDetailSnapshot &&
         nextSnapshot === renderedDetailSnapshot
       ) {
-        if (editIdentityLost && editRowKey !== null && incomingKey === editRowKey) {
+        if (
+          editIdentityLost &&
+          !editIdentityLostConfirmed &&
+          editRowKey !== null &&
+          incomingKey === editRowKey
+        ) {
           editIdentityLost = false;
           syncDraftFromDetail(payload.item, false);
           syncEditControls();
