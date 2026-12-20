@@ -166,6 +166,10 @@ const reconcileAndBroadcast = (attempt = 0): void => {
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
   const outcome = syncWorkspace();
   if (outcome.ok) {
+    const movedMeanwhile = quietReconcilePending && generationMoved();
+    quietReconcilePending = false;
+    noteAnnounced();
+    if (movedMeanwhile && !outcome.synced) liveHub.broadcastRefresh();
     // Always broadcast a successful tracker sync to open tabs, even if a
     // transient ledger read error still needs a capped background retry.
     if (outcome.synced || !outcome.retryLedger) {
@@ -185,18 +189,64 @@ const reconcileAndBroadcast = (attempt = 0): void => {
  * hear about it only when the sync changed the indexed data, so a dropped
  * replay alone never makes open pages reload.
  */
+/**
+ * Index generation last known to open pages of this server. Null until startup
+ * finishes, because recovery can hold startup past the end of the window.
+ */
+let announcedGeneration: string | null = null;
+/** Set when the startup window reconcile had to wait for a pending retry. */
+let quietReconcilePending = false;
+
+/** Current index generation, or null when it cannot be read. */
+const indexGeneration = (): string | null => {
+  if (!workspaceDb.db.isOpen) return null;
+  try {
+    return getMeta(workspaceDb.db, META_GENERATION) ?? "0";
+  } catch {
+    return null;
+  }
+};
+
+/** True when the index moved since this server last synced or announced it. */
+const generationMoved = (): boolean => {
+  if (announcedGeneration === null) return false;
+  const current = indexGeneration();
+  return current !== null && current !== announcedGeneration;
+};
+
+const noteAnnounced = (): void => {
+  const current = indexGeneration();
+  if (current !== null) announcedGeneration = current;
+};
+
+/**
+ * Broadcasts for the startup window reconcile only when this sync changed the
+ * index, or when the index generation moved since this server last announced
+ * it, for example when another server sharing the index synced an edit and a
+ * later restore. A dropped replay alone changes neither.
+ */
+const broadcastIfIndexMoved = (synced: boolean): void => {
+  if (synced || generationMoved()) liveHub.broadcastRefresh();
+  noteAnnounced();
+};
+
 const reconcileAfterStartupWindow = (): void => {
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
-  const outcome = syncWorkspace();
-  if (!outcome.ok) {
-    // Keep the quiet policy on retry, and never replace a pending retry timer.
+  // Startup has not finished recording the generation yet. Check again later.
+  if (announcedGeneration === null) {
     if (retryTimer === null) scheduleQuietRetry(1);
+    else quietReconcilePending = true;
     return;
   }
-  // Broadcast when this sync changed the index, or when the index generation
-  // moved since startup, for example when another server sharing the index
-  // synced an edit and a later restore. A dropped replay alone changes neither.
-  if (outcome.synced || indexGeneration() !== startupGeneration) liveHub.broadcastRefresh();
+  const outcome = syncWorkspace();
+  if (!outcome.ok) {
+    // Keep the quiet policy on retry. A pending retry keeps running and the
+    // generation check happens after it.
+    if (retryTimer === null) scheduleQuietRetry(1);
+    else quietReconcilePending = true;
+    return;
+  }
+  broadcastIfIndexMoved(outcome.synced);
   if (outcome.retryLedger && retryTimer === null) scheduleQuietRetry(1);
 };
 
@@ -211,7 +261,11 @@ const scheduleQuietRetry = (attempt: number): void => {
       scheduleQuietRetry(attempt + 1);
       return;
     }
-    if (outcome.synced || indexGeneration() !== startupGeneration) liveHub.broadcastRefresh();
+    if (announcedGeneration === null) {
+      scheduleQuietRetry(attempt + 1);
+      return;
+    }
+    broadcastIfIndexMoved(outcome.synced);
     if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) scheduleQuietRetry(attempt + 1);
   }, delayMs);
   retryTimer.unref?.();
@@ -243,9 +297,6 @@ try {
   }
 }
 
-const indexGeneration = (): string =>
-  workspaceDb.db.isOpen ? (getMeta(workspaceDb.db, META_GENERATION) ?? "0") : "0";
-
 // Initial index build before accepting HTTP traffic. If it fails or hits a
 // transient ledger error, keep retrying with capped backoff through the same
 // coordinator the watcher uses.
@@ -256,7 +307,7 @@ if (!initialSync.ok || initialSync.retryLedger) {
 if (recoveryPending) {
   scheduleRecoveryRetry();
 }
-const startupGeneration = indexGeneration();
+announcedGeneration = indexGeneration();
 
 const server = await startServer({
   port: config.port,
