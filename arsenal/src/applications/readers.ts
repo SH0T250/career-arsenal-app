@@ -817,6 +817,45 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   let activeHeaderCellCount: number | null = null;
   let activeHeaderUnmapped = false;
   const indentedNums: number[] = [];
+  const indentedExtraEntries: Array<{ lineIdx: number; num: number }> = [];
+  // The CLI (set-status.mjs) reads the whole file with the FIRST header's column
+  // map and accepts legacy tab-separated and indented rows. Count the number it
+  // would see for each physical line as well, so a status write keyed by that
+  // number is refused when the CLI considers the number duplicated.
+  const cliParser = engineTracker as unknown as {
+    resolveColumns(
+      lines: readonly string[],
+      options?: { allowTabs?: boolean; allowIndentation?: boolean },
+    ): Record<string, number>;
+    parseTrackerRow(
+      line: string,
+      colmap?: Record<string, number>,
+      options?: { allowTabs?: boolean; allowIndentation?: boolean },
+    ): { num: number } | null;
+  };
+  const cliOptions = { allowTabs: true, allowIndentation: true };
+  const cliColmap = cliParser.resolveColumns(unfencedLines, cliOptions);
+  const cliNumsByLine = new Map<number, number>();
+  normalizedLines.forEach((cliLine, idx) => {
+    if (!outsideFences[idx]) return;
+    const cliRow = cliParser.parseTrackerRow(cliLine, cliColmap, cliOptions);
+    // parseInt accepts "3a" as 3, but the reader ignores malformed number cells,
+    // so only count CLI rows whose number cell is all digits.
+    const cliCells =
+      cliLine.includes("\t") && cliLine.split("|").length <= 3
+        ? engineTracker.splitTrackerCells(cliLine)
+        : cliLine.split("|");
+    const cliNumCell = (cliCells[cliColmap.num ?? 1] ?? "").trim();
+    if (
+      cliRow &&
+      Number.isSafeInteger(cliRow.num) &&
+      cliRow.num > 0 &&
+      NUMBERED_CELL_RE.test(cliNumCell)
+    ) {
+      cliNumsByLine.set(idx, cliRow.num);
+    }
+  });
+  const emittedLines = new Set<number>();
   // Recognize headers on logical cells only, so an escaped pipe such as
   // "Contact \| Status" never creates a phantom Status column.
   const isLogicalHeaderRow = (trimmed: string): boolean =>
@@ -850,7 +889,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       const indentedLogical = logicalEscapedNum(indentedLine);
       const indentedNum = indentedLogical ?? (indented ? indented.num : NaN);
       if (Number.isSafeInteger(indentedNum) && indentedNum > 0) {
-        indentedNums.push(indentedNum);
+        indentedExtraEntries.push({ lineIdx: i, num: indentedNum });
       }
       // Also count the number the engine's raw split sees, so a row the CLI
       // reads under a different number still blocks ambiguous status writes.
@@ -860,7 +899,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         indented.num > 0 &&
         indented.num !== indentedNum
       ) {
-        indentedNums.push(indented.num);
+        indentedExtraEntries.push({ lineIdx: i, num: indented.num });
       }
     }
     if (!trimmedLine.startsWith("|")) {
@@ -890,7 +929,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     // GFM tables are separated by a blank line or another block, so a header
     // shaped body row inside an unrelated table never starts the tracker.
     const logicalLabels = splitLogicalCells(trimmedLine).map((c) =>
-      c.split("\\|").join("").trim().toLowerCase(),
+      c.split("\\|").join("|").trim().toLowerCase(),
     );
     const aliasTable = (
       engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> }
@@ -917,7 +956,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       const strictMap: Record<string, number> = {};
       const headerCells = splitLogicalCells(trimmedLine);
       for (let ci = 0; ci < headerCells.length; ci += 1) {
-        const label = (headerCells[ci] ?? "").split("\\|").join("").trim().toLowerCase();
+        const label = (headerCells[ci] ?? "").split("\\|").join("|").trim().toLowerCase();
         if (label.length === 0) continue;
         if (!Object.hasOwn(aliasTable, label)) {
           hasUnknownLabel = true;
@@ -976,7 +1015,10 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     }
     // Raw parsing failed or read a shifted cell: recover identity from logical
     // cells and keep the row read-only so it still counts toward duplicates.
-    const recoveredFromLogical = logicalNum !== null && (!parsed || parsed.num !== logicalNum);
+    // Any escaped-pipe pipe-table row is read from logical cells, so an escaped
+    // pipe never shifts displayed fields or the row alias, even when the numbers agree.
+    const recoveredFromLogical =
+      logicalNum !== null && (!parsed || parsed.num !== logicalNum || line.includes("\\|"));
     const rowNum = recoveredFromLogical && logicalNum !== null ? logicalNum : parsed!.num;
     if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0 && parsed.num !== rowNum) {
       // The engine's raw split reads a different number for this row; count it too.
@@ -994,6 +1036,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     const pdfRaw = field("pdf", parsed?.pdf);
     const reportLink =
       reportRaw && reportRaw !== "-" && reportRaw !== "\u2014" ? reportRaw.trim() : null;
+    emittedLines.add(i);
     rows.push({
       lineIdx: i,
       lineNo: i + 1,
@@ -1023,6 +1066,32 @@ export function extractTrackerTableRows(lines: readonly string[]): {
           ? logicalCellCount(line) !== activeHeaderCellCount
           : logicalCellCount(line) !== Object.keys(activeColmap).length),
     });
+  }
+  const rowLines = new Set(rows.map((row) => row.lineIdx));
+  for (const entry of indentedExtraEntries) {
+    // An indented row that was also indexed as a row is already counted once.
+    if (!rowLines.has(entry.lineIdx)) indentedNums.push(entry.num);
+  }
+  const ownNums = new Map<number, Set<number>>();
+  for (const row of rows) {
+    const set = ownNums.get(row.lineIdx) ?? new Set<number>();
+    set.add(row.num);
+    ownNums.set(row.lineIdx, set);
+  }
+  for (const entry of indentedExtraEntries) {
+    if (rowLines.has(entry.lineIdx)) ownNums.get(entry.lineIdx)?.add(entry.num);
+  }
+  for (const [lineIdx, cliNum] of cliNumsByLine) {
+    const own = ownNums.get(lineIdx);
+    if (own !== undefined) {
+      if (!own.has(cliNum)) indentedNums.push(cliNum);
+    } else if (!rowLines.has(lineIdx)) {
+      // Legacy tab-separated rows the browser never indexes still count.
+      const alreadyIndented = indentedExtraEntries.some(
+        (entry) => entry.lineIdx === lineIdx && entry.num === cliNum,
+      );
+      if (!alreadyIndented) indentedNums.push(cliNum);
+    }
   }
   assignStableKeys(rows, indentedNums);
   return { colmap: defaultColmap, rows, issueCount };
@@ -1198,6 +1267,15 @@ export function readApplicationsWorkspace(options: {
               ledgerState = "missing";
             } else {
               ledgerState = "unreadable";
+              // Re-resolve after the failed read: if the alias was retargeted, the
+              // source changes and cached events from the old ledger are not reused.
+              try {
+                const afterFailure = realpathSync.native(ledgerPath);
+                ledgerSource =
+                  process.platform === "win32" ? afterFailure.toLowerCase() : afterFailure;
+              } catch {
+                ledgerSource = null;
+              }
               ledgerReadFailed = true;
               if (isTransientLedgerErr(readErr)) ledgerTransientError = true;
               issueCount += 1;
@@ -1207,6 +1285,8 @@ export function readApplicationsWorkspace(options: {
       }
     } catch (probeErr) {
       ledgerState = "unreadable";
+      // The current ledger source cannot be established after a failed read.
+      ledgerSource = null;
       ledgerReadFailed = true;
       if (isTransientLedgerErr(probeErr)) ledgerTransientError = true;
       issueCount += 1;

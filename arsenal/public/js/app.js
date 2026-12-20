@@ -326,5 +326,12 @@ startLiveUpdates({
   labelEl: liveStatusLabel,
   refreshButton: refreshButtonEl,
 });
+// A history jump between two entries with the same fragment fires popstate but
+// no hashchange. Track the entry index so a later refused Back uses the right step.
+window.addEventListener("popstate", () => {
+  if (window.location.hash !== acceptedHash) return;
+  const index = readNavIndex();
+  if (index !== null) currentNavIndex = index;
+});
 window.addEventListener("hashchange", route);
 route();

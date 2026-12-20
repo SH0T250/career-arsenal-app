@@ -425,3 +425,38 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
     expect(rows[0]?.role).toBe("Dev");
   });
 });
+
+describe("round 20 reader fixes", () => {
+  const header = "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |";
+  const sep = "|---|---|---|---|---|---|---|---|---|---|";
+  it("counts a legacy tab-separated row the CLI reads as a duplicate number", () => {
+    const rows = extractTrackerTableRows([
+      header,
+      sep,
+      "| 7 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | | | |",
+      "| 7\t2026-01-02\tBeta\tx\tDev\t4\tApplied\tno\t-\tnote\t|",
+    ]).rows;
+    expect(rows.find((row) => row.num === 7)?.duplicateNum).toBe(true);
+  });
+
+  it("does not mark a lone indented escaped-pipe row as its own duplicate", () => {
+    const rows = extractTrackerTableRows([
+      header,
+      sep,
+      "  | 4 | 2026-01-01 | Beta \\| Team | x | Dev | 4 | Applied | | | note |",
+    ]).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.duplicateNum).toBe(false);
+  });
+
+  it("reads escaped-pipe rows from logical cells when the numbers agree", () => {
+    const rows = extractTrackerTableRows([
+      header,
+      sep,
+      "| 1 | 2026-01-01 | Beta \\| Team | x | Dev | 4 | Applied | | | note |",
+    ]).rows;
+    expect(rows[0]?.company).toBe("Beta | Team");
+    expect(rows[0]?.role).toBe("Dev");
+    expect(rows[0]?.notes).toBe("note");
+  });
+});

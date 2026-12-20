@@ -49,3 +49,33 @@ describe("recovery retry classification", () => {
     ).toBe(false);
   });
 });
+
+describe("round 20 retry races", () => {
+  it("retries staged temp replacement and non-regular target races even with a wrapped code", () => {
+    expect(
+      isRetryableRecoveryError(
+        new ApplicationWriteError(
+          409,
+          "workspace_error",
+          "Staged temp file was replaced before rename.",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableRecoveryError(
+        new ApplicationWriteError(
+          409,
+          "workspace_error",
+          "Target path changed to a non-regular file or symlink; refusing to replace.",
+        ),
+      ),
+    ).toBe(true);
+    const aliasGone = new ApplicationWriteError(
+      409,
+      "workspace_error",
+      "Configured target path could not be verified during write.",
+    );
+    aliasGone.fsCode = "ENOENT";
+    expect(isRetryableRecoveryError(aliasGone)).toBe(true);
+  });
+});

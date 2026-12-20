@@ -1736,8 +1736,9 @@ function recoverSingleJournal(options: {
         baselinePrefixIntact = false;
       } else {
         appendedTailText = existingBytes.subarray(baselineLen).toString("utf8");
+        // An offset without a recorded baseline digest cannot verify the prefix.
         baselinePrefixIntact =
-          typeof journal.beforeLedgerSha256 !== "string" ||
+          typeof journal.beforeLedgerSha256 === "string" &&
           sha256Hex(existingBytes.subarray(0, baselineLen)) === journal.beforeLedgerSha256;
       }
       if (baselineLen === 0 && journal.beforeLedgerSha256 === null) {
@@ -1792,8 +1793,14 @@ function recoverSingleJournal(options: {
       quarantineJournal(journalParent, journalPath, journalIdentity);
       return;
     }
+    // Without a verified baseline, an identical transition anywhere in the ledger
+    // may be an older same-day event, so it cannot prove this append landed.
+    const baselineUnverified = journal.beforeLedgerBytesLen === undefined || !baselinePrefixIntact;
     const baselineRewritten =
-      journal.beforeLedgerBytesLen !== undefined && !stillAtBaseline && !baselinePrefixIntact;
+      !stillAtBaseline &&
+      baselineUnverified &&
+      (journal.beforeLedgerBytesLen !== undefined ||
+        appendedEvents.some((ev) => sameCanonicalTransition(ev)));
     if (!alreadyCommittedByHash && !alreadyCommittedByLine && baselineRewritten) {
       // The ledger no longer starts with the recorded baseline, so offsets cannot
       // prove whether the append landed. Move the intent aside for manual

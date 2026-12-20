@@ -1400,6 +1400,19 @@ export function mountApplications(doc, options = {}) {
           }
         }
         editSaving = false;
+        if (errorCode === "sync_failed") {
+          // The files were saved even though the index refresh failed. Treat the
+          // draft as the saved baseline so the next refresh of those same values
+          // is not reported as an external change.
+          editBaselineStatusId = draftStatus;
+          editBaselineNotes = draftNotes;
+          editBaselineRevision = null;
+          editExternalConflict = false;
+          pendingDiskDetail = null;
+          editFeedback = message;
+          syncEditControls();
+          return;
+        }
         editError = message;
         if (response.status === 409 && errorCode === "conflict") {
           editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
@@ -1811,6 +1824,11 @@ export function mountApplications(doc, options = {}) {
     resetBtn.setAttribute("data-testid", "apps-edit-reset");
     resetBtn.addEventListener("click", () => {
       if (detailItem === null) return;
+      if (editIdentityLost) {
+        // The row is known to be gone or replaced, so do not reopen editing on it.
+        announceEditStatus(editConflictMessage);
+        return;
+      }
       editError = null;
       editFeedback = null;
       const latest = pendingDiskDetail ?? detailItem;
