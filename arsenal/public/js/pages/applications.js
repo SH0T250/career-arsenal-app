@@ -1142,6 +1142,17 @@ export function mountApplications(doc, options = {}) {
       (rev !== null && editBaselineRevision !== null && rev !== editBaselineRevision) ||
       item.statusRaw !== editBaselineStatusRaw ||
       item.notes !== editBaselineNotes;
+    if (
+      !changed &&
+      editBaselineRevision === null &&
+      rev !== null &&
+      item.statusRaw === editBaselineStatusRaw &&
+      item.notes === editBaselineNotes
+    ) {
+      // A save whose index sync failed cleared the revision. The unchanged
+      // disk row still carries the latest revision, so later saves send it.
+      editBaselineRevision = rev;
+    }
     if (changed) {
       const wasConflict = editExternalConflict;
       pendingDiskDetail = item;
@@ -1216,7 +1227,7 @@ export function mountApplications(doc, options = {}) {
     refs.reloadDraftBtn.disabled = busy;
     refs.saveBtn.disabled = !dirty || busy || overLimit || editIdentityLost;
     refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
-    refs.resetBtn.disabled = !dirty || busy;
+    refs.resetBtn.disabled = !dirty || busy || editIdentityLost;
 
     if (editError !== null) {
       refs.errorBox.textContent = editError;

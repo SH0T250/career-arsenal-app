@@ -79,3 +79,27 @@ describe("round 20 retry races", () => {
     expect(isRetryableRecoveryError(aliasGone)).toBe(true);
   });
 });
+
+describe("round 21 retry classification", () => {
+  it("stops on a permanent ELOOP wrapped by the real path-verification message", () => {
+    for (const fsCode of ["ELOOP", "ENOTDIR", "ENAMETOOLONG", "EISDIR"]) {
+      const wrapped = new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Configured target path could not be verified during write.",
+      );
+      wrapped.fsCode = fsCode;
+      expect(isRetryableRecoveryError(wrapped)).toBe(false);
+    }
+  });
+
+  it("retries a staged temp that vanished before rename", () => {
+    const vanished = new ApplicationWriteError(
+      409,
+      "workspace_error",
+      "Staged temp file or destination disappeared before rename.",
+    );
+    vanished.fsCode = "ENOENT";
+    expect(isRetryableRecoveryError(vanished)).toBe(true);
+  });
+});

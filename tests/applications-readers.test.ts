@@ -460,3 +460,39 @@ describe("round 20 reader fixes", () => {
     expect(rows[0]?.notes).toBe("note");
   });
 });
+
+describe("round 21 reader fixes", () => {
+  it("does not list an escaped-pipe row whose logical number is invalid, but still counts the raw number", () => {
+    const result = extractTrackerTableRows([
+      "| Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+      "| Beta \\| 7 | TBD | 2026-01-01 | x | Dev | 4 | Applied | | | |",
+      "| Gamma | 7 | 2026-01-02 | x | Dev | 4 | Applied | | | |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Gamma"]);
+    expect(result.rows[0]?.duplicateNum).toBe(true);
+  });
+
+  it("normalizes a markdown link URL read from logical cells of an escaped-pipe row", () => {
+    const result = extractTrackerTableRows([
+      "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes | URL |",
+      "|---|---|---|---|---|---|---|---|---|---|---|",
+      "| 1 | 2026-01-01 | Beta \\| Team | x | Dev | 4 | Applied | | | note | [Posting](https://example.com/job) |",
+    ]);
+    expect(result.rows[0]?.url).toBe("https://example.com/job");
+  });
+
+  it("counts a fenced tracker-shaped row as a duplicate, the way the CLI does", () => {
+    const result = extractTrackerTableRows([
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|--------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Real note |",
+      "",
+      "```markdown",
+      "| 1 | 2026-11-01 | Example Co | Example | 4.0/5 | Applied | no | - | Example |",
+      "```",
+    ]);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]?.duplicateNum).toBe(true);
+  });
+});

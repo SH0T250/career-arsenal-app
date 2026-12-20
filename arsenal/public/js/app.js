@@ -94,7 +94,16 @@ function stampNavIndex(index) {
  */
 /** @param {number | null} entryIndex */
 function undoRejectedNavigation(entryIndex) {
-  const delta = entryIndex === null ? -1 : currentNavIndex - entryIndex;
+  if (entryIndex === null) {
+    // The landed entry predates index stamping, so its distance is unknown and
+    // stepping back could overshoot. Restore the accepted address in place.
+    if (typeof acceptedHash === "string" && window.location.hash !== acceptedHash) {
+      window.history.replaceState(window.history.state, "", acceptedHash);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+    return;
+  }
+  const delta = currentNavIndex - entryIndex;
   if (delta === 0 || window.location.hash === acceptedHash) return;
   restoringHistory = true;
   window.history.go(delta);

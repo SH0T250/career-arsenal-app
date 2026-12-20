@@ -14,6 +14,8 @@ const RETRYABLE_RECOVERY_FS_CODES = new Set([
   "LOCK_TIMEOUT",
 ]);
 
+const PERMANENT_RECOVERY_FS_CODES = new Set(["ELOOP", "ENOTDIR", "ENAMETOOLONG", "EISDIR"]);
+
 /** 409 workspace_error messages raised by concurrent changes during a write. */
 const RACE_MESSAGE_RE =
   /during write|while staging|directory identity changed|before rename|non-regular file or symlink/;
@@ -28,7 +30,11 @@ export function isRetryableRecoveryError(error: unknown): boolean {
   // Concurrent-change races stay retryable even when a filesystem code was wrapped.
   if (status === 409 && code === "workspace_error") {
     const message = Reflect.get(error, "message");
-    if (typeof message === "string" && RACE_MESSAGE_RE.test(message)) return true;
+    if (typeof message === "string" && RACE_MESSAGE_RE.test(message)) {
+      // A wrapped permanent filesystem error (symlink loop, not a directory)
+      // stays permanent even when the message mentions a write.
+      return !(typeof fsCode === "string" && PERMANENT_RECOVERY_FS_CODES.has(fsCode));
+    }
   }
   // A wrapped filesystem failure keeps its original code.
   if (typeof fsCode === "string") return RETRYABLE_RECOVERY_FS_CODES.has(fsCode);

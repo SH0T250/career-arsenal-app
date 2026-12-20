@@ -801,7 +801,20 @@ function commitStagedTemp(options: {
         process.platform === "win32" &&
         attempt < maxAttempts &&
         (code === "EPERM" || code === "EACCES" || code === "EBUSY");
-      if (!retryable) throw error;
+      if (!retryable) {
+        if (code === "ENOENT") {
+          // The staged temp or destination vanished during the commit race.
+          if (error instanceof ApplicationWriteError) throw error;
+          const vanished = new ApplicationWriteError(
+            409,
+            "workspace_error",
+            "Staged temp file or destination disappeared before rename.",
+          );
+          vanished.fsCode = "ENOENT";
+          throw vanished;
+        }
+        throw error;
+      }
       sleepSync(15 * attempt);
     }
   }
@@ -1555,6 +1568,11 @@ function recoverSingleJournal(options: {
     throw error;
   }
 
+  // Check the bytes read from the recovery descriptor itself, so a candidate
+  // replaced by a small non-JSON workspace file after discovery is never moved.
+  const journalHead = journalBytes.toString("utf8").trimStart();
+  if (journalHead.length === 0 || !journalHead.startsWith("{")) return;
+
   let parsed;
   try {
     parsed = txJournalSchema.safeParse(JSON.parse(journalBytes.toString("utf8")));
@@ -1781,6 +1799,7 @@ function recoverSingleJournal(options: {
       ev.toState === intentEvent.toState;
     const alreadyCommittedByLine =
       !stillAtBaseline &&
+      journal.beforeLedgerBytesLen !== undefined &&
       baselinePrefixIntact &&
       appendedEvents.some((ev) => sameCanonicalTransition(ev) && ev.date === intentEvent.date);
     const ambiguousLaterMatch =
@@ -2307,6 +2326,13 @@ export async function updateApplicationFile(
         );
       }
       if (currentCell !== nextCanonical.label) {
+        if (target.duplicateNum) {
+          throw new ApplicationWriteError(
+            409,
+            "ambiguous_row",
+            "Cannot rewrite the Status cell on a row that shares a duplicate tracker number. Notes-only edits are still allowed.",
+          );
+        }
         if (rowColmap.notes === undefined && statusTextAfterDate(target.statusRaw)) {
           throw new ApplicationWriteError(
             409,

@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v8-cols";
+export const SYNC_LOGIC_VERSION = "v9-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -793,6 +793,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const logicalCellCount = (rawLine: string): number => splitLogicalCells(rawLine).length;
   // Resolve the default column map from logical header cells so an escaped pipe
   // in an unrelated summary header cannot shift a headerless tracker's columns.
+  const cliExtractCellUrl =
+    (engineTracker as unknown as { extractCellUrl?: (cell: string) => string }).extractCellUrl ??
+    ((cell: string): string => cell);
   const defaultColmap = engineTracker.resolveColumns(
     unfencedLines.map((l) => (l.trim().startsWith("|") ? logicalHeaderLine(l.trim()) : l)),
   );
@@ -834,10 +837,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     ): { num: number } | null;
   };
   const cliOptions = { allowTabs: true, allowIndentation: true };
-  const cliColmap = cliParser.resolveColumns(unfencedLines, cliOptions);
+  const cliColmap = cliParser.resolveColumns(normalizedLines, cliOptions);
   const cliNumsByLine = new Map<number, number>();
   normalizedLines.forEach((cliLine, idx) => {
-    if (!outsideFences[idx]) return;
     const cliRow = cliParser.parseTrackerRow(cliLine, cliColmap, cliOptions);
     // parseInt accepts "3a" as 3, but the reader ignores malformed number cells,
     // so only count CLI rows whose number cell is all digits.
@@ -887,7 +889,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       const indentedLine = line.trimStart();
       const indented = engineTracker.parseTrackerRow(indentedLine, activeColmap);
       const indentedLogical = logicalEscapedNum(indentedLine);
-      const indentedNum = indentedLogical ?? (indented ? indented.num : NaN);
+      const indentedRawCell = (indentedLine.split("|")[activeColmap.num ?? 1] ?? "").trim();
+      const indentedRawValid = NUMBERED_CELL_RE.test(indentedRawCell);
+      const indentedNum = indentedLogical ?? (indented && indentedRawValid ? indented.num : NaN);
       if (Number.isSafeInteger(indentedNum) && indentedNum > 0) {
         indentedExtraEntries.push({ lineIdx: i, num: indentedNum });
       }
@@ -1009,6 +1013,19 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       continue;
     }
     const parsed = engineTracker.parseTrackerRow(line, activeColmap);
+    // An escaped-pipe row whose logical number cell is not a valid number is not
+    // an application. Count only the number the raw split sees, for duplicates.
+    if (
+      logicalNum === null &&
+      line.includes("\\|") &&
+      !(line.includes("\t") && line.split("|").length <= 3)
+    ) {
+      if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0) {
+        indentedNums.push(parsed.num);
+      }
+      if (inTrackerTable) issueCount += 1;
+      continue;
+    }
     if ((!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) && logicalNum === null) {
       if (inTrackerTable) issueCount += 1;
       continue;
@@ -1049,7 +1066,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       via: field("via", parsed?.via),
       role: field("role", parsed?.role),
       location: field("location", parsed?.location),
-      url: recoveredFromLogical ? logicalAt("url") : (parsed?.url ?? ""),
+      url: recoveredFromLogical ? cliExtractCellUrl(logicalAt("url")) : (parsed?.url ?? ""),
       scoreText: field("score", parsed?.score),
       statusRaw: field("status", parsed?.status),
       pdfRaw,

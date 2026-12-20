@@ -939,11 +939,17 @@ describe("updateApplicationFile", () => {
     ].join("\n");
     const { dataRoot, trackerPath } = makeTempWorkspace({ tracker: fencedTracker });
 
+    // The CLI scans fenced lines too, so the fenced example makes #1 ambiguous
+    // for bare-number ids. The full row alias still edits notes safely.
+    const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
+    const realAlias = extractTrackerTableRows(fencedTracker.split("\n")).rows.find(
+      (row) => row.company === "Real Co",
+    )!.alias;
     await updateApplicationFile({
       dataRoot,
       engineDir,
       env: {},
-      input: { id: "1", notes: "Tab\there" },
+      input: { id: realAlias, notes: "Tab\there" },
     });
 
     const updated = readFileSync(trackerPath, "utf8");
@@ -2199,5 +2205,52 @@ describe("round 18 review fixes", () => {
     writeFileSync(former, large, "utf8");
     await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
     expect(readFileSync(former, "utf8")).toBe(large);
+  });
+});
+
+describe("round 21 review fixes", () => {
+  it("does not treat an older identical event as committed for a legacy journal without a baseline length", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const { createHash } = await import("node:crypto");
+    const sha = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const older = "1\t2026-12-19\tApplied\tInterview\tweb\t";
+    const baseline = older + "\n";
+    // The CLI later appended an unrelated row, so the ledger is no longer the baseline.
+    const current = baseline + "2\t2026-12-19\tApplied\tOffer\tweb\t\n";
+    writeFileSync(ledgerPath, current, "utf8");
+    const committed = readFileSync(trackerPath, "utf8").replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committed, "utf8");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: sha(committed),
+        ledgerName: "status-log.tsv",
+        ledgerRow: older,
+        beforeLedgerSha256: sha(baseline),
+      }),
+      "utf8",
+    );
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+
+    // The journal is kept aside for inspection instead of being deleted as committed.
+    expect(existsSync(journalPath)).toBe(false);
+    expect(
+      readdirSync(dirname(journalPath)).filter((name) =>
+        name.startsWith(".applications-tx.unresolved."),
+      ).length,
+    ).toBe(1);
+    expect(readFileSync(ledgerPath, "utf8")).toBe(current);
+  });
+
+  it("leaves a normal-size non-JSON file that replaced a journal candidate alone", async () => {
+    const { dataRoot, trackerPath } = makeTempWorkspace({ seedDemo: true });
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(journalPath, "plain workspace note, not a journal\n", "utf8");
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(readFileSync(journalPath, "utf8")).toBe("plain workspace note, not a journal\n");
   });
 });
