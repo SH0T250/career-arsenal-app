@@ -485,4 +485,59 @@ describe("createWorkspaceWatcher", () => {
       }
     },
   );
+  it("calls onStartupWindowEnd once after a dropped startup burst, and not onChange", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const tracker = join(dataDir, "applications.md");
+    writeFileSync(tracker, "# same\n");
+
+    let changes = 0;
+    let windowEnds = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        changes += 1;
+      },
+      onStartupWindowEnd: () => {
+        windowEnds += 1;
+      },
+    });
+    try {
+      writeFileSync(tracker, "# same\n");
+      await new Promise((r) => setTimeout(r, 400));
+      expect(changes).toBe(0);
+      expect(windowEnds).toBe(0);
+      await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 1_500));
+      expect(windowEnds).toBe(1);
+      expect(changes).toBe(0);
+    } finally {
+      watcher.close();
+    }
+  }, 20_000);
+
+  it("does not call onStartupWindowEnd when no startup burst was dropped", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, "data"));
+    let changes = 0;
+    let windowEnds = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        changes += 1;
+      },
+      onStartupWindowEnd: () => {
+        windowEnds += 1;
+      },
+    });
+    try {
+      await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 1_500));
+      expect(windowEnds).toBe(0);
+      expect(changes).toBe(0);
+    } finally {
+      watcher.close();
+    }
+  }, 20_000);
 });

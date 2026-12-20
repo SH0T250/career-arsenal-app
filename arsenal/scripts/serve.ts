@@ -1,7 +1,7 @@
 import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
 import { isRetryableRecoveryError } from "../src/applications/recovery-retry.ts";
 import { recoverPendingApplicationTransaction } from "../src/applications/writer.ts";
-import { syncApplications } from "../src/applications/sync.ts";
+import { getMeta, META_GENERATION, syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
@@ -189,11 +189,32 @@ const reconcileAfterStartupWindow = (): void => {
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
   const outcome = syncWorkspace();
   if (!outcome.ok) {
-    scheduleSyncRetry(1);
+    // Keep the quiet policy on retry, and never replace a pending retry timer.
+    if (retryTimer === null) scheduleQuietRetry(1);
     return;
   }
-  if (outcome.synced) liveHub.broadcastRefresh();
-  if (outcome.retryLedger) scheduleSyncRetry(1);
+  // Broadcast when this sync changed the index, or when the index generation
+  // moved since startup, for example when another server sharing the index
+  // synced an edit and a later restore. A dropped replay alone changes neither.
+  if (outcome.synced || indexGeneration() !== startupGeneration) liveHub.broadcastRefresh();
+  if (outcome.retryLedger && retryTimer === null) scheduleQuietRetry(1);
+};
+
+const scheduleQuietRetry = (attempt: number): void => {
+  if (retryTimer !== null) return;
+  const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (!workspaceDb.db.isOpen || liveHub.closed) return;
+    const outcome = syncWorkspace();
+    if (!outcome.ok) {
+      scheduleQuietRetry(attempt + 1);
+      return;
+    }
+    if (outcome.synced || indexGeneration() !== startupGeneration) liveHub.broadcastRefresh();
+    if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) scheduleQuietRetry(attempt + 1);
+  }, delayMs);
+  retryTimer.unref?.();
 };
 
 const watcher = createWorkspaceWatcher({
@@ -222,6 +243,9 @@ try {
   }
 }
 
+const indexGeneration = (): string =>
+  workspaceDb.db.isOpen ? (getMeta(workspaceDb.db, META_GENERATION) ?? "0") : "0";
+
 // Initial index build before accepting HTTP traffic. If it fails or hits a
 // transient ledger error, keep retrying with capped backoff through the same
 // coordinator the watcher uses.
@@ -232,6 +256,7 @@ if (!initialSync.ok || initialSync.retryLedger) {
 if (recoveryPending) {
   scheduleRecoveryRetry();
 }
+const startupGeneration = indexGeneration();
 
 const server = await startServer({
   port: config.port,
