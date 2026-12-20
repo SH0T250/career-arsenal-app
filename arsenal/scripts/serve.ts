@@ -242,7 +242,11 @@ const generationDiffers = (current: string | null): boolean =>
  */
 const broadcastIfIndexMoved = (synced: boolean, attempt: number): void => {
   const current = indexGeneration();
-  if (current === null && !synced) {
+  if (current === null) {
+    // Keep checking until the generation can be read, even when this sync
+    // changed the index and already sent a refresh, because that refresh can
+    // reach open pages while reads still fail.
+    if (synced) liveHub.broadcastRefresh();
     if (retryTimer === null) scheduleQuietRetry(attempt + 1);
     // A loud retry owns the timer. Let it run the generation check afterward.
     else if (retryTimerLoud) quietReconcilePending = true;
