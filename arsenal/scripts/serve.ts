@@ -105,6 +105,8 @@ function trackerWatchTargets(
 
 const trackerWatch = trackerWatchTargets(config.dataRoot, config.engineDir);
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+/** True while retryTimer runs the loud reconcile instead of the quiet startup window reconcile. */
+let retryTimerLoud = false;
 const clearSyncRetry = (): void => {
   if (retryTimer !== null) {
     clearTimeout(retryTimer);
@@ -153,6 +155,7 @@ const runRecovery = (): void => {
   );
 };
 const scheduleSyncRetry = (attempt: number): void => {
+  retryTimerLoud = true;
   const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
   retryTimer = setTimeout(() => {
     retryTimer = null;
@@ -166,15 +169,17 @@ const reconcileAndBroadcast = (attempt = 0): void => {
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
   const outcome = syncWorkspace();
   if (outcome.ok) {
-    const movedMeanwhile = quietReconcilePending && generationMoved();
+    // Read the generation once, so the comparison and the recorded value agree.
+    const current = indexGeneration();
+    const movedMeanwhile = quietReconcilePending && generationDiffers(current);
     quietReconcilePending = false;
-    noteAnnounced();
-    if (movedMeanwhile && !outcome.synced) liveHub.broadcastRefresh();
     // Always broadcast a successful tracker sync to open tabs, even if a
     // transient ledger read error still needs a capped background retry.
-    if (outcome.synced || !outcome.retryLedger) {
-      liveHub.broadcastRefresh();
-    }
+    const broadcast = outcome.synced || !outcome.retryLedger || movedMeanwhile;
+    if (broadcast) liveHub.broadcastRefresh();
+    // Record the generation only when open pages were told about this state,
+    // and only from a successful read.
+    if (broadcast && current !== null) announcedGeneration = current;
     if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) {
       scheduleSyncRetry(attempt);
     }
@@ -194,6 +199,8 @@ const reconcileAndBroadcast = (attempt = 0): void => {
  * finishes, because recovery can hold startup past the end of the window.
  */
 let announcedGeneration: string | null = null;
+/** True once startup has tried to record the generation, even if that read failed. */
+let startupGenerationRecorded = false;
 /** Set when the startup window reconcile had to wait for a pending retry. */
 let quietReconcilePending = false;
 
@@ -207,33 +214,42 @@ const indexGeneration = (): string | null => {
   }
 };
 
-/** True when the index moved since this server last synced or announced it. */
-const generationMoved = (): boolean => {
-  if (announcedGeneration === null) return false;
-  const current = indexGeneration();
-  return current !== null && current !== announcedGeneration;
-};
-
-const noteAnnounced = (): void => {
-  const current = indexGeneration();
-  if (current !== null) announcedGeneration = current;
-};
+/**
+ * True when the index moved since this server last announced it. An unreadable
+ * generation or an unknown baseline counts as moved, so open pages refresh
+ * instead of staying stale. The caller passes the one generation value it read
+ * for this decision, and records that same value after it broadcasts.
+ */
+const generationDiffers = (current: string | null): boolean =>
+  announcedGeneration === null || current === null || current !== announcedGeneration;
 
 /**
  * Broadcasts for the startup window reconcile only when this sync changed the
  * index, or when the index generation moved since this server last announced
  * it, for example when another server sharing the index synced an edit and a
- * later restore. A dropped replay alone changes neither.
+ * later restore. A dropped replay alone changes neither. An unknown baseline
+ * counts as moved. When the generation cannot be read and this sync changed
+ * nothing, it retries until a read succeeds, so a change made by another
+ * process is not missed. If this sync changed the index, open pages already
+ * refresh and the last announced generation stays, so a later check compares
+ * against it.
  */
-const broadcastIfIndexMoved = (synced: boolean): void => {
-  if (synced || generationMoved()) liveHub.broadcastRefresh();
-  noteAnnounced();
+const broadcastIfIndexMoved = (synced: boolean, attempt: number): void => {
+  const current = indexGeneration();
+  if (current === null && !synced) {
+    if (retryTimer === null) scheduleQuietRetry(attempt + 1);
+    return;
+  }
+  const moved =
+    announcedGeneration === null || (current !== null && current !== announcedGeneration);
+  if (synced || moved) liveHub.broadcastRefresh();
+  if (current !== null) announcedGeneration = current;
 };
 
 const reconcileAfterStartupWindow = (): void => {
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
   // Startup has not finished recording the generation yet. Check again later.
-  if (announcedGeneration === null) {
+  if (!startupGenerationRecorded) {
     if (retryTimer === null) scheduleQuietRetry(1);
     else quietReconcilePending = true;
     return;
@@ -246,26 +262,28 @@ const reconcileAfterStartupWindow = (): void => {
     else quietReconcilePending = true;
     return;
   }
-  broadcastIfIndexMoved(outcome.synced);
+  broadcastIfIndexMoved(outcome.synced, 0);
   if (outcome.retryLedger && retryTimer === null) scheduleQuietRetry(1);
 };
 
 const scheduleQuietRetry = (attempt: number): void => {
   if (retryTimer !== null) return;
+  retryTimerLoud = false;
   const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     if (!workspaceDb.db.isOpen || liveHub.closed) return;
+    if (!startupGenerationRecorded) {
+      // Startup is still recovering. Wait without syncing.
+      scheduleQuietRetry(attempt + 1);
+      return;
+    }
     const outcome = syncWorkspace();
     if (!outcome.ok) {
       scheduleQuietRetry(attempt + 1);
       return;
     }
-    if (announcedGeneration === null) {
-      scheduleQuietRetry(attempt + 1);
-      return;
-    }
-    broadcastIfIndexMoved(outcome.synced);
+    broadcastIfIndexMoved(outcome.synced, attempt);
     if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) scheduleQuietRetry(attempt + 1);
   }, delayMs);
   retryTimer.unref?.();
@@ -308,6 +326,13 @@ if (recoveryPending) {
   scheduleRecoveryRetry();
 }
 announcedGeneration = indexGeneration();
+startupGenerationRecorded = true;
+if (retryTimer !== null && !retryTimerLoud) {
+  // The startup window ended during recovery. Reconcile now instead of waiting
+  // for the next quiet retry.
+  clearSyncRetry();
+  reconcileAfterStartupWindow();
+}
 
 const server = await startServer({
   port: config.port,
