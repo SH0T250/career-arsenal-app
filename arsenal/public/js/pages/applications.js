@@ -698,10 +698,18 @@ export function mountApplications(doc, options = {}) {
     return true;
   }
 
+  /** @param {string} key */
+  function markApprovedDetailSwitch(key) {
+    approvedDetailSwitch = key;
+    doc.defaultView?.setTimeout(() => {
+      if (approvedDetailSwitch === key) approvedDetailSwitch = null;
+    }, 0);
+  }
+
   /** @param {string} id */
   function openDetail(id) {
     if (!canSwitchDetail(id)) return;
-    approvedDetailSwitch = id;
+    markApprovedDetailSwitch(id);
     const targetHash = hashForApplication(id);
     if (doc.defaultView?.location.hash === targetHash) {
       applyRouteUpdate({ detailId: id, invalidDetail: false });
@@ -712,7 +720,7 @@ export function mountApplications(doc, options = {}) {
 
   function closeDetail() {
     if (!canSwitchDetail(null)) return;
-    approvedDetailSwitch = "__close__";
+    markApprovedDetailSwitch("__close__");
     lastClosedId = canonicalSelectedId ?? selectedId;
     const targetHash = hashFor("applications");
     if (doc.defaultView?.location.hash === targetHash) {
@@ -930,6 +938,23 @@ export function mountApplications(doc, options = {}) {
       link.href = hashForApplication(item.id);
       link.setAttribute("data-app-link", item.id);
       if (isSelected) link.setAttribute("aria-current", "true");
+      link.addEventListener("click", (event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        if (!canSwitchDetail(item.id)) {
+          event.preventDefault();
+          return;
+        }
+        markApprovedDetailSwitch(item.id);
+      });
       link.append(
         el(doc, "span", "apps-company", item.company || "Unknown company"),
         el(doc, "span", "apps-role", item.role || "Untitled role"),

@@ -346,7 +346,14 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     await page.locator('a[data-page="overview"]').click();
     await expect(page).toHaveURL(/#applications\/1$/);
     await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Another unsaved draft");
-    // Reset draft, then press Back: must return to #applications (NOT the rejected #overview!).
+    // Also cancel clicking the same-page Applications rail link AND another row's anchor link.
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await page.locator('a.apps-row-link[data-app-link="2"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    // Reset draft, then press Back: must return to #applications (NOT any rejected link!).
     await page.getByTestId("apps-edit-reset").click();
     await page.goBack();
     await expect(page).toHaveURL(/#applications$/);

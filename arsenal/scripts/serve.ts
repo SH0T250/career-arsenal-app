@@ -124,6 +124,29 @@ const scheduleRecoveryRetry = (): void => {
   }, delayMs);
   recoveryRetryTimer.unref?.();
 };
+const RETRYABLE_RECOVERY_FS_CODES = new Set([
+  "EBUSY",
+  "EAGAIN",
+  "EIO",
+  "EACCES",
+  "EPERM",
+  "EMFILE",
+  "ENFILE",
+  "LOCK_TIMEOUT",
+]);
+
+function isRetryableRecoveryError(error: unknown): boolean {
+  if (error !== null && typeof error === "object") {
+    const code = Reflect.get(error, "code");
+    const status = Reflect.get(error, "status");
+    if (status === 503 || code === "lock_timeout") return true;
+    if (status === 409 && code === "conflict") return true;
+    if (typeof status === "number" && status >= 400 && status < 500) return false;
+    if (typeof code === "string") return RETRYABLE_RECOVERY_FS_CODES.has(code);
+  }
+  return false;
+}
+
 // Recovery runs independently of the index sync, so a recovery that keeps
 // failing never stops SQLite from following applications.md on disk.
 const runRecovery = (): void => {
@@ -144,16 +167,7 @@ const runRecovery = (): void => {
       recoveryInFlight = false;
       const code = systemCode(error);
       console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
-      // Do not spin indefinitely on permanent workspace/confinement errors
-      // (such as an escaped ledger symlink); only retry transient I/O or lock errors.
-      const isPermanentWorkspaceError =
-        error !== null &&
-        typeof error === "object" &&
-        "status" in error &&
-        typeof (error as { status: unknown }).status === "number" &&
-        (error as { status: number }).status >= 400 &&
-        (error as { status: number }).status < 500;
-      if (!isPermanentWorkspaceError) {
+      if (isRetryableRecoveryError(error)) {
         recoveryPending = true;
         scheduleRecoveryRetry();
       }
@@ -205,12 +219,16 @@ try {
 } catch (error) {
   const code = systemCode(error);
   console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
-  recoveryPending = true;
+  if (isRetryableRecoveryError(error)) {
+    recoveryPending = true;
+  }
 }
 
-// Initial index build before accepting HTTP traffic. If it fails, keep retrying
-// with capped backoff through the same coordinator the watcher uses.
-if (!syncWorkspace()) {
+// Initial index build before accepting HTTP traffic. If it fails or hits a
+// transient ledger error, keep retrying with capped backoff through the same
+// coordinator the watcher uses.
+const initialSync = syncWorkspace();
+if (!initialSync.ok || initialSync.retryLedger) {
   reconcileAndBroadcast(0);
 }
 if (recoveryPending) {

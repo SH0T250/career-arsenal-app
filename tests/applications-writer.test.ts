@@ -2027,11 +2027,15 @@ describe("round 15 review fixes", () => {
     writeFileSync(trackerPath, committed, "utf8");
     const baseline = readFileSync(ledgerPath, "utf8");
 
-    // Simulate status-log.tsv originally pointing to .applications-tx.json (a TSV
-    // file), then being replaced with a regular status-log.tsv while the former
-    // TSV file stays in the folder and the pending intent is in .applications-tx.alt.json.
+    // Simulate status-log.tsv originally pointing to .applications-tx.json (>16 KiB TSV)
+    // and a whitespace-only file at .applications-tx.alt-2.json, while the real
+    // pending intent is in .applications-tx.alt.json.
     const formerTsv = join(dir, ".applications-tx.json");
-    writeFileSync(formerTsv, baseline, "utf8");
+    const largeFormerTsv = baseline + "2\t2026-11-05\t-\tApplied\tset-status\tpad\n".repeat(600);
+    expect(Buffer.byteLength(largeFormerTsv, "utf8")).toBeGreaterThan(16_384);
+    writeFileSync(formerTsv, largeFormerTsv, "utf8");
+    const blankFile = join(dir, ".applications-tx.alt-2.json");
+    writeFileSync(blankFile, "   \n", "utf8");
 
     const { createHash } = await import("node:crypto");
     const digest = (text: string): string =>
@@ -2056,7 +2060,8 @@ describe("round 15 review fixes", () => {
     // file at .applications-tx.json was NOT renamed or quarantined!
     expect(existsSync(altJournal)).toBe(false);
     expect(existsSync(formerTsv)).toBe(true);
-    expect(readFileSync(formerTsv, "utf8")).toBe(baseline);
+    expect(readFileSync(formerTsv, "utf8")).toBe(largeFormerTsv);
+    expect(existsSync(blankFile)).toBe(true);
     expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
   });
 

@@ -943,19 +943,10 @@ function journalNameFor(trackerPath: string): string {
   const taken = new Set(names.map((n) => (process.platform === "win32" ? n.toLowerCase() : n)));
   const normalize = (n: string): string => (process.platform === "win32" ? n.toLowerCase() : n);
   // Also skip any candidate slot already occupied by a non-JSON workspace file
-  // (for example a former TSV ledger left behind after repairing a symlink).
+  // (for example an empty or >16 KiB former TSV ledger left behind after repairing a symlink).
   const parentDir = dirname(trackerPath);
-  const occupiedByNonJournal = (name: string): boolean => {
-    try {
-      const p = join(parentDir, name);
-      const st = lstatSync(p);
-      if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_JOURNAL_BYTES) return false;
-      const head = readFileSync(p, "utf8").trimStart();
-      return head.length > 0 && !head.startsWith("{");
-    } catch {
-      return false;
-    }
-  };
+  const occupiedByNonJournal = (name: string): boolean =>
+    isNonJsonRegularFile(join(parentDir, name));
   const isAvailable = (name: string): boolean =>
     !taken.has(normalize(name)) && !occupiedByNonJournal(name);
   if (isAvailable(TX_JOURNAL_NAME)) return TX_JOURNAL_NAME;
@@ -963,6 +954,41 @@ function journalNameFor(trackerPath: string): string {
   for (let i = 2; ; i += 1) {
     const candidate = `.applications-tx.alt-${i}.json`;
     if (isAvailable(candidate)) return candidate;
+  }
+}
+
+/**
+ * Returns true when filePath is a regular file (of any size) that is empty/whitespace
+ * or whose first non-whitespace byte is not "{". Used so former TSV ledgers
+ * (including >16 KiB or blank files) left in a journal slot are never quarantined
+ * or overwritten as intent journals.
+ */
+function isNonJsonRegularFile(filePath: string): boolean {
+  let fd: number | null = null;
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    fd = openSync(
+      filePath,
+      constants.O_RDONLY | (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0),
+    );
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) return false;
+    const buf = Buffer.alloc(256);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (n === 0) return true;
+    const head = buf.subarray(0, n).toString("utf8").trimStart();
+    return head.length === 0 || !head.startsWith("{");
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
 }
 
@@ -1010,19 +1036,10 @@ function findPendingJournalNames(trackerParentReal: string, trackerPath: string)
       }
     }
     if (!isSource) {
-      // Never treat a non-JSON workspace file (such as a former TSV ledger left
-      // behind after repairing a ledger symlink) as a pending intent journal.
-      let looksLikeJournal = true;
-      try {
-        const st = lstatSync(candidatePath);
-        if (!st.isSymbolicLink() && st.isFile() && st.size <= MAX_JOURNAL_BYTES) {
-          const head = readFileSync(candidatePath, "utf8").trimStart();
-          if (head.length > 0 && !head.startsWith("{")) looksLikeJournal = false;
-        }
-      } catch {
-        // Leave as candidate so recovery can inspect or report real I/O errors.
-      }
-      if (looksLikeJournal) result.push(name);
+      // Never treat a non-JSON workspace file (such as an empty or >16 KiB
+      // former TSV ledger left behind after repairing a ledger symlink) as a
+      // pending intent journal.
+      if (!isNonJsonRegularFile(candidatePath)) result.push(name);
     }
   }
   return result;
@@ -1517,23 +1534,27 @@ function recoverSingleJournal(options: {
     journal.targetAlias !== undefined
       ? parsedTrackerRows.find((r) => r.alias === journal.targetAlias)
       : undefined;
-  const matchedCoreSha =
-    matchedRow !== undefined
-      ? (journal.version === 1 ? rowCoreDigestV1 : rowCoreDigest)(
-          trackerPlainLines[matchedRow.lineIdx] ?? "",
-          matchedRow.colmap,
-        )
-      : null;
+  const matchedLine =
+    matchedRow !== undefined ? (trackerPlainLines[matchedRow.lineIdx] ?? "") : null;
+  const matchedCoreCandidates: string[] =
+    matchedRow !== undefined && matchedLine !== null
+      ? journal.version === 1
+        ? [
+            rowCoreDigestV1(matchedLine, matchedRow.colmap),
+            rowCoreDigest(matchedLine, matchedRow.colmap),
+          ]
+        : [rowCoreDigest(matchedLine, matchedRow.colmap)]
+      : [];
 
   const trackerStillAtPreEdit =
     (journal.beforeTrackerSha256 !== undefined &&
       currentTrackerSha === journal.beforeTrackerSha256 &&
       currentTrackerSha !== journal.trackerSha256) ||
-    (matchedCoreSha !== null &&
+    (matchedCoreCandidates.length > 0 &&
       journal.beforeTrackerCoreSha256 !== undefined &&
       journal.trackerCoreSha256 !== undefined &&
       journal.beforeTrackerCoreSha256 !== journal.trackerCoreSha256 &&
-      matchedCoreSha === journal.beforeTrackerCoreSha256);
+      matchedCoreCandidates.includes(journal.beforeTrackerCoreSha256));
 
   if (trackerStillAtPreEdit) {
     // The tracker holds its pre-edit state (or only notes changed on the row).
@@ -1587,10 +1608,10 @@ function recoverSingleJournal(options: {
       sha256Hex(Buffer.from(trackerPlainLines[matchedRow.lineIdx] ?? "", "utf8")) ===
         journal.trackerLineSha256;
     const coreDigestMatches =
-      matchedCoreSha !== null &&
+      matchedCoreCandidates.length > 0 &&
       journal.trackerCoreSha256 !== undefined &&
       journal.trackerCoreSha256 !== journal.beforeTrackerCoreSha256 &&
-      matchedCoreSha === journal.trackerCoreSha256;
+      matchedCoreCandidates.includes(journal.trackerCoreSha256);
     // Only durable evidence decides the outcome: the committed tracker bytes,
     // the committed target line, or the committed non-notes columns (when a
     // notes-only edit happened while ledger recovery was pending).
@@ -2115,9 +2136,10 @@ export async function updateApplicationFile(
                 pendingNum !== String(target.num) &&
                 (parsedPending.data.targetAlias === undefined ||
                   parsedPending.data.targetAlias !== target.alias);
-              // If the journal recorded non-notes row digests, editing only Notes
-              // on the same row preserves 100% of the recovery proof.
+              // Only version 2 journals use closing-pipe-normalized non-notes digests
+              // that remain invariant even when clearing Notes on a pipe-less row.
               const preservesSameRowEvidence =
+                parsedPending.data.version === 2 &&
                 parsedPending.data.beforeTrackerCoreSha256 !== undefined &&
                 parsedPending.data.trackerCoreSha256 !== undefined;
               safeForNotesOnly = otherRow || preservesSameRowEvidence;
@@ -2398,10 +2420,14 @@ export async function updateApplicationFile(
         );
         if (existingPending.length > 0) {
           const journalList = existingPending.join(", ");
+          const multi = existingPending.length > 1;
+          const guidance = multi
+            ? `To resume, inspect each hidden journal independently (${journalList}) in the tracker folder and compare its ledgerRow with status-log.tsv and applications.md: for each journal, if its transition is already listed or applications.md does not show it, delete that journal and its matching stagedLedgerName temp file; if applications.md shows the transition but status-log.tsv does not list it, add that ledgerRow first, then delete that journal.`
+            : `To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if that transition is already listed, or applications.md does not show it, delete ${journalList} and its matching stagedLedgerName temp file beside it; if applications.md shows the transition but status-log.tsv does not list it, add that ledger row first, then delete ${journalList}.`;
           throw new ApplicationWriteError(
             409,
             "recovery_pending",
-            `An earlier interrupted status change could not be recovered automatically, so status changes are paused. Notes can still be saved. To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if that transition is already listed, or applications.md does not show it, delete ${journalList} and any .status-log.tsv.*.tmp file beside it; if applications.md shows the transition but status-log.tsv does not list it, add that ledger row first, then delete ${journalList}.`,
+            `An earlier interrupted status change could not be recovered automatically, so status changes are paused. Notes can still be saved. ${guidance}`,
           );
         }
         journal = writeIntentJournal({

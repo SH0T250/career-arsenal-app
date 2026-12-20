@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -270,8 +270,20 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
       "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Recruiter | Applied | no | Note |",
     ];
     const renamedRows = extractTrackerTableRows(renamedStatusHeader).rows;
+    expect(renamedRows).toHaveLength(1);
     // Must not fall back to legacy positions and misread Contact ("Recruiter") as Status!
-    expect(renamedRows.every((r) => r.uneditableRow && r.statusRaw !== "Recruiter")).toBe(true);
+    expect(renamedRows[0]?.uneditableRow).toBe(true);
+    expect(renamedRows[0]?.statusRaw).not.toBe("Recruiter");
+
+    const escapedContactStatus = [
+      "| # | Date | Company | Role | Score | Contact \\| Status | PDF | Report | Notes |",
+      "|---|------|---------|------|-------|------------------|-----|--------|-------|",
+      "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Recruiter | no | - | Note |",
+    ];
+    const escapedRows = extractTrackerTableRows(escapedContactStatus).rows;
+    expect(escapedRows).toHaveLength(1);
+    expect(escapedRows[0]?.uneditableRow).toBe(true);
+    expect(escapedRows[0]?.statusRaw).not.toBe("Recruiter");
 
     const duplicateStatusHeader = [
       "| # | Date | Company | Role | Score | Status | Statut | PDF | Notes |",
@@ -285,13 +297,13 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
       "|---|------|---------|------|-------|--------|-----|--------|-------|",
       "| 1 | 2026-11-01 | Real Co | Engineer | 4.2/5 | Applied | no | - | Main |",
       "",
-      "| # | Date | Company | Role | Offer |",
-      "|---|------|---------|------|-------|",
-      "| 1 | 2026-11-02 | Other Co | Summary | Yes |",
+      "| # | Date | Company | Status | Owner |",
+      "|---|------|---------|--------|-------|",
+      "| 1 | 2026-11-02 | Other Co | Applied | Ops |",
     ];
-    expect(extractTrackerTableRows(unrelatedFiveColSummary).rows.map((r) => r.company)).toEqual([
-      "Real Co",
-    ]);
+    const summaryParsed = extractTrackerTableRows(unrelatedFiveColSummary).rows;
+    expect(summaryParsed.map((r) => r.company)).toEqual(["Real Co"]);
+    expect(summaryParsed[0]?.duplicateNum).toBe(false);
   });
 
   it("does not parse a later leading-pipe GFM table after a blank line in a headerless tracker", () => {
@@ -329,5 +341,21 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
     expect(snap.rows).toHaveLength(1);
     expect(snap.rows[0]?.notes).toBe("Fresh note");
     expect(snap.issueCount).toBeGreaterThanOrEqual(1);
+
+    // On POSIX (non-root), an EACCES ledger read failure IS classified as transient.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      rmSync(join(root, "data", "status-log.tsv"), { recursive: true });
+      const tsvPath = join(root, "data", "status-log.tsv");
+      writeFileSync(tsvPath, "1\t2026-11-01\t-\tApplied\tset-status\tInit\n");
+      chmodSync(tsvPath, 0o000);
+      try {
+        const transientSnap = readApplicationsWorkspace({ dataRoot: root, engineDir, env: {} });
+        expect(transientSnap.ledgerReadFailed).toBe(true);
+        expect(transientSnap.ledgerTransientError).toBe(true);
+        expect(transientSnap.rows[0]?.notes).toBe("Fresh note");
+      } finally {
+        chmodSync(tsvPath, 0o644);
+      }
+    }
   });
 });

@@ -173,16 +173,33 @@ function route() {
 // Guard app-owned sidebar/dock link clicks BEFORE the hash changes so a
 // declined leave never leaves the rejected page in browser history.
 navList.addEventListener("click", (event) => {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return;
+  }
   const link = event.target instanceof Element ? event.target.closest("a[data-page]") : null;
   if (link === null) return;
   const nextPage = link.getAttribute("data-page");
-  if (nextPage === null || activePage === null || activePage.id === nextPage) return;
+  const targetHash = link.getAttribute("href");
+  if (nextPage === null || activePage === null) return;
+  // Also guard same-page rail links (e.g. clicking Applications while editing a detail row).
+  if (activePage.id === nextPage && targetHash === window.location.hash) return;
   if (activePage.canLeave) {
     if (!activePage.canLeave()) {
       event.preventDefault();
       return;
     }
     approvedLeaveTarget = nextPage;
+    // Clear approval on next tick so it can never remain stale if navigation does not occur.
+    window.setTimeout(() => {
+      if (approvedLeaveTarget === nextPage) approvedLeaveTarget = null;
+    }, 0);
   }
 });
 

@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v5-cols";
+export const SYNC_LOGIC_VERSION = "v6-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -857,14 +857,10 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     ).HEADER_ALIASES;
     const knownLabelCount = logicalLabels.filter((l) => Object.hasOwn(aliasTable, l)).length;
     // A GFM header with unknown labels is treated as an unverified tracker
-    // header when it has >= 4 known labels including Status, or >= 5 known
-    // labels across >= 6 columns (catching renamed Status columns without
-    // pulling unrelated 5-column summary tables into the tracker).
-    const looseHeader =
-      nextIsDelimiter &&
-      knownLabelCount >= 4 &&
-      (logicalLabels.some((l) => Object.hasOwn(aliasTable, l) && aliasTable[l] === "status") ||
-        (logicalLabels.length >= 6 && knownLabelCount >= 5));
+    // header only when it has >= 6 columns and >= 5 known tracker labels
+    // (catching renamed Status or extra columns without pulling 4- or 5-column
+    // summary tables into the tracker).
+    const looseHeader = nextIsDelimiter && logicalLabels.length >= 6 && knownLabelCount >= 5;
     if (
       (engineTracker.isHeaderRow(trimmedLine) ||
         engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine)) ||
@@ -877,9 +873,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       // (e.g. both Status and Statut) and avoiding legacy-position fallback when
       // the engine does not recognize the header.
       activeHeaderCellCount = logicalCellCount(line);
-      const recognizedHeader =
-        engineTracker.isHeaderRow(trimmedLine) ||
-        engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine));
+      // Recognize only on logical cells so an escaped pipe like "Contact \| Status"
+      // cannot trick the raw engine splitter into falling back to legacy positions.
+      const recognizedHeader = engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine));
       const seenCanonical = new Set<string>();
       let hasDuplicateCanonical = false;
       let hasUnknownLabel = false;
