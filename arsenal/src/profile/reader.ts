@@ -1,6 +1,6 @@
-import { closeSync, fstatSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parseDocument as parseYamlDocument } from "yaml";
 import {
   notRegularFileError,
   openForRead,
@@ -128,6 +128,15 @@ function readConfinedWorkspaceFile(
   } catch (error) {
     if (isMissing(error)) return { kind: "missing" };
     return { kind: "error", message: "Could not verify the file location." };
+  }
+
+  try {
+    if (!lstatSync(realBefore).isFile()) {
+      return { kind: "error", message: "Expected a regular file in the workspace." };
+    }
+  } catch (error) {
+    if (isMissing(error)) return { kind: "missing" };
+    return { kind: "error", message: "Could not inspect this workspace file." };
   }
 
   let fd: number;
@@ -305,7 +314,16 @@ function emptyConfig(
 function parseProfileConfigYaml(text: string, updatedAt: string | null): ProfileConfig {
   let raw: unknown;
   try {
-    raw = parseYaml(text);
+    const doc = parseYamlDocument(text, { logLevel: "silent" });
+    if (doc.errors.length > 0) {
+      return emptyConfig(
+        true,
+        false,
+        "Could not parse config/profile.yml as valid YAML.",
+        updatedAt,
+      );
+    }
+    raw = doc.toJS();
   } catch {
     return emptyConfig(true, false, "Could not parse config/profile.yml as valid YAML.", updatedAt);
   }
@@ -445,23 +463,24 @@ function parseProfileConfigYaml(text: string, updatedAt: string | null): Profile
 function stripInlineLinks(input: string): string {
   let out = "";
   let i = 0;
-  let noMoreCloseBracket = false;
-  let noMoreCloseParen = false;
+  let nextCloseBracket = -2;
+  let nextCloseParen = -2;
   while (i < input.length) {
     const ch = input[i];
     const isImage = ch === "!" && input[i + 1] === "[";
-    if ((isImage || ch === "[") && !noMoreCloseBracket && !noMoreCloseParen) {
+    if (isImage || ch === "[") {
       const labelStart = isImage ? i + 2 : i + 1;
-      const closeBracket = input.indexOf("]", labelStart);
-      if (closeBracket === -1) {
-        noMoreCloseBracket = true;
-      } else if (input[closeBracket + 1] === "(") {
-        const closeParen = input.indexOf(")", closeBracket + 2);
-        if (closeParen === -1) {
-          noMoreCloseParen = true;
-        } else {
-          out += input.slice(labelStart, closeBracket);
-          i = closeParen + 1;
+      if (nextCloseBracket !== -1 && nextCloseBracket < labelStart) {
+        nextCloseBracket = input.indexOf("]", labelStart);
+      }
+      if (nextCloseBracket !== -1 && input[nextCloseBracket + 1] === "(") {
+        const urlStart = nextCloseBracket + 2;
+        if (nextCloseParen !== -1 && nextCloseParen < urlStart) {
+          nextCloseParen = input.indexOf(")", urlStart);
+        }
+        if (nextCloseParen !== -1) {
+          out += input.slice(labelStart, nextCloseBracket);
+          i = nextCloseParen + 1;
           continue;
         }
       }
@@ -635,6 +654,7 @@ export function parseMarkdownBlocks(rawText: string): {
   headings: ProfileHeading[];
   wordCount: number;
   sectionCount: number;
+  tableTruncated: boolean;
 } {
   const normalized = rawText.replace(/\r\n?|\u2028|\u2029/g, "\n");
   const cleaned = stripHtmlComments(normalized);
@@ -644,6 +664,7 @@ export function parseMarkdownBlocks(rawText: string): {
   const usedIds = new Set<string>();
   const nextSuffix = new Map<string, number>();
   let totalTableCells = 0;
+  let tableTruncated = false;
 
   let i = 0;
   while (i < lines.length) {
@@ -706,12 +727,22 @@ export function parseMarkdownBlocks(rawText: string): {
       i += 2;
       while (i < lines.length) {
         const rowLine = (lines[i] ?? "").trim();
-        if (rowLine.length === 0 || !rowLine.includes("|")) break;
+        if (
+          rowLine.length === 0 ||
+          !rowLine.includes("|") ||
+          parseHeadingLine(rowLine) !== null ||
+          isHorizontalRule(rowLine) ||
+          /^(`{3,}|~{3,})/.test(rowLine)
+        ) {
+          break;
+        }
         if (totalTableCells + headers.length <= MAX_TABLE_CELLS) {
           const cells = splitTableRow(rowLine);
           const normalizedRow = headers.map((_, idx) => cells[idx] ?? "");
           rows.push(normalizedRow);
           totalTableCells += headers.length;
+        } else {
+          tableTruncated = true;
         }
         i += 1;
       }
@@ -786,7 +817,7 @@ export function parseMarkdownBlocks(rawText: string): {
   }
 
   const sectionCount = headings.filter((h) => h.level <= 2).length || headings.length;
-  return { blocks, headings, wordCount, sectionCount };
+  return { blocks, headings, wordCount, sectionCount, tableTruncated };
 }
 
 function readMarkdownDocument(
@@ -829,7 +860,7 @@ function readMarkdownDocument(
     present: true,
     readable: true,
     error: null,
-    truncated: result.truncated,
+    truncated: result.truncated || parsed.tableTruncated,
     updatedAt: result.updatedAt,
     wordCount: parsed.wordCount,
     sectionCount: parsed.sectionCount,

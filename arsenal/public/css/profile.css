@@ -370,6 +370,8 @@
   font-weight: 600;
   color: var(--accent);
   text-decoration: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .profile-proof-link:hover {

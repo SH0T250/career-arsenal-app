@@ -147,10 +147,12 @@ function renderSummaryTab(doc, config) {
   }
   if (identity.links.length > 0) {
     const linkRow = el(doc, "div", "profile-links");
+    let linkIdx = 0;
     for (const link of identity.links) {
       const href = safeHref(link.url);
       if (!href) continue;
       const anchor = doc.createElement("a");
+      anchor.id = `profile-link-${linkIdx++}`;
       anchor.className = "profile-link-chip";
       anchor.href = href;
       anchor.target = "_blank";
@@ -240,11 +242,13 @@ function renderSummaryTab(doc, config) {
   if (narrative.proofPoints.length > 0) {
     narrativeCard.append(el(doc, "h3", "profile-subheading", "Proof points"));
     const list = el(doc, "ul", "profile-proof-list");
+    let proofIdx = 0;
     for (const point of narrative.proofPoints) {
       const li = el(doc, "li", "profile-proof-item");
       const href = safeHref(point.url);
       if (href) {
         const anchor = doc.createElement("a");
+        anchor.id = `profile-proof-link-${proofIdx++}`;
         anchor.className = "profile-proof-link";
         anchor.href = href;
         anchor.target = "_blank";
@@ -374,6 +378,8 @@ function renderDocumentTab(doc, documentData, tabId, tabLabel) {
     return wrap;
   }
 
+  let tableIdx = 0;
+  let codeIdx = 0;
   for (const block of documentData.blocks) {
     if (block.type === "heading") {
       const tag = block.level === 1 ? "h2" : block.level === 2 ? "h3" : "h4";
@@ -391,6 +397,7 @@ function renderDocumentTab(doc, documentData, tabId, tabLabel) {
       card.append(list);
     } else if (block.type === "table") {
       const tableWrap = el(doc, "div", "profile-md-table-wrap");
+      tableWrap.id = `profile-doc-${tabId}-table-${tableIdx++}`;
       tableWrap.tabIndex = 0;
       tableWrap.setAttribute("role", "region");
       tableWrap.setAttribute("aria-label", `${tabLabel} table`);
@@ -421,6 +428,7 @@ function renderDocumentTab(doc, documentData, tabId, tabLabel) {
       card.append(el(doc, "blockquote", "profile-md-quote", block.text));
     } else if (block.type === "code") {
       const pre = el(doc, "pre", "profile-md-code");
+      pre.id = `profile-doc-${tabId}-code-${codeIdx++}`;
       pre.tabIndex = 0;
       pre.setAttribute("role", "region");
       pre.setAttribute("aria-label", `${tabLabel} code block`);
@@ -480,6 +488,35 @@ export function mountProfile(doc, options = {}) {
   /** @type {AbortController | null} */
   let inFlight = null;
 
+  /**
+   * Switches the active tab in place without rebuilding document panels.
+   * @param {boolean} focusActiveTab
+   */
+  function syncTabSelection(focusActiveTab) {
+    const tabs = root.querySelectorAll('[role="tab"]');
+    if (tabs.length === 0) {
+      render();
+      return;
+    }
+    for (const tabEl of tabs) {
+      if (!(tabEl instanceof HTMLElement)) continue;
+      const id = tabEl.getAttribute("data-profile-tab");
+      const selected = id === activeTab;
+      tabEl.setAttribute("aria-selected", selected ? "true" : "false");
+      tabEl.tabIndex = selected ? 0 : -1;
+    }
+    for (const tab of PROFILE_TABS) {
+      const panelEl = root.querySelector(`#profile-panel-${tab.id}`);
+      if (panelEl instanceof HTMLElement) {
+        panelEl.hidden = tab.id !== activeTab;
+      }
+    }
+    if (focusActiveTab) {
+      const activeBtn = root.querySelector(`[data-profile-tab="${activeTab}"]`);
+      if (activeBtn instanceof HTMLElement) activeBtn.focus({ preventScroll: true });
+    }
+  }
+
   /** @param {ProfileTabId} tabId */
   function selectTab(tabId) {
     if (activeTab === tabId) return;
@@ -487,7 +524,7 @@ export function mountProfile(doc, options = {}) {
     if (options.onNavigateHash) {
       options.onNavigateHash(hashForProfileTab(tabId));
     }
-    render(`[data-profile-tab="${tabId}"]`);
+    syncTabSelection(true);
   }
 
   /** @param {string | null} [explicitFocusSelector] */
@@ -722,8 +759,12 @@ export function mountProfile(doc, options = {}) {
     onRoute(tab) {
       const next = normalizeProfileTab(tab ?? DEFAULT_PROFILE_TAB);
       if (next !== activeTab) {
+        const hadTabFocus =
+          doc.activeElement instanceof HTMLElement &&
+          doc.activeElement.getAttribute("role") === "tab" &&
+          root.contains(doc.activeElement);
         activeTab = next;
-        render();
+        syncTabSelection(hadTabFocus);
       }
     },
     onRefresh() {
