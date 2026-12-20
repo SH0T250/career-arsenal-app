@@ -165,6 +165,8 @@ const scheduleSyncRetry = (attempt: number): void => {
 };
 const MAX_LEDGER_RETRIES = 12;
 const reconcileAndBroadcast = (attempt = 0): void => {
+  // Carry a queued quiet startup window check forward instead of dropping it.
+  if (retryTimer !== null && !retryTimerLoud) quietReconcilePending = true;
   clearSyncRetry();
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
   const outcome = syncWorkspace();
@@ -238,6 +240,8 @@ const broadcastIfIndexMoved = (synced: boolean, attempt: number): void => {
   const current = indexGeneration();
   if (current === null && !synced) {
     if (retryTimer === null) scheduleQuietRetry(attempt + 1);
+    // A loud retry owns the timer. Let it run the generation check afterward.
+    else if (retryTimerLoud) quietReconcilePending = true;
     return;
   }
   const moved =
