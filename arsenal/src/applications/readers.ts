@@ -865,7 +865,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const isLogicalHeaderRow = (trimmed: string): boolean =>
     engineTracker.isHeaderRow(logicalHeaderLine(trimmed));
   // Four or more leading spaces (or a tab) make an indented code block, not a table.
-  const isIndentedCodeLine = (l: string): boolean => /^(?: {4,}|\t)/.test(l);
+  const isIndentedCodeLine = (l: string): boolean => /^(?: {4,}|[ \t]*\t)/.test(l);
   const hasTrackerHeader = unfencedLines.some(
     (l) => !isIndentedCodeLine(l) && isLogicalHeaderRow(l.trim()),
   );
@@ -912,6 +912,11 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       ) {
         indentedExtraEntries.push({ lineIdx: i, num: indented.num });
       }
+    }
+    if (isIndentedCodeLine(line) && trimmedLine.startsWith("|")) {
+      // An indented code example is never a table header, delimiter, or row,
+      // and never starts an unrelated table.
+      continue;
     }
     if (!trimmedLine.startsWith("|")) {
       // A GFM table header may omit the leading pipe, for example "Metric | Count".

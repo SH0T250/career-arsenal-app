@@ -732,7 +732,7 @@ function cleanupStagedTemp(staged: StagedTempFile | null): void {
       if (st.size !== BigInt(own.content.length)) return;
       let anchoredContent: Buffer;
       try {
-        anchoredContent = readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES);
+        anchoredContent = readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES, st);
       } catch {
         return;
       }
@@ -792,7 +792,7 @@ function commitStagedTemp(options: {
         if (
           tmpLstat.size !== BigInt(expectedStaged.content.length) ||
           Buffer.compare(
-            readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES),
+            readRegularFileNoFollow(anchoredTmp, MAX_TRACKER_BYTES, tmpLstat),
             expectedStaged.content,
           ) !== 0
         ) {
@@ -873,12 +873,25 @@ function missingLedgerTarget(
  * path swapped for a named pipe after an lstat check can never block the
  * server, and a swapped symlink is refused. Throws ENOTFILE for non-regular files.
  */
-function readRegularFileNoFollow(filePath: string, maxBytes: number): Buffer {
+function readRegularFileNoFollow(
+  filePath: string,
+  maxBytes: number,
+  expected?: { dev: bigint; ino: bigint },
+): Buffer {
   const fd = openForRead(filePath, true);
   try {
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     if (!st.isFile()) {
       throw Object.assign(new Error("Not a regular file"), { code: "ENOTFILE" });
+    }
+    // The bytes must come from the same file the earlier lstat inspected.
+    if (
+      expected !== undefined &&
+      expected.ino !== 0n &&
+      st.ino !== 0n &&
+      (st.dev !== expected.dev || st.ino !== expected.ino)
+    ) {
+      throw Object.assign(new Error("File was replaced"), { code: "ENOTFILE" });
     }
     return readBoundedFromFd(fd, maxBytes);
   } finally {
@@ -929,8 +942,13 @@ function resolveConfinedLedgerTarget(
       );
     }
     if (code === "ENOENT" && initialLedger?.isSymbolicLink()) {
-      // A dangling status-log.tsv link is an absent ledger, as the readers treat it.
-      return missingLedgerTarget(dataRoot, engineDir, ledgerPath);
+      // A dangling status-log.tsv link cannot be replaced safely by a rename,
+      // so status logging is refused permanently until the link is repaired.
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Status ledger is a dangling link. Repair or remove status-log.tsv before changing statuses.",
+      );
     }
     if (
       (code === "ENOENT" || code === "ENOTFILE") &&
@@ -951,6 +969,15 @@ function resolveConfinedLedgerTarget(
     // A ledger that was already a directory, pipe, or other non-regular file is
     // a permanent workspace problem, not a race.
     throw error;
+  }
+  if (initialLedger !== null && initialLedger.isFile() && lstatSync(ledgerPath).isSymbolicLink()) {
+    // The ledger was a regular file at the first check and is now a link.
+    const raced = new ApplicationWriteError(
+      409,
+      "workspace_error",
+      "Status ledger disappeared or became a non-regular file while staging.",
+    );
+    throw raced;
   }
   assertNotProtectedTarget(engineDir, details.realPath);
   return {
@@ -1407,7 +1434,7 @@ function stagedOwnedIdentity(
     if (expectedIno !== 0n && st.ino !== 0n && (st.dev !== expectedDev || st.ino !== expectedIno)) {
       return null;
     }
-    const content = readRegularFileNoFollow(stagedPath, MAX_TRACKER_BYTES);
+    const content = readRegularFileNoFollow(stagedPath, MAX_TRACKER_BYTES, st);
     if (sha256Hex(content) !== afterLedgerSha256) return null;
     return { dev: st.dev, ino: st.ino, content };
   } catch {
@@ -1450,6 +1477,7 @@ function quarantineJournal(
           childContent = readRegularFileNoFollow(
             child,
             Math.max(MAX_TRACKER_BYTES, MAX_JOURNAL_BYTES),
+            cst,
           );
         } catch (error) {
           if (isMissing(error) || Reflect.get(Object(error), "code") === "ENOTFILE") return;
@@ -1466,6 +1494,13 @@ function quarantineJournal(
         // Non-blocking, so a file swapped for a named pipe cannot freeze recovery.
         const pfd = openForRead(child, true);
         try {
+          const pst = fstatSync(pfd, { bigint: true });
+          if (
+            !pst.isFile() ||
+            (cst.ino !== 0n && pst.ino !== 0n && (pst.dev !== cst.dev || pst.ino !== cst.ino))
+          ) {
+            return;
+          }
           const buf = Buffer.alloc(256);
           const n = readSync(pfd, buf, 0, buf.length, 0);
           prefix = buf.subarray(0, n);
@@ -1527,6 +1562,7 @@ function unlinkVerifiedFile(
           childContent = readRegularFileNoFollow(
             child,
             Math.max(MAX_TRACKER_BYTES, MAX_JOURNAL_BYTES),
+            cst,
           );
         } catch (error) {
           if (isMissing(error) || Reflect.get(Object(error), "code") === "ENOTFILE") return;
@@ -2274,9 +2310,11 @@ export async function updateApplicationFile(
         const pendingPath = join(trackerDetails.parentRealPath, pendingName);
         let pendingRaw: string | null = null;
         try {
-          const pst = lstatSync(pendingPath);
+          const pst = lstatSync(pendingPath, { bigint: true });
           if (pst.isFile() && !pst.isSymbolicLink() && pst.size <= MAX_JOURNAL_BYTES) {
-            pendingRaw = readRegularFileNoFollow(pendingPath, MAX_JOURNAL_BYTES).toString("utf8");
+            pendingRaw = readRegularFileNoFollow(pendingPath, MAX_JOURNAL_BYTES, pst).toString(
+              "utf8",
+            );
           } else {
             pendingRaw = "";
           }

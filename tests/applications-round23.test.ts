@@ -149,3 +149,14 @@ describe("round 22 recovery findings", () => {
     await recoverPendingApplicationTransaction({ dataRoot: root, engineDir, env: {} });
   });
 });
+
+describe("round 24 findings", () => {
+  it("keeps a headerless row right after an indented header example with no blank line", () => {
+    const result = extractTrackerTableRows([
+      "    | Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "    |---|---|---|---|---|---|---|---|---|---|",
+      "| 1 | 2026-01-01 | Alpha | Dev | 4 | Applied | no | - | note |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
+  });
+});

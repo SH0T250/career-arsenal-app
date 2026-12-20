@@ -337,11 +337,9 @@ export function mountApplications(doc, options = {}) {
       const annotation = sanitizeNotesLikeWriter(committed.prevStatusRaw);
       if (statusAnnotationLikeEngine(committed.prevStatusRaw) !== "") {
         const kept = desired.trim();
+        const escaped = annotation.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const present =
-          kept === annotation ||
-          kept.startsWith(`${annotation}; `) ||
-          kept.endsWith(`; ${annotation}`) ||
-          kept.includes(`; ${annotation}; `);
+          annotation === "" || new RegExp(`(?:^|;\\s*)${escaped}(?:\\s*;|$)`).test(kept);
         if (!present) {
           desired =
             kept && kept !== "\u2014" && kept !== "-" ? `${annotation}; ${kept}` : annotation;
@@ -1193,6 +1191,12 @@ export function mountApplications(doc, options = {}) {
     }
     // Same logical row (even if id changed from num~hash to num).
     if (!isEditDirty()) {
+      if (editIdentityLostConfirmed) {
+        // A save or Reload confirmed on disk that the row is gone. A stale
+        // background response must not clear that, even with a clean draft.
+        return;
+      }
+      committedUnsyncedEdit = null;
       editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
       editBaselineStatusId = item.statusId ?? "";
@@ -1221,9 +1225,28 @@ export function mountApplications(doc, options = {}) {
       // started before the refresh. The disk row holds exactly that committed
       // edit, so adopt its revision and stored values as the baseline and keep
       // the newer draft instead of reporting an external change.
+      const notesTouched = draftNotes !== committedUnsyncedEdit.notes;
+      const committedNotesChanged =
+        item.notes !== committedUnsyncedEdit.notes &&
+        item.notes !== sanitizeNotesLikeWriter(committedUnsyncedEdit.notes);
+      if (notesTouched && committedNotesChanged) {
+        // The writer changed Notes beyond the typed text (for example it moved
+        // a legacy status annotation into Notes), and the newer draft edited
+        // Notes without that text. Adopting silently could erase it, so ask.
+        pendingDiskDetail = item;
+        editExternalConflict = true;
+        editConflictMessage =
+          "Saving the status also moved text into Notes on disk. Reload to see the saved Notes before editing them. Your draft is preserved.";
+        announceEditStatus(editConflictMessage);
+        committedUnsyncedEdit = null;
+        return;
+      }
       // Fields the newer draft left untouched follow the committed disk values,
       // so the next save does not write back stale notes or status.
-      if (draftNotes === committedUnsyncedEdit.notes) draftNotes = item.notes;
+      if (!notesTouched && draftNotes !== item.notes) {
+        draftNotes = item.notes;
+        if (activeEditRefs !== null) activeEditRefs.textarea.value = item.notes;
+      }
       if (draftStatus === "" || draftStatus === committedUnsyncedEdit.statusId) {
         draftStatus = item.statusId ?? draftStatus;
       }
@@ -1240,6 +1263,7 @@ export function mountApplications(doc, options = {}) {
       item.notes !== editBaselineNotes;
     if (
       !changed &&
+      committedUnsyncedEdit === null &&
       editBaselineRevision === null &&
       rev !== null &&
       item.statusRaw === editBaselineStatusRaw &&
