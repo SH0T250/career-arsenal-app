@@ -460,11 +460,19 @@ function verifyParentAndTargetSafe(
         "Target file grew past the 16 MB workspace limit during write.",
       );
     }
-    const currentBytes = readConfinedRegularFileDetails(
-      dataRoot,
-      finalTarget,
-      MAX_TRACKER_BYTES,
-    ).buffer;
+    const currentDetails = readConfinedRegularFileDetails(dataRoot, finalTarget, MAX_TRACKER_BYTES);
+    if (
+      expectedTarget.ino !== 0n &&
+      currentDetails.ino !== 0n &&
+      (currentDetails.dev !== targetLstat.dev || currentDetails.ino !== targetLstat.ino)
+    ) {
+      throw new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Target file was replaced externally during write; refusing to overwrite.",
+      );
+    }
+    const currentBytes = currentDetails.buffer;
     if (Buffer.compare(currentBytes, expectedTarget.content) !== 0) {
       throw new ApplicationWriteError(
         409,
@@ -830,7 +838,7 @@ function commitStagedTemp(options: {
   }
 }
 
-/** Resolves a ledger path whose file is absent (missing, or a dangling link). */
+/** Resolves a ledger path whose file is absent (missing). */
 function missingLedgerTarget(
   dataRoot: string,
   engineDir: string,
@@ -951,7 +959,7 @@ function resolveConfinedLedgerTarget(
       );
     }
     if (
-      (code === "ENOENT" || code === "ENOTFILE") &&
+      (code === "ENOENT" || code === "ENOTFILE" || code === "EOUTSIDE" || code === "ELOOP") &&
       initialLedger !== null &&
       initialLedger.isFile()
     ) {
@@ -963,14 +971,28 @@ function resolveConfinedLedgerTarget(
         "workspace_error",
         "Status ledger disappeared or became a non-regular file while staging.",
       );
-      raced.fsCode = String(code);
+      // ELOOP is listed as permanent for stable symlink loops, but here the
+      // ledger was a regular file a moment ago, so the loop is a transient race.
+      if (code !== "ELOOP" && code !== "EOUTSIDE") raced.fsCode = String(code);
       throw raced;
     }
     // A ledger that was already a directory, pipe, or other non-regular file is
     // a permanent workspace problem, not a race.
     throw error;
   }
-  if (initialLedger !== null && initialLedger.isFile() && lstatSync(ledgerPath).isSymbolicLink()) {
+  let afterLedger: ReturnType<typeof lstatSync> | null = null;
+  if (initialLedger !== null && initialLedger.isFile()) {
+    try {
+      afterLedger = lstatSync(ledgerPath);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+  if (
+    initialLedger !== null &&
+    initialLedger.isFile() &&
+    (afterLedger === null || afterLedger.isSymbolicLink() || !afterLedger.isFile())
+  ) {
     // The ledger was a regular file at the first check and is now a link.
     const raced = new ApplicationWriteError(
       409,
@@ -1088,15 +1110,20 @@ function journalNameFor(trackerPath: string): string {
  * (including >16 KiB or blank files) left in a journal slot are never quarantined
  * or overwritten as intent journals.
  */
-function isNonJsonRegularFile(filePath: string): boolean {
+function isNonJsonRegularFile(filePath: string, expected?: { dev: bigint; ino: bigint }): boolean {
   let fd: number | null = null;
   try {
-    const st = lstatSync(filePath);
+    const st = lstatSync(filePath, { bigint: true });
     if (st.isSymbolicLink() || !st.isFile()) return false;
     // Non-blocking, so a candidate swapped for a named pipe cannot freeze recovery.
     fd = openForRead(filePath, true);
-    const fst = fstatSync(fd);
+    const fst = fstatSync(fd, { bigint: true });
     if (!fst.isFile()) return false;
+    // The prefix must come from the same file the earlier checks inspected.
+    const ref = expected ?? st;
+    if (ref.ino !== 0n && fst.ino !== 0n && (ref.dev !== fst.dev || ref.ino !== fst.ino)) {
+      return false;
+    }
     const buf = Buffer.alloc(256);
     const n = readSync(fd, buf, 0, buf.length, 0);
     if (n === 0) return true;
@@ -1649,7 +1676,7 @@ function recoverSingleJournal(options: {
     if (st.size > BigInt(MAX_JOURNAL_BYTES)) {
       // Never move a non-JSON workspace file (such as an oversized former TSV
       // ledger) aside. Inspect the prefix first; a read failure propagates.
-      if (isNonJsonRegularFile(journalPath)) return;
+      if (isNonJsonRegularFile(journalPath, st)) return;
       // Not a journal this writer could have produced. Move it aside so it
       // cannot block every later status change, but only if it is still the
       // same file that was just inspected.
@@ -1663,6 +1690,8 @@ function recoverSingleJournal(options: {
     try {
       const fst = fstatSync(jfd, { bigint: true });
       if (!fst.isFile() || fst.size > BigInt(MAX_JOURNAL_BYTES)) return;
+      // The journal bytes must come from the same file the lstat inspected.
+      if (st.ino !== 0n && fst.ino !== 0n && (st.dev !== fst.dev || st.ino !== fst.ino)) return;
       const buf = Buffer.alloc(MAX_JOURNAL_BYTES + 1);
       let total = 0;
       while (total < buf.length) {

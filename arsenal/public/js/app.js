@@ -123,8 +123,15 @@ function undoRejectedNavigation(entryIndex, landedSessionIndex, wasTraversal) {
     delta = acceptedSessionIndex - landedSessionIndex;
   } else if (entryIndex === null) {
     if (wasTraversal) {
-      // An older entry without a stored index, and its distance is unknown.
-      // Never rewrite that older entry's address; leave the stack untouched.
+      // An entry without a stored index whose distance is unknown. Going back a
+      // guessed distance could land elsewhere, and adding an entry would change
+      // the stack. Restore the accepted address on this entry instead, so the
+      // address and the editor stay together.
+      window.history.replaceState(
+        window.history.state,
+        "",
+        acceptedHash || window.location.pathname,
+      );
       return;
     }
     // A freshly pushed entry sits one step after the entry the user was on.

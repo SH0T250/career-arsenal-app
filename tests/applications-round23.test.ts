@@ -160,3 +160,32 @@ describe("round 24 findings", () => {
     expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
   });
 });
+
+describe("round 25 findings", () => {
+  it("keeps a headerless row right after an indented header example without a leading pipe", () => {
+    const result = extractTrackerTableRows([
+      "    Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes",
+      "    ---|---|---|---|---|---|---|---|---|---",
+      "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | no | - | note |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
+  });
+
+  it("does not treat a row followed by an indented delimiter example as a table header", () => {
+    const result = extractTrackerTableRows([
+      "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | no | - | note |",
+      "    |---|---|---|---|---|---|---|---|---|",
+      "| 2 | 2026-01-02 | Beta | x | Dev | 4 | Applied | no | - | note |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Alpha", "Beta"]);
+  });
+
+  it("keeps a headerless row after a tab-indented header example", () => {
+    const result = extractTrackerTableRows([
+      "  \t| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+      "  \t|---|---|---|---|---|---|---|---|---|---|",
+      "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | no | - | note |",
+    ]);
+    expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
+  });
+});

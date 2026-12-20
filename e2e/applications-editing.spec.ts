@@ -659,3 +659,173 @@ test("disables Reset when Reload reports the application is gone", async ({ page
     await srv.close();
   }
 });
+
+test("keeps committed values when a stale refresh arrives after a sync_failed save with a clean draft", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}` + "/#applications/1");
+    await expect(page.getByTestId("apps-edit-status")).toHaveValue("applied");
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    let staleDetail: Record<string, unknown> | null = null;
+    let serveStale = false;
+    await page.route("**/api/applications/detail*", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET" && staleDetail === null) {
+        const response = await route.fetch();
+        staleDetail = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: staleDetail });
+        return;
+      }
+      if (request.method() === "GET" && serveStale && staleDetail !== null) {
+        const item = { ...(staleDetail.item as Record<string, unknown>), scoreText: "4.9/5" };
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ...staleDetail, item }),
+        });
+        return;
+      }
+      if (request.method() !== "PATCH") {
+        await route.continue();
+        return;
+      }
+      const trackerPath = join(srv.dataRoot, "data", "applications.md");
+      const disk = readFileSync(trackerPath, "utf8");
+      writeFileSync(
+        trackerPath,
+        disk.replace(
+          "| Northwind Labs | Direct | Platform Engineer | 4.4/5 | Applied |",
+          "| Northwind Labs | Direct | Platform Engineer | 4.4/5 | Offer |",
+        ),
+        "utf8",
+      );
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "sync_failed",
+            message:
+              "Changes were saved to applications.md, but refreshing the local index failed.",
+          },
+        }),
+      });
+    });
+    await page.getByTestId("apps-edit-status").selectOption("offer");
+    await page.getByTestId("apps-edit-save").click();
+    await expect(page.getByTestId("apps-edit-status-msg")).toContainText("refreshing the local");
+    // The draft is clean again, but the committed edit still awaits reconciliation.
+    serveStale = true;
+    const staleResponse = page.waitForResponse(
+      (r) => r.url().includes("/api/applications/detail") && r.request().method() === "GET",
+    );
+    await page.locator("#refresh-button").click();
+    await staleResponse;
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId("apps-edit-status")).toHaveValue("offer");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("keeps a confirmed missing application lost when a stale replacement row arrives with a clean draft", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const notes = page.getByTestId("apps-edit-notes");
+    let original: Record<string, unknown> | null = null;
+    let serveReplacement = false;
+    await page.route("**/api/applications/detail*", async (route) => {
+      const request = route.request();
+      if (request.method() === "PATCH") {
+        await route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "not_found", message: "Application not found." } }),
+        });
+        return;
+      }
+      if (original === null) {
+        const response = await route.fetch();
+        original = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: original });
+        return;
+      }
+      if (serveReplacement && original !== null) {
+        const base = original.item as Record<string, unknown>;
+        const item = { ...base, id: "1~deadbeef", rowKey: "1~deadbeef", company: "Replacement Co" };
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ...original, item }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(`${srv.url}` + "/#applications/1");
+    await expect(notes).toBeVisible();
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    const baselineNotes = await notes.inputValue();
+    await notes.fill("Draft before removal");
+    await page.getByTestId("apps-edit-save").click();
+    await expect(page.getByTestId("apps-edit-error")).toContainText("not found");
+    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+    // Return the draft to its baseline so it is clean.
+    await notes.fill(baselineNotes);
+    serveReplacement = true;
+    const replacementResponse = page.waitForResponse(
+      (r) => r.url().includes("/api/applications/detail") && r.request().method() === "GET",
+    );
+    await page.locator("#refresh-button").click();
+    await replacementResponse;
+    await page.waitForTimeout(300);
+    // A new edit must not re-enable Reset while the identity loss stays confirmed.
+    await notes.fill("Another draft after replacement");
+    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+  } finally {
+    await srv.close();
+  }
+});
+
+test("restores the accepted address after a refused Back onto an unstamped entry without the Navigation API", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+  });
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}` + "/#overview");
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-app-link="1"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.evaluate(() => {
+      window.history.replaceState(null, "");
+    });
+    await page.goForward();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.getByTestId("apps-edit-notes").fill("Unstamped fallback draft");
+    let dialogs = 0;
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.dismiss();
+    });
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Unstamped fallback draft");
+    expect(dialogs).toBe(1);
+  } finally {
+    await srv.close();
+  }
+});

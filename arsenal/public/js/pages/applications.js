@@ -1172,6 +1172,11 @@ export function mountApplications(doc, options = {}) {
       editIdentityLost = true;
       return;
     }
+    if (!force && editIdentityLostConfirmed && editRowKey !== null && editRowKey !== key) {
+      // A stale background response for a replacement row must not clear a
+      // confirmed identity loss, even while the draft is clean.
+      return;
+    }
     if (editRowKey !== key || force) {
       committedUnsyncedEdit = null;
       editRowKey = key;
@@ -1191,6 +1196,17 @@ export function mountApplications(doc, options = {}) {
     }
     // Same logical row (even if id changed from num~hash to num).
     if (!isEditDirty()) {
+      if (
+        !force &&
+        committedUnsyncedEdit !== null &&
+        ((item.statusId ?? "") !== committedUnsyncedEdit.statusId ||
+          item.notes !== expectedCommittedNotes(committedUnsyncedEdit))
+      ) {
+        // A save reached disk but its index sync failed, and the draft is
+        // clean again. A stale response that does not hold the committed edit
+        // must not replace the committed values or restore an old revision.
+        return;
+      }
       if (editIdentityLostConfirmed) {
         // A save or Reload confirmed on disk that the row is gone. A stale
         // background response must not clear that, even with a clean draft.
@@ -1878,7 +1894,9 @@ export function mountApplications(doc, options = {}) {
     addMeta("PDF", item.pdfReady ? "Ready" : "Not generated");
     panel.append(dl);
 
-    if (editRowKey !== stableRowKey(item)) {
+    if (editRowKey !== stableRowKey(item) && !(editIdentityLostConfirmed && editRowKey !== null)) {
+      // A confirmed identity loss keeps the preserved draft and its disabled
+      // Reset even when the panel re-renders with a replacement row.
       syncDraftFromDetail(item, true);
     }
 
