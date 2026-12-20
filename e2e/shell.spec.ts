@@ -165,7 +165,7 @@ test.describe("the recorders in this suite really record", () => {
     }));
     expect(before.changes).toBe(0);
     await page.evaluate(() => {
-      window.location.hash = "#profile";
+      window.location.hash = "#interviews";
     });
     await expect.poll(() => page.evaluate(() => window.__hashChanges)).toBe(1);
     // Setting a new hash adds one history entry. The router then fixes the address in place.
@@ -248,10 +248,11 @@ test.describe("mobile 390x844", () => {
     expect(box?.width).toBe(390);
     expect(box?.height).toBe(64);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
-    await expect(page.locator(".rail-link")).toHaveCount(3);
+    await expect(page.locator(".rail-link")).toHaveCount(4);
     await expect(page.locator(".rail-link").first()).toBeVisible();
     await expect(page.locator(".rail-link").nth(1)).toBeVisible();
     await expect(page.locator(".rail-link").nth(2)).toBeVisible();
+    await expect(page.locator(".rail-link").nth(3)).toBeVisible();
   });
 });
 
@@ -315,23 +316,25 @@ test.describe("motion", () => {
   });
 });
 
-test("lists only Overview, Applications, and Settings and sends unknown hashes back to Overview", async ({
+test("lists only Overview, Applications, Profile, and Settings and sends unknown hashes back to Overview", async ({
   page,
 }) => {
   await page.goto("/");
   const links = page.locator("nav.rail a");
-  await expect(links).toHaveCount(3);
+  await expect(links).toHaveCount(4);
   await expect(links.nth(0)).toHaveText("Overview");
   await expect(links.nth(0)).toHaveAttribute("href", "#overview");
   await expect(links.nth(1)).toHaveText("Applications");
   await expect(links.nth(1)).toHaveAttribute("href", "#applications");
-  await expect(links.nth(2)).toHaveText("Settings");
-  await expect(links.nth(2)).toHaveAttribute("href", "#settings");
+  await expect(links.nth(2)).toHaveText("Profile");
+  await expect(links.nth(2)).toHaveAttribute("href", "#profile");
+  await expect(links.nth(3)).toHaveText("Settings");
+  await expect(links.nth(3)).toHaveAttribute("href", "#settings");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.getByTestId("overview-empty")).toContainText("No tracker file found");
 
-  await links.nth(2).click();
+  await links.nth(3).click();
   await expect(page).toHaveURL(/\/#settings$/);
   await expect(page).toHaveTitle("Settings | Career Arsenal");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
@@ -343,7 +346,7 @@ test("lists only Overview, Applications, and Settings and sends unknown hashes b
   await expect(page.getByTestId("overview-empty")).toBeVisible();
 
   await page.evaluate(() => {
-    window.location.hash = "#profile";
+    window.location.hash = "#interviews";
   });
   await expect(page).toHaveURL(/\/#overview$/);
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);

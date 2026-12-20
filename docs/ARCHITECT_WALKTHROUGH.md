@@ -879,7 +879,23 @@ Before this change, Applications was read-only in the browser and users had to s
 
 ## PR 7. Profile tabs
 
-Not started. This section will be written when that pull request is built.
+### What changed
+
+- Added a read-only `GET /api/profile` endpoint (`arsenal/src/profile/schema.ts`, `arsenal/src/profile/reader.ts`, `arsenal/src/server/profile-routes.ts`) that reads the workspace's four profile files (`config/profile.yml`, `cv.md`, `modes/_profile.md`, and `modes/_brief.md`), validates the output with Zod, and supports weak ETag conditional requests (`If-None-Match` returning `304 Not Modified`).
+- Supported both the compact demo `config/profile.yml` shape and the nested upstream engine schema (`candidate`, `target_roles.archetypes`, `compensation`, `location`, `narrative.proof_points`) while ignoring any secret or password keys and allowlisting only `http://` and `https://` external links.
+- Confined every profile file read to the real workspace root by inode/device identity, opened files with `openForRead(..., true)` and regular-file checks, capped YAML at 256 KB, and bounded markdown reads to 256 KB with a clear truncation badge.
+- Added `config` to `WATCHED_DIRS` in `arsenal/src/server/watcher.ts` so edits to `config/profile.yml` trigger live SSE refreshes alongside `cv.md` and `modes/`.
+- Built the War Room Profile tabs page (`arsenal/public/js/profile-model.js`, `arsenal/public/js/pages/profile.js`, `arsenal/public/css/profile.css`), added **Profile** to the left sidebar and mobile bottom dock, and added sub-tab hash routing (`#profile`, `#profile/cv`, `#profile/narrative`, `#profile/brief`) with ARIA `tablist` keyboard navigation (ArrowLeft, ArrowRight, Home, End).
+- Rendered markdown documents strictly through DOM nodes and `textContent` (zero `innerHTML`, zero inline styles) so the strict Content-Security-Policy holds across all six War Room accents.
+
+### Why
+
+Keeping Profile read-only in its own PR lets you inspect every file that drives Career Arsenal's scoring and CV generation in one place, without mixing risky YAML/markdown file writes into the first release of the page. Computing a weak ETag from the deterministic JSON snapshot means live SSE refreshes triggered by unrelated tracker edits return `304 Not Modified` with zero DOM redraws.
+
+### How to explain it in an interview
+
+- **Boundary validation and defense in depth:** `config/profile.yml` and the markdown files come from disk and may be missing, malformed, huge, or symlinked outside the workspace. The reader confines every path by real directory identity, checks the opened file descriptor is a regular file, caps bytes read, parses markdown into typed blocks validated by Zod, and renders only with `textContent`, eliminating XSS even under untrusted workspace files.
+- **Accessible client routing without a framework:** The tab bar implements the WAI-ARIA `tablist` pattern with roving `tabIndex` and keyboard navigation, synced with URL hashes (`#profile/cv`) so browser Back/Forward and reloads preserve the active tab.
 
 ## PR 8. Interviews
 

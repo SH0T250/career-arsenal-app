@@ -359,6 +359,9 @@ const server = await startServer({
         liveHub,
       },
     },
+    profile: {
+      dataRoot: config.dataRoot,
+    },
     getStatus: () => ({
       ok: true,
       live: !liveHub.closed && watcher.watchedCount > 0,

@@ -6,6 +6,10 @@
  * fixed list and never used as HTML, a path or a selector.
  */
 
+import { DEFAULT_PROFILE_TAB, hashForProfileTab, isValidProfileTab } from "./profile-model.js";
+
+/** @typedef {import("./profile-model.js").ProfileTabId} ProfileTabId */
+
 /** Longer than any page id or application route. Anything over this is refused before matching. */
 export const MAX_HASH_LENGTH = 64;
 
@@ -46,15 +50,16 @@ export function pageFromHash(hash, known, fallback) {
  * @property {T} page
  * @property {string | null} detailId Selected application id, or null.
  * @property {boolean} invalidDetail True when an applications/<segment> hash is not a valid id.
+ * @property {ProfileTabId | null} profileTab Selected profile tab when page is "profile", or null.
  * @property {string} hash Canonical hash to reflect in the address bar.
  */
 
 /**
  * Parses a location hash into a known page plus an optional application detail
- * id (#applications/<id>). Unknown pages, oversized hashes, and nested paths
- * on other pages fall back to the default page. An invalid segment under
- * #applications/<segment> stays on the applications page so the detail panel
- * can show a clean not-found state without breaking the view.
+ * id (#applications/<id>) or profile tab (#profile/<tab>). Unknown pages,
+ * oversized hashes, and nested paths on other pages fall back to the default
+ * page. An invalid segment under #applications/<segment> stays on the
+ * applications page so the detail panel can show a clean not-found state.
  *
  * @template {string} T
  * @param {unknown} hash
@@ -64,24 +69,43 @@ export function pageFromHash(hash, known, fallback) {
  */
 export function parseRoute(hash, known, fallback) {
   if (typeof hash !== "string" || hash.length > MAX_HASH_LENGTH) {
-    return { page: fallback, detailId: null, invalidDetail: false, hash: hashFor(fallback) };
+    return {
+      page: fallback,
+      detailId: null,
+      invalidDetail: false,
+      profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
+      hash: hashFor(fallback),
+    };
   }
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const exact = known.find((page) => page === raw);
   if (exact !== undefined) {
-    return { page: exact, detailId: null, invalidDetail: false, hash: hashFor(exact) };
+    return {
+      page: exact,
+      detailId: null,
+      invalidDetail: false,
+      profileTab: exact === "profile" ? DEFAULT_PROFILE_TAB : null,
+      hash: hashFor(exact),
+    };
   }
   const appsPage = known.find((page) => page === "applications");
   if (appsPage !== undefined && raw.startsWith("applications/")) {
     const rest = raw.slice("applications/".length);
     if (rest === "") {
-      return { page: appsPage, detailId: null, invalidDetail: false, hash: hashFor(appsPage) };
+      return {
+        page: appsPage,
+        detailId: null,
+        invalidDetail: false,
+        profileTab: null,
+        hash: hashFor(appsPage),
+      };
     }
     if (isValidApplicationId(rest)) {
       return {
         page: appsPage,
         detailId: rest,
         invalidDetail: false,
+        profileTab: null,
         hash: hashForApplication(rest),
       };
     }
@@ -91,11 +115,38 @@ export function parseRoute(hash, known, fallback) {
         page: appsPage,
         detailId: rest,
         invalidDetail: true,
+        profileTab: null,
         hash: `#applications/${rest}`,
       };
     }
   }
-  return { page: fallback, detailId: null, invalidDetail: false, hash: hashFor(fallback) };
+  const profilePage = known.find((page) => page === "profile");
+  if (profilePage !== undefined && raw.startsWith("profile/")) {
+    const rest = raw.slice("profile/".length);
+    if (isValidProfileTab(rest)) {
+      return {
+        page: profilePage,
+        detailId: null,
+        invalidDetail: false,
+        profileTab: rest,
+        hash: hashForProfileTab(rest),
+      };
+    }
+    return {
+      page: profilePage,
+      detailId: null,
+      invalidDetail: false,
+      profileTab: DEFAULT_PROFILE_TAB,
+      hash: hashFor(profilePage),
+    };
+  }
+  return {
+    page: fallback,
+    detailId: null,
+    invalidDetail: false,
+    profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
+    hash: hashFor(fallback),
+  };
 }
 
 /**
