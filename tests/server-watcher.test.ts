@@ -458,8 +458,12 @@ describe("createWorkspaceWatcher", () => {
     async () => {
       const root = tempDir();
       mkdirSync(join(root, "REPORTS"));
-      mkdirSync(join(root, "reports"));
-      if (readdirSync(root).length < 2) return; // Case-insensitive disk: nothing to tell apart.
+      try {
+        mkdirSync(join(root, "reports"));
+      } catch {
+        return; // Case-insensitive disk: the second folder cannot exist beside the first.
+      }
+      if (readdirSync(root).length < 2) return;
       writeFileSync(join(root, "REPORTS", "other.md"), "# other\n");
       writeFileSync(join(root, "reports", "001.md"), "# one\n");
       // Let setup events settle so a late delivery cannot land after startup.

@@ -143,14 +143,6 @@ const MAX_HASHED_FILE_BYTES = 64 * 1024 * 1024;
  */
 export const STARTUP_REPLAY_WINDOW_MS = 10_000;
 
-/** Cached digest of one file, reused while its identity and timestamps are unchanged. */
-interface CachedDigest {
-  key: string;
-  digest: string;
-}
-
-type DigestCache = Map<string, CachedDigest>;
-
 /** Appends one length-prefixed field, so no file name or link target can blur a boundary. */
 function field(hash: Hash, value: string | bigint | number): void {
   const text = String(value);
@@ -207,14 +199,11 @@ function snapshotWatchedState(
   realRoot: string | null,
   extraDirs: readonly string[],
   extraRootFiles: ReadonlySet<string>,
-  cache: DigestCache,
 ): string | null {
   const hash = createHash("sha256");
   let complete = true;
-  const seen = new Set<string>();
 
   const addFile = (path: string, label: string): void => {
-    seen.add(path);
     try {
       const stats = lstatSync(path, { bigint: true });
       if (stats.isSymbolicLink()) {
@@ -229,24 +218,10 @@ function snapshotWatchedState(
         field(hash, stats.mode);
         return;
       }
-      const statKey = [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":");
-      if (stats.size > BigInt(MAX_HASHED_FILE_BYTES)) {
-        // Too large to hash on every burst. Identity and both timestamps change
-        // when the file is replaced or rewritten.
-        field(hash, "b");
-        field(hash, label);
-        field(hash, statKey);
-        return;
-      }
-      const cached = cache.get(path);
-      let digest = cached !== undefined && cached.key === statKey ? cached.digest : null;
+      const digest = digestRegularFile(path, stats.size);
       if (digest === null) {
-        digest = digestRegularFile(path, stats.size);
-        if (digest === null) {
-          complete = false;
-          return;
-        }
-        cache.set(path, { key: statKey, digest });
+        complete = false;
+        return;
       }
       field(hash, "f");
       field(hash, label);
@@ -310,34 +285,46 @@ function snapshotWatchedState(
   } catch {
     return null;
   }
-  /** Spelling on disk of a top-level folder, preferring the exact watched name. */
-  const topSpelling = (dir: string): string => {
-    if (rootNames.includes(dir)) return dir;
-    if (!CASE_INSENSITIVE_FS) return dir;
-    return rootNames.find((name) => normalizeName(name) === dir) ?? dir;
-  };
-  /** Spelling on disk of an extra folder, read from its parent listing. */
-  const extraSpelling = (dir: string): string => {
-    const base = basename(dir);
+  /**
+   * Spelling on disk of a folder at path, read from its parent listing.
+   * The exact name wins. A case variant is used only when the exact path
+   * resolves to it, which happens on a case-insensitive volume. On a
+   * case-sensitive volume a lone variant is a different folder that is not
+   * watched, so the exact name is kept and the folder counts as missing.
+   */
+  const diskSpelling = (path: string, names: readonly string[] | null): string => {
+    const base = basename(path);
+    if (names === null || names.includes(base)) return base;
+    if (!CASE_INSENSITIVE_FS) return base;
+    const variant = names.find((name) => normalizeName(name) === normalizeName(base));
+    if (variant === undefined) return base;
     try {
-      const names = readdirSync(dirname(dir));
-      if (names.includes(base)) return base;
-      if (!CASE_INSENSITIVE_FS) return base;
-      return names.find((name) => normalizeName(name) === normalizeName(base)) ?? base;
+      const exact = statSync(path, { bigint: true });
+      const other = statSync(join(dirname(path), variant), { bigint: true });
+      if (exact.dev === other.dev && exact.ino === other.ino) return variant;
     } catch {
-      return base;
+      // The exact path does not resolve, so the variant is a different folder.
+    }
+    return base;
+  };
+  const parentNames = (path: string): string[] | null => {
+    try {
+      return readdirSync(dirname(path));
+    } catch {
+      return null;
     }
   };
 
   for (const dir of WATCHED_DIRS) {
-    const spelling = topSpelling(dir);
+    const path = join(root, dir);
+    const spelling = diskSpelling(path, rootNames);
     field(hash, "n");
     field(hash, spelling);
     addTree(join(root, spelling), dir, 0);
   }
   for (const dir of [...extraDirs].sort()) {
     field(hash, "e");
-    field(hash, extraSpelling(dir));
+    field(hash, diskSpelling(dir, parentNames(dir)));
     addTree(dir, "extra:" + dir, 0);
   }
   const rootFiles = new Set<string>([...WATCHED_FILE_SET, ...extraRootFiles]);
@@ -347,9 +334,6 @@ function snapshotWatchedState(
     field(hash, "r");
     field(hash, name);
     addFile(join(root, name), "root:" + normalizeName(name));
-  }
-  for (const key of [...cache.keys()]) {
-    if (!seen.has(key)) cache.delete(key);
   }
   return complete ? hash.digest("hex") : null;
 }
@@ -387,8 +371,25 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
    * Null means the last snapshot could not be read fully.
    */
   let lastSnapshot: string | null = null;
-  let startedAt = Date.now();
-  const digestCache: DigestCache = new Map();
+  let startedAt = performance.now();
+  let suppressedInWindow = false;
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Monotonic clock, so a wall-clock change cannot stretch the window.
+  const inStartupWindow = (): boolean => performance.now() - startedAt <= STARTUP_REPLAY_WINDOW_MS;
+
+  /**
+   * When the startup window ends, reconcile once if any burst was dropped.
+   * Another writer can change a file and restore it within the window while
+   * the index moved on, and the dropped burst would otherwise leave the index
+   * stale until the next change.
+   */
+  const endStartupWindow = (): void => {
+    windowTimer = undefined;
+    if (closed || !suppressedInWindow) return;
+    suppressedInWindow = false;
+    options.onChange();
+  };
 
   const flush = (): void => {
     if (debounceTimer !== undefined) {
@@ -400,13 +401,14 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
       maxWaitTimer = undefined;
     }
     if (closed) return;
-    // Drop bursts that left every watched file as it was, such as macOS
-    // replaying writes from just before the watch started.
     // Only shortly after startup, drop bursts that left every watched file as
     // it was, such as macOS replaying writes from just before the watch started.
-    if (Date.now() - startedAt <= STARTUP_REPLAY_WINDOW_MS) {
-      const next = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles, digestCache);
-      if (next !== null && next === lastSnapshot) return;
+    if (inStartupWindow()) {
+      const next = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
+      if (next !== null && next === lastSnapshot) {
+        suppressedInWindow = true;
+        return;
+      }
       lastSnapshot = next;
     }
     options.onChange();
@@ -663,8 +665,10 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   }
 
   reconcileAllTopDirs();
-  lastSnapshot = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles, digestCache);
-  startedAt = Date.now();
+  lastSnapshot = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
+  startedAt = performance.now();
+  windowTimer = setTimeout(endStartupWindow, STARTUP_REPLAY_WINDOW_MS + maxWaitMs + debounceMs);
+  windowTimer.unref();
 
   return {
     get watchedCount(): number {
@@ -680,6 +684,10 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
       if (maxWaitTimer !== undefined) {
         clearTimeout(maxWaitTimer);
         maxWaitTimer = undefined;
+      }
+      if (windowTimer !== undefined) {
+        clearTimeout(windowTimer);
+        windowTimer = undefined;
       }
       for (const key of [...watchers.keys()]) {
         dropWatcher(key);
