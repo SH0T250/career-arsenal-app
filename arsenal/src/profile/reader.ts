@@ -144,16 +144,16 @@ function readConfinedWorkspaceFile(
       throw notRegularFileError();
     }
 
-    // Re-verify confinement and descriptor identity after opening to close TOCTOU races.
+    // Re-verify confinement, path stability, and descriptor identity after opening.
     const realAfter = realpathSync(candidate);
-    if (!isInsideRootSafely(realRoot, realAfter)) {
+    if (realAfter !== realBefore || !isInsideRootSafely(realRoot, realAfter)) {
       return { kind: "error", message: "File is outside the workspace." };
     }
     const afterStats = statSync(realAfter, { bigint: true });
     if (
-      fdStats.ino !== 0n &&
-      afterStats.ino !== 0n &&
-      (fdStats.dev !== afterStats.dev || fdStats.ino !== afterStats.ino)
+      fdStats.ino === 0n || afterStats.ino === 0n
+        ? fdStats.size !== afterStats.size || fdStats.mtimeMs !== afterStats.mtimeMs
+        : fdStats.dev !== afterStats.dev || fdStats.ino !== afterStats.ino
     ) {
       return { kind: "error", message: "Workspace file changed while reading." };
     }
@@ -238,6 +238,16 @@ export function sanitizeExternalUrl(raw: unknown): string | null {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     if (parsed.username !== "" || parsed.password !== "") return null;
+    for (const key of parsed.searchParams.keys()) {
+      if (/^(?:pass(?:word|wd)?|pwd|secret|token|access_token|api_?key|auth|key)$/i.test(key)) {
+        return null;
+      }
+    }
+    if (
+      /(?:^|[&#])(?:pass(?:word|wd)?|pwd|secret|token|access_token|api_?key)=/i.test(parsed.hash)
+    ) {
+      return null;
+    }
     if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
     return parsed.toString();
   } catch {
@@ -435,15 +445,21 @@ function parseProfileConfigYaml(text: string, updatedAt: string | null): Profile
 function stripInlineLinks(input: string): string {
   let out = "";
   let i = 0;
+  let noMoreCloseBracket = false;
+  let noMoreCloseParen = false;
   while (i < input.length) {
     const ch = input[i];
     const isImage = ch === "!" && input[i + 1] === "[";
-    if (isImage || ch === "[") {
+    if ((isImage || ch === "[") && !noMoreCloseBracket && !noMoreCloseParen) {
       const labelStart = isImage ? i + 2 : i + 1;
       const closeBracket = input.indexOf("]", labelStart);
-      if (closeBracket !== -1 && input[closeBracket + 1] === "(") {
+      if (closeBracket === -1) {
+        noMoreCloseBracket = true;
+      } else if (input[closeBracket + 1] === "(") {
         const closeParen = input.indexOf(")", closeBracket + 2);
-        if (closeParen !== -1) {
+        if (closeParen === -1) {
+          noMoreCloseParen = true;
+        } else {
           out += input.slice(labelStart, closeBracket);
           i = closeParen + 1;
           continue;
@@ -464,6 +480,10 @@ function stripPairedDelimiter(input: string, delim: string): string {
   while (i < input.length) {
     if (input.startsWith(delim, i)) {
       const close = input.indexOf(delim, i + len);
+      if (close === -1) {
+        out += input.slice(i);
+        break;
+      }
       if (close > i + len) {
         out += input.slice(i + len, close);
         i = close + len;
@@ -487,7 +507,11 @@ export function stripInlineMarkdown(text: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
-function slugifyHeading(text: string, usedIds: Set<string>): string {
+function slugifyHeading(
+  text: string,
+  usedIds: Set<string>,
+  nextSuffix: Map<string, number>,
+): string {
   const base =
     text
       .toLowerCase()
@@ -495,10 +519,12 @@ function slugifyHeading(text: string, usedIds: Set<string>): string {
       .replace(/^-+|-+$/g, "") || "section";
   if (!usedIds.has(base)) {
     usedIds.add(base);
+    nextSuffix.set(base, 2);
     return base;
   }
-  let suffix = 2;
+  let suffix = nextSuffix.get(base) ?? 2;
   while (usedIds.has(`${base}-${suffix}`)) suffix += 1;
+  nextSuffix.set(base, suffix + 1);
   const id = `${base}-${suffix}`;
   usedIds.add(id);
   return id;
@@ -537,11 +563,31 @@ function isTableSeparatorLine(trimmed: string): boolean {
   return cells.every((cell) => /^:?-{3,}:?$/.test(cell));
 }
 
+const MAX_TABLE_COLUMNS = 32;
+const MAX_TABLE_CELLS = 2000;
+
 function splitTableRow(trimmed: string): string[] {
   let line = trimmed;
   if (line.startsWith("|")) line = line.slice(1);
-  if (line.endsWith("|")) line = line.slice(0, -1);
-  return line.split("|").map((cell) => stripInlineMarkdown(cell.trim()));
+  if (line.endsWith("|") && !line.endsWith("\\|")) line = line.slice(0, -1);
+  const cells: string[] = [];
+  let current = "";
+  for (let idx = 0; idx < line.length; idx += 1) {
+    if (line[idx] === "\\" && line[idx + 1] === "|") {
+      current += "|";
+      idx += 1;
+      continue;
+    }
+    if (line[idx] === "|") {
+      cells.push(stripInlineMarkdown(current.trim()));
+      current = "";
+      if (cells.length >= MAX_TABLE_COLUMNS) return cells;
+      continue;
+    }
+    current += line[idx];
+  }
+  cells.push(stripInlineMarkdown(current.trim()));
+  return cells;
 }
 
 function isHorizontalRule(trimmed: string): boolean {
@@ -567,9 +613,20 @@ function isBlockStart(trimmed: string, nextTrimmed: string | undefined): boolean
  * a comment cut mid-way by preview truncation).
  */
 function stripHtmlComments(text: string): string {
-  const withoutClosed = text.replace(/<!--[\s\S]*?-->/g, "");
-  const openIdx = withoutClosed.indexOf("<!--");
-  return openIdx === -1 ? withoutClosed : withoutClosed.slice(0, openIdx);
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf("<!--", i);
+    if (open === -1) {
+      out += text.slice(i);
+      break;
+    }
+    out += text.slice(i, open);
+    const close = text.indexOf("-->", open + 4);
+    if (close === -1) break;
+    i = close + 3;
+  }
+  return out;
 }
 
 /** Parses a markdown document into safe structured blocks for DOM textContent rendering. */
@@ -585,6 +642,8 @@ export function parseMarkdownBlocks(rawText: string): {
   const blocks: ProfileDocumentBlock[] = [];
   const headings: ProfileHeading[] = [];
   const usedIds = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+  let totalTableCells = 0;
 
   let i = 0;
   while (i < lines.length) {
@@ -623,7 +682,7 @@ export function parseMarkdownBlocks(rawText: string): {
     // ATX heading
     const headingParsed = parseHeadingLine(trimmed);
     if (headingParsed !== null) {
-      const id = slugifyHeading(headingParsed.text, usedIds);
+      const id = slugifyHeading(headingParsed.text, usedIds, nextSuffix);
       const heading: ProfileHeading = { level: headingParsed.level, text: headingParsed.text, id };
       headings.push(heading);
       blocks.push({ type: "heading", ...heading });
@@ -641,15 +700,19 @@ export function parseMarkdownBlocks(rawText: string): {
     // Pipe table (header + separator + data rows)
     const nextTrimmed = (lines[i + 1] ?? "").trim();
     if (trimmed.includes("|") && isTableSeparatorLine(nextTrimmed)) {
-      const headers = splitTableRow(trimmed);
+      const headers = splitTableRow(trimmed).slice(0, MAX_TABLE_COLUMNS);
       const rows: string[][] = [];
+      totalTableCells += headers.length;
       i += 2;
       while (i < lines.length) {
         const rowLine = (lines[i] ?? "").trim();
         if (rowLine.length === 0 || !rowLine.includes("|")) break;
-        const cells = splitTableRow(rowLine);
-        const normalizedRow = headers.map((_, idx) => cells[idx] ?? "");
-        rows.push(normalizedRow);
+        if (totalTableCells + headers.length <= MAX_TABLE_CELLS) {
+          const cells = splitTableRow(rowLine);
+          const normalizedRow = headers.map((_, idx) => cells[idx] ?? "");
+          rows.push(normalizedRow);
+          totalTableCells += headers.length;
+        }
         i += 1;
       }
       if (headers.length > 0) blocks.push({ type: "table", headers, rows });

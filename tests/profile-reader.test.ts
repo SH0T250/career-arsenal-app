@@ -40,6 +40,8 @@ describe("profile reader helpers", () => {
     expect(sanitizeExternalUrl("mailto:test@example.com")).toBeNull();
     expect(sanitizeExternalUrl("https://user:secret@example.com/demo")).toBeNull();
     expect(sanitizeExternalUrl("https://token@example.com/demo")).toBeNull();
+    expect(sanitizeExternalUrl("https://example.com/demo?password=123")).toBeNull();
+    expect(sanitizeExternalUrl("https://example.com/demo#token=abc")).toBeNull();
     expect(sanitizeExternalUrl("not a url")).toBeNull();
     expect(sanitizeExternalUrl("")).toBeNull();
     expect(sanitizeExternalUrl(null)).toBeNull();
@@ -52,6 +54,26 @@ describe("profile reader helpers", () => {
     expect(stripInlineMarkdown("*Italic* and _underlined_ text")).toBe(
       "Italic and underlined text",
     );
+  });
+
+  it("parses adversarial 256 KB markdown with unclosed tokens and huge tables in linear time", () => {
+    const start = performance.now();
+    const evil =
+      "[".repeat(40_000) +
+      "\n" +
+      "# Same\n".repeat(1_000) +
+      "| A | B |\n| --- | --- |\n" +
+      "| x\\|y | z |\n".repeat(1_500) +
+      "\n<!-- ".repeat(5_000);
+    const parsed = parseMarkdownBlocks(evil);
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(1500);
+    const table = parsed.blocks.find((b) => b.type === "table");
+    expect(table?.type).toBe("table");
+    if (table?.type === "table") {
+      expect(table.rows[0]).toEqual(["x|y", "z"]);
+      expect(table.rows.length).toBeLessThanOrEqual(1000);
+    }
   });
 
   it("parses markdown blocks, headings, lists, quotes, code fences, and strips HTML comments", () => {

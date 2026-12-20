@@ -391,6 +391,9 @@ function renderDocumentTab(doc, documentData, tabId, tabLabel) {
       card.append(list);
     } else if (block.type === "table") {
       const tableWrap = el(doc, "div", "profile-md-table-wrap");
+      tableWrap.tabIndex = 0;
+      tableWrap.setAttribute("role", "region");
+      tableWrap.setAttribute("aria-label", `${tabLabel} table`);
       const table = el(doc, "table", "profile-md-table");
       const thead = el(doc, "thead");
       const headRow = el(doc, "tr");
@@ -418,6 +421,9 @@ function renderDocumentTab(doc, documentData, tabId, tabLabel) {
       card.append(el(doc, "blockquote", "profile-md-quote", block.text));
     } else if (block.type === "code") {
       const pre = el(doc, "pre", "profile-md-code");
+      pre.tabIndex = 0;
+      pre.setAttribute("role", "region");
+      pre.setAttribute("aria-label", `${tabLabel} code block`);
       pre.append(el(doc, "code", "", block.text));
       card.append(pre);
     } else if (block.type === "rule") {

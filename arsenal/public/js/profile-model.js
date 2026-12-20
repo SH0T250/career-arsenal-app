@@ -226,7 +226,7 @@ export function tabStatus(data, tabId) {
   const doc = data.documents[tabId];
   if (!doc.present) return { state: "missing", label: "Missing" };
   if (!doc.readable || doc.error) return { state: "error", label: "Unreadable" };
-  return { state: "ready", label: `${doc.wordCount} words` };
+  return { state: "ready", label: formatWordCount(doc.wordCount) };
 }
 
 /**
@@ -296,12 +296,31 @@ export function isValidProfileResponse(value) {
   if (typeof config !== "object" || config === null || Array.isArray(config)) return false;
   if (typeof docs !== "object" || docs === null || Array.isArray(docs)) return false;
   const d = /** @type {Record<string, unknown>} */ (docs);
+  const cfg = /** @type {Record<string, unknown>} */ (config);
+  const isDoc = (/** @type {unknown} */ x) => {
+    if (typeof x !== "object" || x === null || Array.isArray(x)) return false;
+    const rec = /** @type {Record<string, unknown>} */ (x);
+    return (
+      typeof rec.path === "string" &&
+      typeof rec.present === "boolean" &&
+      typeof rec.readable === "boolean" &&
+      Array.isArray(rec.headings) &&
+      Array.isArray(rec.blocks)
+    );
+  };
   return (
-    typeof d.cv === "object" &&
-    d.cv !== null &&
-    typeof d.narrative === "object" &&
-    d.narrative !== null &&
-    typeof d.brief === "object" &&
-    d.brief !== null
+    typeof cfg.present === "boolean" &&
+    typeof cfg.readable === "boolean" &&
+    typeof cfg.identity === "object" &&
+    cfg.identity !== null &&
+    typeof cfg.targetRoles === "object" &&
+    cfg.targetRoles !== null &&
+    typeof cfg.compensation === "object" &&
+    cfg.compensation !== null &&
+    typeof cfg.narrative === "object" &&
+    cfg.narrative !== null &&
+    isDoc(d.cv) &&
+    isDoc(d.narrative) &&
+    isDoc(d.brief)
   );
 }
