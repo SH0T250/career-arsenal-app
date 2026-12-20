@@ -109,13 +109,33 @@ export type ApplicationUpdateInput = z.infer<typeof applicationUpdateBodySchema>
 export class ApplicationWriteError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Underlying filesystem code when a filesystem failure was wrapped, so retry logic can still classify it. */
+  fsCode: string | undefined;
 
   constructor(status: number, code: string, message: string) {
     super(message);
     this.name = "ApplicationWriteError";
     this.status = status;
     this.code = code;
+    this.fsCode = undefined;
   }
+}
+
+/** Builds a write error that keeps the wrapped filesystem error code (for example EACCES). */
+function wrappedWriteError(
+  status: number,
+  code: string,
+  message: string,
+  cause: unknown,
+): ApplicationWriteError {
+  const err = new ApplicationWriteError(status, code, message);
+  try {
+    const fsCode: unknown = Reflect.get(Object(cause), "code");
+    if (typeof fsCode === "string" && /^[A-Z0-9_]{1,40}$/.test(fsCode)) err.fsCode = fsCode;
+  } catch {
+    // Ignore unreadable causes.
+  }
+  return err;
 }
 
 export interface WriteQueue {
@@ -270,11 +290,12 @@ function assertNotProtectedTarget(engineDir: string, realTargetPath: string): vo
   let realEngine: string;
   try {
     realEngine = realpathSync.native(engineDir);
-  } catch {
-    throw new ApplicationWriteError(
+  } catch (error) {
+    throw wrappedWriteError(
       500,
       "workspace_error",
       "Could not verify the protected engine directory; refusing to write.",
+      error,
     );
   }
   if (isInsideRealDirectory(realEngine, realTargetPath)) {
@@ -290,10 +311,11 @@ function assertNotProtectedTarget(engineDir: string, realTargetPath: string): vo
     realLogo = realpathSync.native(logoCandidate);
   } catch (error) {
     if (isMissing(error)) return;
-    throw new ApplicationWriteError(
+    throw wrappedWriteError(
       500,
       "workspace_error",
       "Could not verify the protected brand asset path; refusing to write.",
+      error,
     );
   }
   if (isSamePath(realTargetPath, realLogo)) {
@@ -321,10 +343,11 @@ function assertNotProtectedTarget(engineDir: string, realTargetPath: string): vo
   } catch (error) {
     if (error instanceof ApplicationWriteError) throw error;
     if (isMissing(error)) return;
-    throw new ApplicationWriteError(
+    throw wrappedWriteError(
       500,
       "workspace_error",
       "Could not verify target identity against protected brand asset; refusing to write.",
+      error,
     );
   }
 }
@@ -394,10 +417,11 @@ function verifyParentAndTargetSafe(
       }
     } catch (error) {
       if (error instanceof ApplicationWriteError) throw error;
-      throw new ApplicationWriteError(
+      throw wrappedWriteError(
         409,
         "workspace_error",
         "Configured target path could not be verified during write.",
+        error,
       );
     }
   }
@@ -656,11 +680,12 @@ function anchorParentDir(parent: VerifiedParent): AnchoredDir {
   const previousCwd = process.cwd();
   try {
     process.chdir(parent.parentRealPath);
-  } catch {
-    throw new ApplicationWriteError(
+  } catch (error) {
+    throw wrappedWriteError(
       409,
       "workspace_error",
       "Target folder could not be entered for a confined file operation.",
+      error,
     );
   }
   const restore = (): void => {
@@ -979,8 +1004,13 @@ function isNonJsonRegularFile(filePath: string): boolean {
     if (n === 0) return true;
     const head = buf.subarray(0, n).toString("utf8").trimStart();
     return head.length === 0 || !head.startsWith("{");
-  } catch {
-    return false;
+  } catch (error) {
+    // A vanished file is simply not a non-JSON occupant. Any other failure
+    // (EACCES, EIO, EBUSY) means the contents are unknown: propagate it so
+    // recovery retries instead of treating an unreadable former TSV ledger as
+    // a journal and quarantining it.
+    if (isMissing(error)) return false;
+    throw error;
   } finally {
     if (fd !== null) {
       try {
@@ -1468,6 +1498,9 @@ function recoverSingleJournal(options: {
       return;
     }
     if (st.size > BigInt(MAX_JOURNAL_BYTES)) {
+      // Never move a non-JSON workspace file (such as an oversized former TSV
+      // ledger) aside. Inspect the prefix first; a read failure propagates.
+      if (isNonJsonRegularFile(journalPath)) return;
       // Not a journal this writer could have produced. Move it aside so it
       // cannot block every later status change, but only if it is still the
       // same file that was just inspected.
@@ -2136,13 +2169,23 @@ export async function updateApplicationFile(
                 pendingNum !== String(target.num) &&
                 (parsedPending.data.targetAlias === undefined ||
                   parsedPending.data.targetAlias !== target.alias);
+              // A journal that records only whole-file tracker hashes loses its
+              // only recovery proof when any other row is rewritten. Allow an
+              // other-row notes save only when row-level evidence (the target
+              // alias plus its line or core digest) survives that save.
+              const hasRowLevelEvidence =
+                parsedPending.data.targetAlias !== undefined &&
+                (parsedPending.data.trackerLineSha256 !== undefined ||
+                  (parsedPending.data.trackerCoreSha256 !== undefined &&
+                    parsedPending.data.beforeTrackerCoreSha256 !== undefined));
               // Only version 2 journals use closing-pipe-normalized non-notes digests
               // that remain invariant even when clearing Notes on a pipe-less row.
               const preservesSameRowEvidence =
                 parsedPending.data.version === 2 &&
                 parsedPending.data.beforeTrackerCoreSha256 !== undefined &&
                 parsedPending.data.trackerCoreSha256 !== undefined;
-              safeForNotesOnly = otherRow || preservesSameRowEvidence;
+              safeForNotesOnly =
+                (otherRow && hasRowLevelEvidence) || (!otherRow && preservesSameRowEvidence);
             }
           } catch {
             safeForNotesOnly = false;
@@ -2422,8 +2465,8 @@ export async function updateApplicationFile(
           const journalList = existingPending.join(", ");
           const multi = existingPending.length > 1;
           const guidance = multi
-            ? `To resume, inspect each hidden journal independently (${journalList}) in the tracker folder and compare its ledgerRow with status-log.tsv and applications.md: for each journal, if its transition is already listed or applications.md does not show it, delete that journal and its matching stagedLedgerName temp file; if applications.md shows the transition but status-log.tsv does not list it, add that ledgerRow first, then delete that journal.`
-            : `To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if that transition is already listed, or applications.md does not show it, delete ${journalList} and its matching stagedLedgerName temp file beside it; if applications.md shows the transition but status-log.tsv does not list it, add that ledger row first, then delete ${journalList}.`;
+            ? `To resume, inspect each hidden journal independently (${journalList}) in the tracker folder and compare its ledgerRow with status-log.tsv and applications.md: for each journal, if applications.md does not show its transition, or its transition appears in status-log.tsv after the ledger position recorded in that journal, delete that journal and its matching stagedLedgerName temp file; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledgerRow first, then delete that journal. An identical older row from before the interrupted save does not count.`
+            : `To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if applications.md does not show that transition, or that transition appears in status-log.tsv after the ledger position recorded in the journal, delete ${journalList} and its matching stagedLedgerName temp file beside it; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledger row first, then delete ${journalList}. An identical older row from before the interrupted save does not count.`;
           throw new ApplicationWriteError(
             409,
             "recovery_pending",

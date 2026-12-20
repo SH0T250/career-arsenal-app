@@ -59,7 +59,7 @@ import { hashFor, hashForApplication } from "../router.js";
 /**
  * @typedef {object} ApplicationsController
  * @property {HTMLElement} element
- * @property {(update: ApplicationsRouteUpdate) => void} onRoute
+ * @property {(update: ApplicationsRouteUpdate, approved?: boolean) => boolean} onRoute
  * @property {() => void} onRefresh
  * @property {() => void} destroy
  * @property {() => boolean} [canLeave]
@@ -701,8 +701,13 @@ export function mountApplications(doc, options = {}) {
   /** @param {string} key */
   function markApprovedDetailSwitch(key) {
     approvedDetailSwitch = key;
+    const targetHash = key === "__close__" ? hashFor("applications") : hashForApplication(key);
+    // Clear only when the address did not change, so the approval survives until
+    // the route update reads it, but never stays stale.
     doc.defaultView?.setTimeout(() => {
-      if (approvedDetailSwitch === key) approvedDetailSwitch = null;
+      if (approvedDetailSwitch === key && doc.defaultView?.location.hash !== targetHash) {
+        approvedDetailSwitch = null;
+      }
     }, 0);
   }
 
@@ -2482,21 +2487,21 @@ export function mountApplications(doc, options = {}) {
   }
 
   /** @param {ApplicationsRouteUpdate} update */
-  function applyRouteUpdate(update) {
+  /**
+   * @param {ApplicationsRouteUpdate} update
+   * @param {boolean} [shellApproved]
+   * @returns {boolean} false when the switch was refused and the shell must undo the navigation.
+   */
+  function applyRouteUpdate(update, shellApproved = false) {
     const prevId = selectedId;
     const switchKey = update.detailId ?? "__close__";
-    const alreadyApproved = approvedDetailSwitch === switchKey;
+    const alreadyApproved = shellApproved || approvedDetailSwitch === switchKey;
     approvedDetailSwitch = null;
     if (!alreadyApproved && prevId !== null && update.detailId !== prevId && editSaving) {
-      if (doc.defaultView !== null) {
-        const keepHash = hashForApplication(prevId);
-        if (doc.defaultView.location.hash !== keepHash) {
-          // pushState preserves the earlier history entry when Back was pressed.
-          doc.defaultView.history.pushState(null, "", keepHash);
-        }
-      }
+      // The shell returns to the previous history entry, so Back and Forward
+      // stay exactly as they were.
       announceEditStatus("A save is still in progress. Wait a moment before leaving.");
-      return;
+      return false;
     }
     if (
       !alreadyApproved &&
@@ -2506,18 +2511,14 @@ export function mountApplications(doc, options = {}) {
       doc.defaultView !== null &&
       !doc.defaultView.confirm("You have unsaved changes. Discard them and leave this application?")
     ) {
-      const keepHash = hashForApplication(prevId);
-      if (doc.defaultView.location.hash !== keepHash) {
-        doc.defaultView.history.pushState(null, "", keepHash);
-      }
-      return;
+      return false;
     }
     const prevCanonical = canonicalSelectedId;
     const prevInvalid = selectedInvalid;
     selectedId = update.detailId;
     selectedInvalid = update.invalidDetail;
 
-    if (prevId === selectedId && prevInvalid === selectedInvalid) return;
+    if (prevId === selectedId && prevInvalid === selectedInvalid) return true;
 
     canonicalSelectedId = null;
     syncRowSelection();
@@ -2543,12 +2544,12 @@ export function mountApplications(doc, options = {}) {
           // preventScroll keeps the table's horizontal position when the list reappears.
           link.focus({ preventScroll: true });
           restoreTableScroll();
-          return;
+          return true;
         }
       }
       searchInput.focus({ preventScroll: true });
       restoreTableScroll();
-      return;
+      return true;
     }
 
     pendingDetailFocus = true;
@@ -2563,10 +2564,11 @@ export function mountApplications(doc, options = {}) {
       detailError = null;
       lastDetailSnapshot = null;
       renderDetail();
-      return;
+      return true;
     }
 
     void loadDetail(selectedId, { background: false });
+    return true;
   }
 
   // --- Event listeners ---
@@ -2692,8 +2694,8 @@ export function mountApplications(doc, options = {}) {
 
   return {
     element: section,
-    onRoute(update) {
-      applyRouteUpdate(update);
+    onRoute(update, approved = false) {
+      return applyRouteUpdate(update, approved);
     },
     onRefresh() {
       if (destroyed) return;

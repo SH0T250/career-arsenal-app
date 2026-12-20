@@ -23,7 +23,7 @@ import { STORAGE_KEY, loadSettings } from "./settings-model.js";
 /**
  * @typedef {object} MountedPage
  * @property {PageId} id
- * @property {(route: ParsedPageRoute) => void} [onRoute]
+ * @property {(route: ParsedPageRoute, approved?: boolean) => boolean | void} [onRoute]
  * @property {() => void} [onRefresh]
  * @property {() => void} [destroy]
  * @property {() => boolean} [canLeave]
@@ -56,6 +56,45 @@ let activePage = null;
 let acceptedHash = window.location.hash;
 /** @type {string | null} */
 let approvedLeaveTarget = null;
+
+// Every history entry this shell visits gets a small index in history.state, so a
+// rejected Back or Forward can return to the entry the user was on with
+// history.go() instead of pushing a duplicate entry on top of the stack.
+const NAV_INDEX_KEY = "caNavIndex";
+let navCounter = 0;
+let currentNavIndex = 0;
+let restoringHistory = false;
+
+/** @returns {number | null} */
+function readNavIndex() {
+  const state = window.history.state;
+  if (state !== null && typeof state === "object") {
+    const value = /** @type {Record<string, unknown>} */ (state)[NAV_INDEX_KEY];
+    if (typeof value === "number") return value;
+  }
+  return null;
+}
+
+/** @param {number} index */
+function stampNavIndex(index) {
+  const state = window.history.state;
+  const base = state !== null && typeof state === "object" ? state : {};
+  window.history.replaceState({ ...base, [NAV_INDEX_KEY]: index }, "");
+}
+
+stampNavIndex(0);
+
+/**
+ * Undoes a navigation the page refused. entryIndex is the index stored on the
+ * entry the refused navigation landed on (null for a freshly pushed entry).
+ */
+/** @param {number | null} entryIndex */
+function undoRejectedNavigation(entryIndex) {
+  const delta = entryIndex === null ? -1 : currentNavIndex - entryIndex;
+  if (delta === 0 || window.location.hash === acceptedHash) return;
+  restoringHistory = true;
+  window.history.go(delta);
+}
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -106,8 +145,11 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "applications",
-      onRoute: (next) =>
-        controller.onRoute({ detailId: next.detailId, invalidDetail: next.invalidDetail }),
+      onRoute: (next, approved = false) =>
+        controller.onRoute(
+          { detailId: next.detailId, invalidDetail: next.invalidDetail },
+          approved,
+        ),
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
       canLeave: () => (controller.canLeave ? controller.canLeave() : true),
@@ -127,25 +169,43 @@ function mountPage(parsed) {
 }
 
 function route() {
+  if (restoringHistory) {
+    restoringHistory = false;
+    acceptedHash = window.location.hash;
+    return;
+  }
+  const landedNavIndex = readNavIndex();
+  if (landedNavIndex === null) {
+    navCounter += 1;
+    stampNavIndex(navCounter);
+  }
   const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
   // replaceState fixes the address without adding a history entry or firing hashchange again.
-  if (window.location.hash !== parsed.hash) window.history.replaceState(null, "", parsed.hash);
+  if (window.location.hash !== parsed.hash) {
+    window.history.replaceState(window.history.state, "", parsed.hash);
+  }
   const item = NAV_ITEMS.find((entry) => entry.id === parsed.page);
   if (!item) throw new Error(`No menu entry for page ${parsed.page}.`);
   const label = item.label;
 
   if (activePage !== null && activePage.id === parsed.page && activePage.onRoute) {
+    // Carry a leave approval from the rail click through, so a same-page link
+    // (Applications while a detail is open) asks only once.
+    const sameApproved = approvedLeaveTarget === parsed.page;
     approvedLeaveTarget = null;
-    activePage.onRoute(parsed);
+    if (activePage.onRoute(parsed, sameApproved) === false) {
+      undoRejectedNavigation(landedNavIndex);
+      return;
+    }
   } else {
     const alreadyApproved = approvedLeaveTarget === parsed.page;
     approvedLeaveTarget = null;
     if (!alreadyApproved && activePage?.canLeave && !activePage.canLeave()) {
       const stay = acceptedHash;
       if (typeof stay === "string" && window.location.hash !== stay) {
-        // pushState restores the active hash without overwriting the previous
-        // history entry (such as the Applications list when Back was pressed).
-        window.history.pushState(null, "", stay);
+        // Return to the history entry the user was on, keeping Back and
+        // Forward exactly as they were before the refused navigation.
+        undoRejectedNavigation(landedNavIndex);
       }
       return;
     }
@@ -153,6 +213,7 @@ function route() {
     activePage = mountPage(parsed);
   }
   acceptedHash = window.location.hash;
+  currentNavIndex = readNavIndex() ?? currentNavIndex;
 
   /** @type {string[]} */
   const currentIds = navState(NAV_ITEMS, parsed.page)
@@ -196,9 +257,12 @@ navList.addEventListener("click", (event) => {
       return;
     }
     approvedLeaveTarget = nextPage;
-    // Clear approval on next tick so it can never remain stale if navigation does not occur.
+    // Clear approval on the next tick only if the address did not change, so it
+    // can never remain stale, and never disappears before hashchange runs.
     window.setTimeout(() => {
-      if (approvedLeaveTarget === nextPage) approvedLeaveTarget = null;
+      if (approvedLeaveTarget === nextPage && window.location.hash !== targetHash) {
+        approvedLeaveTarget = null;
+      }
     }, 0);
   }
 });

@@ -2145,3 +2145,59 @@ describe("round 15 review fixes", () => {
     expect(readFileSync(spacedLedger, "utf8")).toContain("\tApplied\tInterview\tweb\t");
   });
 });
+
+describe("round 18 review fixes", () => {
+  it("refuses a notes save on another row when a legacy journal only records whole-file hashes", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const ws = openWorkspaceDatabase({ dataRoot, engineDir });
+    const db = ws.db;
+    const queue = createWriteQueue();
+    syncApplications(db, { dataRoot, engineDir, env: {} });
+    const beforeTracker = readFileSync(trackerPath, "utf8");
+    const committedTracker = beforeTracker.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committedTracker, "utf8");
+    const baselineLedger = readFileSync(ledgerPath, "utf8");
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committedTracker),
+        beforeTrackerSha256: digest(beforeTracker),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: digest(baselineLedger),
+        beforeLedgerBytesLen: Buffer.byteLength(baselineLedger, "utf8"),
+      }),
+      "utf8",
+    );
+    rmSync(ledgerPath);
+    mkdirSync(ledgerPath);
+    await expect(
+      updateApplication({
+        db,
+        dataRoot,
+        engineDir,
+        env: {},
+        queue,
+        input: { id: "2", notes: "Other row note" },
+      }),
+    ).rejects.toThrow();
+    expect(readFileSync(trackerPath, "utf8")).toBe(committedTracker);
+    expect(existsSync(journalPath)).toBe(true);
+    ws.close();
+  });
+
+  it("never quarantines an oversized former TSV ledger sitting in a journal slot", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const baseline = readFileSync(ledgerPath, "utf8");
+    const former = join(dirname(trackerPath), ".applications-tx.json");
+    const large = baseline + "2\t2026-11-05\t-\tApplied\tset-status\tpad\n".repeat(600);
+    writeFileSync(former, large, "utf8");
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(readFileSync(former, "utf8")).toBe(large);
+  });
+});

@@ -1,4 +1,5 @@
 import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
+import { isRetryableRecoveryError } from "../src/applications/recovery-retry.ts";
 import { recoverPendingApplicationTransaction } from "../src/applications/writer.ts";
 import { syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
@@ -124,29 +125,6 @@ const scheduleRecoveryRetry = (): void => {
   }, delayMs);
   recoveryRetryTimer.unref?.();
 };
-const RETRYABLE_RECOVERY_FS_CODES = new Set([
-  "EBUSY",
-  "EAGAIN",
-  "EIO",
-  "EACCES",
-  "EPERM",
-  "EMFILE",
-  "ENFILE",
-  "LOCK_TIMEOUT",
-]);
-
-function isRetryableRecoveryError(error: unknown): boolean {
-  if (error !== null && typeof error === "object") {
-    const code = Reflect.get(error, "code");
-    const status = Reflect.get(error, "status");
-    if (status === 503 || code === "lock_timeout") return true;
-    if (status === 409 && code === "conflict") return true;
-    if (typeof status === "number" && status >= 400 && status < 500) return false;
-    if (typeof code === "string") return RETRYABLE_RECOVERY_FS_CODES.has(code);
-  }
-  return false;
-}
-
 // Recovery runs independently of the index sync, so a recovery that keeps
 // failing never stops SQLite from following applications.md on disk.
 const runRecovery = (): void => {

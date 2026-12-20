@@ -358,4 +358,34 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
       }
     }
   });
+
+  it("counts a duplicate number hidden by an escaped pipe when Company comes before #", () => {
+    const rows = extractTrackerTableRows([
+      "| Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+      "| Beta \\| Team | 1 | 2026-01-01 | x | Dev | 4 | Applied | | | |",
+      "| Gamma | 1 | 2026-01-02 | x | Dev | 4 | Applied | | | |",
+    ]).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.duplicateNum)).toBe(true);
+    expect(rows[0]?.num).toBe(1);
+    expect(rows[0]?.uneditableRow).toBe(true);
+  });
+
+  it("does not pull a five-column summary with an escaped Status label into the tracker", () => {
+    const rows = extractTrackerTableRows([
+      "| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+      "| 1 | 2026-01-01 | Alpha | x | Dev | 4 | Applied | | | |",
+      "| 2 | 2026-01-02 | Gamma | x | Dev | 4 | Applied | | | |",
+      "",
+      "## Summary",
+      "",
+      "| # | Company | Role | Score | Contact \\| Status |",
+      "|---|---|---|---|---|",
+      "| 1 | Alpha | Dev | 4 | x |",
+    ]).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows.some((row) => row.duplicateNum)).toBe(false);
+  });
 });

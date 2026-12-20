@@ -20,6 +20,7 @@ export const META_GENERATION = "applications_generation";
 export const META_NO_STATUS_ALIASES = "applications_no_status_aliases";
 export const META_NO_NOTES_ALIASES = "applications_no_notes_aliases";
 export const META_AMBIGUOUS_ALIASES = "applications_ambiguous_aliases";
+export const META_LEDGER_SOURCE = "applications_ledger_source";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -262,7 +263,16 @@ function syncLocked(
     };
   }
 
-  const eventsForSync: ParsedStatusEvent[] = snapshot.ledgerReadFailed
+  // Reuse cached ledger events during a ledger read failure only when they came
+  // from the same ledger file. After switching trackers, an unreadable ledger
+  // must not attach the previous tracker's history to the new applications.
+  const storedLedgerSource = getMeta(db, META_LEDGER_SOURCE);
+  const reuseStoredEvents =
+    snapshot.ledgerReadFailed &&
+    storedLedgerSource !== null &&
+    snapshot.ledgerSource !== null &&
+    storedLedgerSource === snapshot.ledgerSource;
+  const eventsForSync: ParsedStatusEvent[] = reuseStoredEvents
     ? z
         .array(storedEventSchema)
         .parse(
@@ -327,7 +337,7 @@ function syncLocked(
       .map((row) => row.doc_id);
 
     db.exec("DELETE FROM main.applications;");
-    if (!snapshot.ledgerReadFailed) {
+    if (!snapshot.ledgerReadFailed || !reuseStoredEvents) {
       db.exec("DELETE FROM main.status_events;");
     }
 
@@ -451,6 +461,9 @@ function syncLocked(
     setMeta(db, META_SYNCED_AT, syncedAt);
     setMeta(db, META_ISSUE_COUNT, String(snapshot.issueCount));
     setMeta(db, META_TRACKER_FOUND, snapshot.trackerFound ? "1" : "0");
+    if (snapshot.ledgerSource !== null && (!snapshot.ledgerReadFailed || !reuseStoredEvents)) {
+      setMeta(db, META_LEDGER_SOURCE, snapshot.ledgerSource);
+    }
     setMeta(
       db,
       META_NO_STATUS_ALIASES,

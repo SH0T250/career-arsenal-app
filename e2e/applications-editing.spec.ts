@@ -368,3 +368,66 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     await srv.close();
   }
 });
+
+test("asks once when accepting a leave prompt, and keeps Back and Forward intact after a canceled traversal", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#overview`);
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-app-link="1"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.locator('a[data-app-link="2"]').click();
+    await expect(page).toHaveURL(/#applications\/2$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+
+    const notes = page.getByTestId("apps-edit-notes");
+    let dialogs = 0;
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.accept();
+    });
+
+    // Cancel browser Forward while dirty: history must stay row 1, row 2 ahead.
+    await notes.fill("Draft one");
+    dialogs = 0;
+    page.removeAllListeners("dialog");
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.dismiss();
+    });
+    await page.goForward();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    expect(dialogs).toBe(1);
+    await expect(notes).toHaveValue("Draft one");
+    // Reset, then Forward still opens row 2 and Back returns to row 1.
+    await page.getByTestId("apps-edit-reset").click();
+    await page.goForward();
+    await expect(page).toHaveURL(/#applications\/2$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await notes.fill("Draft two");
+
+    // Accepting the same-page Applications rail link asks exactly once.
+    page.removeAllListeners("dialog");
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.accept();
+    });
+    dialogs = 0;
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.waitForTimeout(100);
+    expect(dialogs).toBe(1);
+
+    // Back returns to row 1 (the entry before the accepted rail click).
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+  } finally {
+    await srv.close();
+  }
+});

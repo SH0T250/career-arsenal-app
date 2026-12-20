@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v6-cols";
+export const SYNC_LOGIC_VERSION = "v7-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -85,6 +85,8 @@ export interface WorkspaceApplicationsSnapshot {
   ledgerReadFailed: boolean;
   /** True only for transient/I/O ledger read failures (not permanent escaped links) that should trigger retry. */
   ledgerTransientError: boolean;
+  /** Resolved path of the sibling status ledger, or null when no tracker exists. */
+  ledgerSource: string | null;
   issueCount: number;
   fingerprint: string;
   trackerFound: boolean;
@@ -791,10 +793,27 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const logicalCellCount = (rawLine: string): number => splitLogicalCells(rawLine).length;
   const defaultColmap = engineTracker.resolveColumns(unfencedLines);
   let activeColmap: Record<string, number> = defaultColmap;
+  // The raw engine split treats an escaped pipe as a column delimiter, so a row
+  // such as "| Beta \| Team | 1 |" shifts every later raw cell. When a row
+  // holds an escaped pipe, take its tracker number from the logical cells so a
+  // hidden duplicate number is still counted and status writes stay blocked.
+  const logicalEscapedNum = (rawLine: string): number | null => {
+    if (!rawLine.includes("\\|") || rawLine.includes("\t")) return null;
+    const logical = splitLogicalCells(rawLine);
+    const idx = (activeColmap.num ?? 1) - 1;
+    const cell = (logical[idx] ?? "").trim();
+    if (!NUMBERED_CELL_RE.test(cell)) return null;
+    const n = Number.parseInt(cell, 10);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
   let activeHeaderCellCount: number | null = null;
   let activeHeaderUnmapped = false;
   const indentedNums: number[] = [];
-  const hasTrackerHeader = unfencedLines.some((l) => engineTracker.isHeaderRow(l.trim()));
+  // Recognize headers on logical cells only, so an escaped pipe such as
+  // "Contact \| Status" never creates a phantom Status column.
+  const isLogicalHeaderRow = (trimmed: string): boolean =>
+    engineTracker.isHeaderRow(logicalHeaderLine(trimmed));
+  const hasTrackerHeader = unfencedLines.some((l) => isLogicalHeaderRow(l.trim()));
   let inTrackerTable = !hasTrackerHeader;
   let inUnrelatedTable = false;
   let issueCount = 0;
@@ -818,9 +837,12 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     if (/^[ \t]+\|/.test(line) && !inUnrelatedTable) {
       // The CLI recognizes indented tracker rows. Count them for duplicate
       // numbers even though the browser never edits them.
-      const indented = engineTracker.parseTrackerRow(line.trimStart(), activeColmap);
-      if (indented && Number.isSafeInteger(indented.num) && indented.num > 0) {
-        indentedNums.push(indented.num);
+      const indentedLine = line.trimStart();
+      const indented = engineTracker.parseTrackerRow(indentedLine, activeColmap);
+      const indentedLogical = logicalEscapedNum(indentedLine);
+      const indentedNum = indentedLogical ?? (indented ? indented.num : NaN);
+      if (Number.isSafeInteger(indentedNum) && indentedNum > 0) {
+        indentedNums.push(indentedNum);
       }
     }
     if (!trimmedLine.startsWith("|")) {
@@ -861,12 +883,7 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     // (catching renamed Status or extra columns without pulling 4- or 5-column
     // summary tables into the tracker).
     const looseHeader = nextIsDelimiter && logicalLabels.length >= 6 && knownLabelCount >= 5;
-    if (
-      (engineTracker.isHeaderRow(trimmedLine) ||
-        engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine)) ||
-        looseHeader) &&
-      !inUnrelatedTable
-    ) {
+    if ((isLogicalHeaderRow(trimmedLine) || looseHeader) && !inUnrelatedTable) {
       inTrackerTable = true;
       inUnrelatedTable = false;
       // Map columns from logical cells, checking for duplicate canonical labels
@@ -929,41 +946,55 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     }
     const cells = engineTracker.splitTrackerCells(line).map((c) => c.trim());
     const numCell = cells[activeColmap.num ?? 1] ?? "";
-    if (!NUMBERED_CELL_RE.test(numCell)) {
+    const logicalNum = logicalEscapedNum(line);
+    if (!NUMBERED_CELL_RE.test(numCell) && logicalNum === null) {
       if (inTrackerTable) issueCount += 1;
       continue;
     }
     const parsed = engineTracker.parseTrackerRow(line, activeColmap);
-    if (!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) {
+    if ((!parsed || !Number.isSafeInteger(parsed.num) || parsed.num <= 0) && logicalNum === null) {
       if (inTrackerTable) issueCount += 1;
       continue;
     }
+    // Raw parsing failed or read a shifted cell: recover identity from logical
+    // cells and keep the row read-only so it still counts toward duplicates.
+    const recoveredFromLogical = logicalNum !== null && (!parsed || parsed.num !== logicalNum);
+    const rowNum = recoveredFromLogical && logicalNum !== null ? logicalNum : parsed!.num;
+    const logicalCells = recoveredFromLogical ? splitLogicalCells(line) : [];
+    const logicalAt = (key: string): string => {
+      const idx = activeColmap[key];
+      if (idx === undefined) return "";
+      return (logicalCells[idx - 1] ?? "").split("\\|").join("|").trim();
+    };
+    const field = (key: string, parsedValue: string | undefined): string =>
+      recoveredFromLogical ? logicalAt(key) : (parsedValue ?? "");
+    const reportRaw = field("report", parsed?.report);
+    const pdfRaw = field("pdf", parsed?.pdf);
     const reportLink =
-      parsed.report && parsed.report !== "-" && parsed.report !== "\u2014"
-        ? parsed.report.trim()
-        : null;
+      reportRaw && reportRaw !== "-" && reportRaw !== "\u2014" ? reportRaw.trim() : null;
     rows.push({
       lineIdx: i,
       lineNo: i + 1,
-      num: parsed.num,
+      num: rowNum,
       key: "",
       alias: "",
       duplicateNum: false,
-      date: parsed.date,
-      company: parsed.company,
-      via: parsed.via ?? "",
-      role: parsed.role,
-      location: parsed.location ?? "",
-      url: parsed.url,
-      scoreText: parsed.score,
-      statusRaw: parsed.status,
-      pdfRaw: parsed.pdf,
-      pdfReady: pdfIsReady(parsed.pdf),
-      reportRaw: parsed.report,
+      date: field("date", parsed?.date),
+      company: field("company", parsed?.company),
+      via: field("via", parsed?.via),
+      role: field("role", parsed?.role),
+      location: field("location", parsed?.location),
+      url: recoveredFromLogical ? logicalAt("url") : (parsed?.url ?? ""),
+      scoreText: field("score", parsed?.score),
+      statusRaw: field("status", parsed?.status),
+      pdfRaw,
+      pdfReady: pdfIsReady(pdfRaw),
+      reportRaw,
       reportLink,
-      notes: parsed.notes,
+      notes: field("notes", parsed?.notes),
       colmap: { ...activeColmap },
       uneditableRow:
+        recoveredFromLogical ||
         line.includes("\\|") ||
         activeHeaderUnmapped ||
         (activeHeaderCellCount !== null
@@ -998,6 +1029,7 @@ export function readApplicationsWorkspace(options: {
   let events: ParsedStatusEvent[] = [];
   let ledgerReadFailed = false;
   let ledgerTransientError = false;
+  let ledgerSource: string | null = null;
   // Each report cell is read once per snapshot and shared by every row using it.
   const reportCache = new Map<string, ReportResult>();
 
@@ -1085,6 +1117,14 @@ export function readApplicationsWorkspace(options: {
 
     // Sibling status-log.tsv in the folder the tracker path names, as the engine does.
     const ledgerPath = resolveStatusLogPath(trackerRes.path);
+    try {
+      ledgerSource = realpathSync.native(ledgerPath);
+    } catch {
+      ledgerSource = resolve(ledgerPath);
+    }
+    // Include the ledger location so switching trackers changes the fingerprint
+    // even while the new ledger is unreadable.
+    hash.update("ledger-source:" + ledgerSource + "\u0000");
     // Only genuine transient I/O errors should trigger backoff retries; permanent
     // conditions (escaped link, oversized file, directory/non-regular file, ELOOP)
     // must not spin a retry loop.
@@ -1183,6 +1223,7 @@ export function readApplicationsWorkspace(options: {
     events,
     ledgerReadFailed,
     ledgerTransientError,
+    ledgerSource,
     issueCount,
     fingerprint: hash.digest("hex"),
     trackerFound,
