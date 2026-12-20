@@ -43,6 +43,12 @@ async function startEditableWorkspaceServer(): Promise<EditableTestServer> {
       runSync();
       liveHub.broadcastRefresh();
     },
+    // A dropped startup burst is reconciled quietly: clients refresh only if the index changed.
+    onStartupWindowEnd: () => {
+      if (!wsDb.db.isOpen) return;
+      const result = syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
+      if (result.synced) liveHub.broadcastRefresh();
+    },
   });
 
   runSync();

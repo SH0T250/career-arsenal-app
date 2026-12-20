@@ -99,6 +99,8 @@ test("shares one SSE stream across 6 tabs without stalling and relays live file 
     dataRoot,
     debounceMs: 60,
     onChange: () => liveHub.broadcastRefresh(),
+    // This fixture keeps no index, so a dropped startup burst needs no client refresh.
+    onStartupWindowEnd: () => {},
   });
   const server = await startServer({
     port: 0,

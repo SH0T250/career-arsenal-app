@@ -179,12 +179,32 @@ const reconcileAndBroadcast = (attempt = 0): void => {
   scheduleSyncRetry(attempt);
 };
 
+/**
+ * Startup window reconcile. Another writer can change a file and restore it
+ * while a replayed burst was dropped, so the index is synced again. Clients
+ * hear about it only when the sync changed the indexed data, so a dropped
+ * replay alone never makes open pages reload.
+ */
+const reconcileAfterStartupWindow = (): void => {
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  const outcome = syncWorkspace();
+  if (!outcome.ok) {
+    scheduleSyncRetry(1);
+    return;
+  }
+  if (outcome.synced) liveHub.broadcastRefresh();
+  if (outcome.retryLedger) scheduleSyncRetry(1);
+};
+
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
   extraDirs: trackerWatch.dirs,
   extraRootFiles: trackerWatch.rootFiles,
   onChange: () => {
     reconcileAndBroadcast(0);
+  },
+  onStartupWindowEnd: () => {
+    reconcileAfterStartupWindow();
   },
 });
 

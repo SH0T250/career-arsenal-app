@@ -49,6 +49,12 @@ export interface WorkspaceWatcherOptions {
   maxWaitMs?: number;
   onChange: () => void;
   /**
+   * Called once when the startup replay window ends, if any burst was dropped
+   * during it. Use it to reconcile quietly and tell clients only when the
+   * indexed data changed. Defaults to onChange.
+   */
+  onStartupWindowEnd?: () => void;
+  /**
    * Extra folders to watch, such as the folder holding a tracker set by
    * CAREER_OPS_TRACKER. Only folders whose real location is inside dataRoot are watched.
    */
@@ -131,7 +137,7 @@ export function hasHiddenSegment(filename: string): boolean {
   return filename.split(/[\\/]/).some((segment) => segment.startsWith("."));
 }
 
-/** Largest watched file whose content is hashed. Bigger files use identity and timestamps. */
+/** Largest watched file whose content is hashed. A bigger file makes the fingerprint incomplete. */
 const MAX_HASHED_FILE_BYTES = 64 * 1024 * 1024;
 
 /**
@@ -388,7 +394,7 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     windowTimer = undefined;
     if (closed || !suppressedInWindow) return;
     suppressedInWindow = false;
-    options.onChange();
+    (options.onStartupWindowEnd ?? options.onChange)();
   };
 
   const flush = (): void => {
