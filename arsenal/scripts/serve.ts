@@ -174,7 +174,9 @@ const reconcileAndBroadcast = (attempt = 0): void => {
     // Read the generation once, so the comparison and the recorded value agree.
     const current = indexGeneration();
     const movedMeanwhile = quietReconcilePending && generationDiffers(current);
-    quietReconcilePending = false;
+    // Keep a pending quiet check until the generation can be read, because a
+    // refresh sent while reads fail can reach pages before they can reload.
+    if (current !== null) quietReconcilePending = false;
     // Always broadcast a successful tracker sync to open tabs, even if a
     // transient ledger read error still needs a capped background retry.
     const broadcast = outcome.synced || !outcome.retryLedger || movedMeanwhile;
@@ -184,6 +186,8 @@ const reconcileAndBroadcast = (attempt = 0): void => {
     if (broadcast && current !== null) announcedGeneration = current;
     if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) {
       scheduleSyncRetry(attempt);
+    } else if (quietReconcilePending && current === null && retryTimer === null) {
+      scheduleQuietRetry(1);
     }
     return;
   }
