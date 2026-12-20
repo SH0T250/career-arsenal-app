@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -374,6 +382,41 @@ describe("createWorkspaceWatcher", () => {
       writeFileSync(join(root, "applications.md"), "# updated\n");
       await waitFor(() => calls >= 1);
       expect(calls).toBeGreaterThanOrEqual(1);
+    } finally {
+      watcher.close();
+    }
+  });
+  it("ignores events that leave watched files unchanged, but still sees real edits", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const tracker = join(dataDir, "applications.md");
+    writeFileSync(tracker, "# same\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      // Rewriting identical bytes and touching the timestamp change nothing the
+      // index reads. macOS can replay writes from just before startup this way.
+      writeFileSync(tracker, "# same\n");
+      const later = new Date(Date.now() + 5_000);
+      utimesSync(tracker, later, later);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(calls).toBe(0);
+
+      writeFileSync(tracker, "# changed\n");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+
+      // Returning to earlier content is still a real change.
+      writeFileSync(tracker, "# same\n");
+      await waitFor(() => calls >= 2);
     } finally {
       watcher.close();
     }
