@@ -388,4 +388,40 @@ describe("round 13 and 14 tracker header, headerless table, and ledger decouplin
     expect(rows).toHaveLength(2);
     expect(rows.some((row) => row.duplicateNum)).toBe(false);
   });
+
+  it("still finds a hidden duplicate when an escaped-pipe row also contains a tab", () => {
+    const rows = extractTrackerTableRows([
+      "| Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+      "| Beta \\| Team | 1 | 2026-01-01 | x | Dev | 4 | Applied | | | a\tb |",
+      "| Gamma | 1 | 2026-01-02 | x | Dev | 4 | Applied | | | |",
+    ]).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.duplicateNum)).toBe(true);
+  });
+
+  it("counts both the logical and the raw engine number of an escaped-pipe row", () => {
+    const rows = extractTrackerTableRows([
+      "| Company | # | Date | Via | Role | Score | Status | PDF | Report | Notes |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+      "| Beta \\| 7 | 3 | 2026-01-01 | x | Dev | 4 | Applied | | | |",
+      "| Gamma | 7 | 2026-01-02 | x | Dev | 4 | Applied | | | |",
+    ]).rows;
+    expect(rows.find((row) => row.num === 7)?.duplicateNum).toBe(true);
+  });
+
+  it("keeps headerless tracker columns when an escaped summary header follows", () => {
+    const rows = extractTrackerTableRows([
+      "| 1 | 2026-01-01 | Alpha | Dev | 4 | Applied | no | - | note |",
+      "",
+      "## Summary",
+      "",
+      "| # | Company | Role | Score | Contact \\| Status |",
+      "|---|---|---|---|---|",
+      "| 1 | Alpha | Dev | 4 | x |",
+    ]).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.company).toBe("Alpha");
+    expect(rows[0]?.role).toBe("Dev");
+  });
 });

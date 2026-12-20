@@ -2486,7 +2486,6 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
-  /** @param {ApplicationsRouteUpdate} update */
   /**
    * @param {ApplicationsRouteUpdate} update
    * @param {boolean} [shellApproved]

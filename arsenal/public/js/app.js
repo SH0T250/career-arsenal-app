@@ -61,7 +61,6 @@ let approvedLeaveTarget = null;
 // rejected Back or Forward can return to the entry the user was on with
 // history.go() instead of pushing a duplicate entry on top of the stack.
 const NAV_INDEX_KEY = "caNavIndex";
-let navCounter = 0;
 let currentNavIndex = 0;
 let restoringHistory = false;
 
@@ -82,7 +81,12 @@ function stampNavIndex(index) {
   window.history.replaceState({ ...base, [NAV_INDEX_KEY]: index }, "");
 }
 
-stampNavIndex(0);
+// Keep an index stored before a reload so older entries keep their positions.
+{
+  const storedIndex = readNavIndex();
+  if (storedIndex === null) stampNavIndex(0);
+  else currentNavIndex = storedIndex;
+}
 
 /**
  * Undoes a navigation the page refused. entryIndex is the index stored on the
@@ -94,6 +98,10 @@ function undoRejectedNavigation(entryIndex) {
   if (delta === 0 || window.location.hash === acceptedHash) return;
   restoringHistory = true;
   window.history.go(delta);
+  // If the traversal never lands (out of range), do not swallow the next navigation.
+  window.setTimeout(() => {
+    restoringHistory = false;
+  }, 500);
 }
 
 /** @returns {Storage | null} */
@@ -176,8 +184,9 @@ function route() {
   }
   const landedNavIndex = readNavIndex();
   if (landedNavIndex === null) {
-    navCounter += 1;
-    stampNavIndex(navCounter);
+    // A freshly pushed entry sits one step after the entry the user was on,
+    // even when abandoned forward entries left gaps in older numbering.
+    stampNavIndex(currentNavIndex + 1);
   }
   const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
   // replaceState fixes the address without adding a history entry or firing hashchange again.

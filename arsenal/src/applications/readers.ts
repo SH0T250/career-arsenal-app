@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v7-cols";
+export const SYNC_LOGIC_VERSION = "v8-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -791,14 +791,22 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     return cells;
   };
   const logicalCellCount = (rawLine: string): number => splitLogicalCells(rawLine).length;
-  const defaultColmap = engineTracker.resolveColumns(unfencedLines);
+  // Resolve the default column map from logical header cells so an escaped pipe
+  // in an unrelated summary header cannot shift a headerless tracker's columns.
+  const defaultColmap = engineTracker.resolveColumns(
+    unfencedLines.map((l) => (l.trim().startsWith("|") ? logicalHeaderLine(l.trim()) : l)),
+  );
   let activeColmap: Record<string, number> = defaultColmap;
   // The raw engine split treats an escaped pipe as a column delimiter, so a row
   // such as "| Beta \| Team | 1 |" shifts every later raw cell. When a row
   // holds an escaped pipe, take its tracker number from the logical cells so a
   // hidden duplicate number is still counted and status writes stay blocked.
   const logicalEscapedNum = (rawLine: string): number | null => {
-    if (!rawLine.includes("\\|") || rawLine.includes("\t")) return null;
+    // A tab is ordinary whitespace inside a Markdown pipe table. Only legacy
+    // tab-separated rows use a different cell layout.
+    if (!rawLine.includes("\\|") || (rawLine.includes("\t") && rawLine.split("|").length <= 3)) {
+      return null;
+    }
     const logical = splitLogicalCells(rawLine);
     const idx = (activeColmap.num ?? 1) - 1;
     const cell = (logical[idx] ?? "").trim();
@@ -843,6 +851,16 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       const indentedNum = indentedLogical ?? (indented ? indented.num : NaN);
       if (Number.isSafeInteger(indentedNum) && indentedNum > 0) {
         indentedNums.push(indentedNum);
+      }
+      // Also count the number the engine's raw split sees, so a row the CLI
+      // reads under a different number still blocks ambiguous status writes.
+      if (
+        indented &&
+        Number.isSafeInteger(indented.num) &&
+        indented.num > 0 &&
+        indented.num !== indentedNum
+      ) {
+        indentedNums.push(indented.num);
       }
     }
     if (!trimmedLine.startsWith("|")) {
@@ -960,6 +978,10 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     // cells and keep the row read-only so it still counts toward duplicates.
     const recoveredFromLogical = logicalNum !== null && (!parsed || parsed.num !== logicalNum);
     const rowNum = recoveredFromLogical && logicalNum !== null ? logicalNum : parsed!.num;
+    if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0 && parsed.num !== rowNum) {
+      // The engine's raw split reads a different number for this row; count it too.
+      indentedNums.push(parsed.num);
+    }
     const logicalCells = recoveredFromLogical ? splitLogicalCells(line) : [];
     const logicalAt = (key: string): string => {
       const idx = activeColmap[key];
@@ -1119,12 +1141,14 @@ export function readApplicationsWorkspace(options: {
     const ledgerPath = resolveStatusLogPath(trackerRes.path);
     try {
       ledgerSource = realpathSync.native(ledgerPath);
-    } catch {
-      ledgerSource = resolve(ledgerPath);
+    } catch (sourceErr) {
+      // A missing ledger still has a stable location beside the tracker. Any
+      // other failure leaves the source unknown, so cached events are not reused.
+      ledgerSource = isMissing(sourceErr) ? resolve(ledgerPath) : null;
     }
-    // Include the ledger location so switching trackers changes the fingerprint
-    // even while the new ledger is unreadable.
-    hash.update("ledger-source:" + ledgerSource + "\u0000");
+    if (ledgerSource !== null && process.platform === "win32") {
+      ledgerSource = ledgerSource.toLowerCase();
+    }
     // Only genuine transient I/O errors should trigger backoff retries; permanent
     // conditions (escaped link, oversized file, directory/non-regular file, ELOOP)
     // must not spin a retry loop.
@@ -1156,11 +1180,17 @@ export function readApplicationsWorkspace(options: {
           issueCount += 1;
         } else {
           try {
-            ledgerText = readConfinedRegularFile(
+            const ledgerDetails = readConfinedRegularFileDetails(
               options.dataRoot,
               ledgerPath,
               MAX_TRACKER_BYTES,
-            ).toString("utf8");
+            );
+            ledgerText = ledgerDetails.buffer.toString("utf8");
+            // Provenance comes from the verified read itself, not an earlier lookup.
+            ledgerSource =
+              process.platform === "win32"
+                ? ledgerDetails.realPath.toLowerCase()
+                : ledgerDetails.realPath;
             ledgerState = "present";
           } catch (readErr) {
             // A dangling status-log.tsv link is an absent ledger, like the engine.
@@ -1182,6 +1212,9 @@ export function readApplicationsWorkspace(options: {
       issueCount += 1;
     }
 
+    // Include the ledger location so switching trackers changes the fingerprint
+    // even while the new ledger is unreadable.
+    hash.update("ledger-source:" + (ledgerSource ?? "unknown") + "\u0000");
     if (ledgerState === "escaped") {
       hash.update("ledger:escaped\u0000");
     } else if (ledgerState === "unreadable") {

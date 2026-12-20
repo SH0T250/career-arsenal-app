@@ -431,3 +431,56 @@ test("asks once when accepting a leave prompt, and keeps Back and Forward intact
     await srv.close();
   }
 });
+
+test("canceled Back after branching history or a reload keeps the editor and the address together", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#overview`);
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-app-link="1"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.locator('a[data-app-link="2"]').click();
+    await expect(page).toHaveURL(/#applications\/2$/);
+    // Back twice to the list, then open a different row: forward entries are dropped.
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-app-link="3"]').click();
+    await expect(page).toHaveURL(/#applications\/3$/);
+
+    const notes = page.getByTestId("apps-edit-notes");
+    await notes.fill("Branch draft");
+    let dialogs = 0;
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.dismiss();
+    });
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/3$/);
+    await expect(notes).toHaveValue("Branch draft");
+    expect(dialogs).toBe(1);
+
+    // Reload keeps stored positions; a canceled Back still stays on the row.
+    await page.reload();
+    await expect(page).toHaveURL(/#applications\/3$/);
+    await page.getByTestId("apps-edit-notes").fill("Reload draft");
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/3$/);
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Reload draft");
+    expect(dialogs).toBe(2);
+
+    // After reset, Back returns to the list and the next navigation still works.
+    await page.getByTestId("apps-edit-reset").click();
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-page="overview"]').click();
+    await expect(page).toHaveURL(/#overview$/);
+  } finally {
+    await srv.close();
+  }
+});

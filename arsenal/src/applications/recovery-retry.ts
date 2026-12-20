@@ -16,7 +16,7 @@ const RETRYABLE_RECOVERY_FS_CODES = new Set([
 
 /** 409 workspace_error messages raised by concurrent changes during a write. */
 const RACE_MESSAGE_RE =
-  /during write|while staging|directory identity changed|changed before rename/;
+  /during write|while staging|directory identity changed|before rename|failed confinement check before rename/;
 
 export function isRetryableRecoveryError(error: unknown): boolean {
   if (error === null || typeof error !== "object") return false;

@@ -1348,6 +1348,7 @@ function quarantineJournal(
   parent: VerifiedParent,
   journalPath: string,
   expected?: { dev: bigint; ino: bigint; content?: Buffer },
+  recheckJsonPrefix = false,
 ): void {
   const name = basename(journalPath);
   assertPlainChildName(name);
@@ -1375,6 +1376,26 @@ function quarantineJournal(
         if (cst.size !== BigInt(expected.content.length)) return;
         if (Buffer.compare(readFileSync(child), expected.content) !== 0) return;
       }
+    }
+    if (recheckJsonPrefix) {
+      // Recheck the prefix on the anchored file right before the rename, so an
+      // in-place rewrite from JSON to a non-JSON file (same inode) is never moved.
+      let prefix: Buffer;
+      try {
+        const pfd = openSync(child, constants.O_RDONLY);
+        try {
+          const buf = Buffer.alloc(256);
+          const n = readSync(pfd, buf, 0, buf.length, 0);
+          prefix = buf.subarray(0, n);
+        } finally {
+          closeSync(pfd);
+        }
+      } catch (error) {
+        if (isMissing(error)) return;
+        throw error;
+      }
+      const head = prefix.toString("utf8").trimStart();
+      if (head.length === 0 || !head.startsWith("{")) return;
     }
     // Rename moves the stale intent aside without needing hard links. The
     // destination name is unique, so nothing is replaced.
@@ -1504,7 +1525,7 @@ function recoverSingleJournal(options: {
       // Not a journal this writer could have produced. Move it aside so it
       // cannot block every later status change, but only if it is still the
       // same file that was just inspected.
-      quarantineJournal(journalParent, journalPath, { dev: st.dev, ino: st.ino });
+      quarantineJournal(journalParent, journalPath, { dev: st.dev, ino: st.ino }, true);
       return;
     }
     // Read through one descriptor so the bytes and the identity describe the
@@ -2173,11 +2194,14 @@ export async function updateApplicationFile(
               // only recovery proof when any other row is rewritten. Allow an
               // other-row notes save only when row-level evidence (the target
               // alias plus its line or core digest) survives that save.
+              // Both the pre-edit and the committed row states must be provable
+              // from row-level digests, because rewriting another row changes
+              // the whole-file hashes. A post-edit line digest alone cannot
+              // prove the pre-edit state.
               const hasRowLevelEvidence =
                 parsedPending.data.targetAlias !== undefined &&
-                (parsedPending.data.trackerLineSha256 !== undefined ||
-                  (parsedPending.data.trackerCoreSha256 !== undefined &&
-                    parsedPending.data.beforeTrackerCoreSha256 !== undefined));
+                parsedPending.data.beforeTrackerCoreSha256 !== undefined &&
+                parsedPending.data.trackerCoreSha256 !== undefined;
               // Only version 2 journals use closing-pipe-normalized non-notes digests
               // that remain invariant even when clearing Notes on a pipe-less row.
               const preservesSameRowEvidence =
@@ -2465,8 +2489,8 @@ export async function updateApplicationFile(
           const journalList = existingPending.join(", ");
           const multi = existingPending.length > 1;
           const guidance = multi
-            ? `To resume, inspect each hidden journal independently (${journalList}) in the tracker folder and compare its ledgerRow with status-log.tsv and applications.md: for each journal, if applications.md does not show its transition, or its transition appears in status-log.tsv after the ledger position recorded in that journal, delete that journal and its matching stagedLedgerName temp file; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledgerRow first, then delete that journal. An identical older row from before the interrupted save does not count.`
-            : `To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if applications.md does not show that transition, or that transition appears in status-log.tsv after the ledger position recorded in the journal, delete ${journalList} and its matching stagedLedgerName temp file beside it; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledger row first, then delete ${journalList}. An identical older row from before the interrupted save does not count.`;
+            ? `To resume, inspect each hidden journal independently (${journalList}) in the tracker folder and compare its ledgerRow with status-log.tsv and applications.md: for each journal, if applications.md does not show its transition, or its transition appears in status-log.tsv after the ledger position recorded in that journal, delete that journal and its matching stagedLedgerName temp file; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledgerRow first, then delete that journal. An identical older row from before the interrupted save does not count. The recorded position is the beforeLedgerBytesLen byte offset in the journal. If a journal has no beforeLedgerBytesLen, or the ledger bytes before that offset no longer match the recorded baseline, do not delete or append anything for that journal; keep it and its staged temp file for inspection.`
+            : `To resume, compare the ledgerRow in the hidden ${journalList} journal in the tracker folder with status-log.tsv: if applications.md does not show that transition, or that transition appears in status-log.tsv after the ledger position recorded in the journal, delete ${journalList} and its matching stagedLedgerName temp file beside it; if applications.md shows the transition but status-log.tsv has no such row after that recorded position, add that ledger row first, then delete ${journalList}. An identical older row from before the interrupted save does not count. The recorded position is the beforeLedgerBytesLen byte offset in the journal. If a journal has no beforeLedgerBytesLen, or the ledger bytes before that offset no longer match the recorded baseline, do not delete or append anything for that journal; keep it and its staged temp file for inspection.`;
           throw new ApplicationWriteError(
             409,
             "recovery_pending",
