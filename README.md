@@ -31,27 +31,31 @@ Start the War Room against the fictional demo workspace.
 **Linux, macOS, and Git Bash**
 
 ```bash
-CAREER_OPS_ROOT=../demo npm start
+DEMO_COPY="$(mktemp -d "${TMPDIR:-/tmp}/career-arsenal-demo.XXXXXX")"
+cp -R demo/. "$DEMO_COPY/"
+CAREER_OPS_ROOT="$DEMO_COPY" npm start
 ```
 
 **Windows PowerShell**
 
 ```powershell
-$env:CAREER_OPS_ROOT = "../demo"
+$demoCopy = Join-Path $env:TEMP ("career-arsenal-demo-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+Copy-Item -Recurse demo $demoCopy
+$env:CAREER_OPS_ROOT = $demoCopy
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving status or notes edits writes back to the active workspace's `applications.md` and `status-log.tsv`. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
-On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=../demo` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo.
+On Linux, macOS, and Git Bash, the `CAREER_OPS_ROOT=...` prefix applies to that one command only. In PowerShell, `$env:CAREER_OPS_ROOT` stays set for the rest of the session, so run `Remove-Item Env:CAREER_OPS_ROOT` when you want to stop using the demo.
 
 To use a port other than 7777, set `PORT` in the shell before you run `npm start`:
 
 ```bash
-# Linux, macOS, and Git Bash
-CAREER_OPS_ROOT=../demo PORT=8080 npm start
+# Linux, macOS, and Git Bash, reusing the disposable demo copy from the quick start
+CAREER_OPS_ROOT="$DEMO_COPY" PORT=8080 npm start
 ```
 
 ```powershell
@@ -73,7 +77,7 @@ Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server
 - **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
 - **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Overview page, the Applications list, and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
 - **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
-- **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, and `GET /api/events` streams live change notices.
+- **Local API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, `PATCH /api/applications/detail` writes status and notes edits back to your workspace files, and `GET /api/events` streams live change notices.
 - **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
 
 ![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)

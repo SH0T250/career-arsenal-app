@@ -10,11 +10,30 @@ import {
   queryApplicationsStates,
   isValidStatusQuery,
 } from "../applications/query.ts";
-import { HttpError, sendJson, type Route } from "./app.ts";
+import {
+  applicationUpdateBodySchema,
+  ApplicationWriteError,
+  createWriteQueue,
+  isWorkspaceTrackerWritable,
+  updateApplication,
+} from "../applications/writer.ts";
+import { HttpError, readJson, sendJson, type Route } from "./app.ts";
+import type { LiveHub } from "./events.ts";
+
+/** Maximum request body size for PATCH /api/applications/detail (16 KB). */
+const MAX_UPDATE_BODY_BYTES = 16 * 1024;
+
+export interface ApplicationsWorkspaceWriteOptions {
+  dataRoot: string;
+  engineDir: string;
+  env?: NodeJS.ProcessEnv;
+  liveHub?: LiveHub;
+}
 
 export interface ApplicationsRoutesOptions {
   db: Database;
   now?: () => Date;
+  workspace?: ApplicationsWorkspaceWriteOptions;
 }
 
 /**
@@ -46,11 +65,25 @@ function rethrowQuery(error: unknown): never {
   throw error;
 }
 
+function isJsonContentType(header: string | undefined): boolean {
+  if (typeof header !== "string") return false;
+  const mediaType = header.split(";", 1)[0]?.trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+function assertSameSiteFetch(req: IncomingMessage): void {
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (fetchSite !== "same-origin") {
+    throw new HttpError(403, "origin_not_allowed", "Writes must come from this page.");
+  }
+}
+
 /**
- * Read-only Applications and Overview API routes, all validated with Zod. Query
- * parameters are validated before any database or disk access. Reads never
- * re-scan the workspace: startup sync and the watcher sync (before each
- * refresh) keep the index current.
+ * Applications and Overview API routes, all validated with Zod. Read routes
+ * never re-scan the workspace: startup sync and the watcher sync keep the
+ * index current. When workspace write options are wired, PATCH
+ * /api/applications/detail performs a serialized file-first write to
+ * applications.md and status-log.tsv, then syncs SQLite and broadcasts SSE.
  */
 export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] {
   const listHandler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -85,7 +118,14 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     ensureOpen(options.db);
     let payload;
     try {
-      payload = queryApplicationDetail(options.db, { rawQuery });
+      const writable =
+        options.workspace !== undefined &&
+        isWorkspaceTrackerWritable({
+          dataRoot: options.workspace.dataRoot,
+          engineDir: options.workspace.engineDir,
+          ...(options.workspace.env ? { env: options.workspace.env } : {}),
+        });
+      payload = queryApplicationDetail(options.db, { rawQuery, writable });
     } catch (error) {
       rethrowQuery(error);
     }
@@ -117,10 +157,68 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
     sendJson(res, 200, payload);
   };
 
-  return [
+  const routes: Route[] = [
     { method: "GET", path: "/api/applications", handler: listHandler },
     { method: "GET", path: "/api/applications/detail", handler: detailHandler },
     { method: "GET", path: "/api/applications/states", handler: statesHandler },
     { method: "GET", path: "/api/overview", handler: overviewHandler },
   ];
+
+  if (options.workspace) {
+    const workspace = options.workspace;
+    const writeQueue = createWriteQueue();
+    const updateDetailHandler = async (
+      req: IncomingMessage,
+      res: ServerResponse,
+    ): Promise<void> => {
+      res.setHeader("Cache-Control", "no-store");
+      assertSameSiteFetch(req);
+      if (!isJsonContentType(req.headers["content-type"])) {
+        throw new HttpError(
+          415,
+          "unsupported_media_type",
+          "Content-Type must be application/json.",
+        );
+      }
+      const rawQuery = parseQueryRecord(req);
+      if (Object.keys(rawQuery).length > 0) {
+        throw new HttpError(400, "bad_query", "This endpoint takes no query parameters.");
+      }
+      const rawBody = await readJson(req, MAX_UPDATE_BODY_BYTES);
+      const parsed = applicationUpdateBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new HttpError(
+          400,
+          "bad_body",
+          parsed.error.issues[0]?.message ?? "Invalid update payload.",
+        );
+      }
+      ensureOpen(options.db);
+      try {
+        const payload = await updateApplication({
+          db: options.db,
+          dataRoot: workspace.dataRoot,
+          engineDir: workspace.engineDir,
+          ...(workspace.env ? { env: workspace.env } : {}),
+          ...(workspace.liveHub ? { liveHub: workspace.liveHub } : {}),
+          queue: writeQueue,
+          input: parsed.data,
+          ...(options.now ? { now: options.now } : {}),
+        });
+        sendJson(res, 200, payload);
+      } catch (error) {
+        if (error instanceof ApplicationWriteError) {
+          throw new HttpError(error.status, error.code, error.message);
+        }
+        throw error;
+      }
+    };
+    routes.push({
+      method: "PATCH",
+      path: "/api/applications/detail",
+      handler: updateDetailHandler,
+    });
+  }
+
+  return routes;
 }

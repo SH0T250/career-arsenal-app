@@ -221,3 +221,49 @@ describe("syncApplications", () => {
     expect(search(db, { text: "Northwind", docType: APPLICATION_DOC_TYPE })).toHaveLength(1);
   });
 });
+
+describe("ledger source isolation", () => {
+  it("does not reuse another tracker's cached events when the new ledger is unreadable", () => {
+    const root = mkdtempSync(join(tmpdir(), "arsenal-ledger-source-"));
+    created.push(root);
+    const header = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |";
+    const sep = "|---|---|---|---|---|---|---|---|---|";
+    mkdirSync(join(root, "data"), { recursive: true });
+    mkdirSync(join(root, "other"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "applications.md"),
+      [
+        header,
+        sep,
+        "| 1 | 2026-11-01 | First Co | Engineer | 4/5 | Applied | no | - | One |",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(root, "data", "status-log.tsv"),
+      "1\t2026-11-02\tApplied\tInterview\tweb\t\n",
+    );
+    writeFileSync(
+      join(root, "other", "applications.md"),
+      [
+        header,
+        sep,
+        "| 1 | 2026-11-05 | Second Co | Designer | 3/5 | Applied | no | - | Two |",
+        "",
+      ].join("\n"),
+    );
+    // A directory at the new ledger makes it unreadable.
+    mkdirSync(join(root, "other", "status-log.tsv"));
+    const db = openMigratedMemory();
+    const count = (): number =>
+      (db.prepare("SELECT COUNT(*) AS c FROM main.status_events").get() as { c: number }).c;
+    syncApplications(db, { dataRoot: root, engineDir, env: {} });
+    expect(count()).toBe(1);
+    syncApplications(db, {
+      dataRoot: root,
+      engineDir,
+      env: { CAREER_OPS_TRACKER: join(root, "other", "applications.md") },
+    });
+    expect(count()).toBe(0);
+  });
+});

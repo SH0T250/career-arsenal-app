@@ -1,4 +1,18 @@
-import { lstatSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { createHash, type Hash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  watch,
+  type FSWatcher,
+} from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { systemCode } from "./app.ts";
 
@@ -34,6 +48,12 @@ export interface WorkspaceWatcherOptions {
   debounceMs?: number;
   maxWaitMs?: number;
   onChange: () => void;
+  /**
+   * Called once when the startup replay window ends, if any burst was dropped
+   * during it. Use it to reconcile quietly and tell clients only when the
+   * indexed data changed. Defaults to onChange.
+   */
+  onStartupWindowEnd?: () => void;
   /**
    * Extra folders to watch, such as the folder holding a tracker set by
    * CAREER_OPS_TRACKER. Only folders whose real location is inside dataRoot are watched.
@@ -117,6 +137,213 @@ export function hasHiddenSegment(filename: string): boolean {
   return filename.split(/[\\/]/).some((segment) => segment.startsWith("."));
 }
 
+/** Largest watched file whose content is hashed. A bigger file makes the fingerprint incomplete. */
+const MAX_HASHED_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * How long after the watcher starts a burst that left every watched file
+ * unchanged is dropped. macOS FSEvents can replay changes made shortly before
+ * fs.watch started, and those replays arrive within moments of startup. After
+ * this window every burst refreshes, as before, so a file changed and restored
+ * by another writer while the index moved on is still reconciled.
+ */
+export const STARTUP_REPLAY_WINDOW_MS = 10_000;
+
+/** Appends one length-prefixed field, so no file name or link target can blur a boundary. */
+function field(hash: Hash, value: string | bigint | number): void {
+  const text = String(value);
+  hash.update(String(Buffer.byteLength(text)));
+  hash.update(":");
+  hash.update(text);
+}
+
+/** Reads a regular file through a descriptor, refusing non-regular files without blocking. */
+function digestRegularFile(path: string, size: bigint): string | null {
+  let fd: number | undefined;
+  try {
+    const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | noFollow);
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile()) return null;
+    const limit = Number(size > opened.size ? size : opened.size) + 1;
+    const buffer = Buffer.alloc(Math.min(limit, MAX_HASHED_FILE_BYTES + 1));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset > MAX_HASHED_FILE_BYTES) return null;
+    return createHash("sha256").update(buffer.subarray(0, offset)).digest("hex");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+/**
+ * Content fingerprint of everything the watcher reports on: the watched
+ * top-level folders (recursively), extra folders, and watched root files.
+ * Hidden segments are skipped, matching the event filter.
+ *
+ * macOS FSEvents can replay changes made shortly before fs.watch started, such
+ * as the workspace files being copied or the index being created, so a watcher
+ * can hear a "change" right after startup when nothing changed since. Windows
+ * can report a folder listing as a change too. Comparing this fingerprint
+ * before and after a burst tells a real change apart from such a replay.
+ * Returns null when something could not be read, so callers treat it as changed.
+ */
+function snapshotWatchedState(
+  root: string,
+  realRoot: string | null,
+  extraDirs: readonly string[],
+  extraRootFiles: ReadonlySet<string>,
+): string | null {
+  const hash = createHash("sha256");
+  let complete = true;
+
+  const addFile = (path: string, label: string): void => {
+    try {
+      const stats = lstatSync(path, { bigint: true });
+      if (stats.isSymbolicLink()) {
+        field(hash, "l");
+        field(hash, label);
+        field(hash, readlinkSync(path));
+        return;
+      }
+      if (!stats.isFile()) {
+        field(hash, "o");
+        field(hash, label);
+        field(hash, stats.mode);
+        return;
+      }
+      const digest = digestRegularFile(path, stats.size);
+      if (digest === null) {
+        complete = false;
+        return;
+      }
+      field(hash, "f");
+      field(hash, label);
+      field(hash, stats.size);
+      field(hash, digest);
+    } catch (error) {
+      if (systemCode(error) === "ENOENT") {
+        field(hash, "m");
+        field(hash, label);
+        return;
+      }
+      complete = false;
+    }
+  };
+
+  const addTree = (dir: string, label: string, depth: number): void => {
+    let kind: string;
+    try {
+      const stats = lstatSync(dir, { bigint: true });
+      kind = stats.isSymbolicLink() ? "s" : stats.isDirectory() ? "d" : "o";
+    } catch (error) {
+      if (systemCode(error) !== "ENOENT") complete = false;
+      kind = "m";
+    }
+    const id = depth === 0 ? confinedDirIdentity(dir, realRoot) : dirIdentity(dir);
+    if (id === null) {
+      // Missing, a symlink, not a folder, or outside the data root: not watched.
+      // The kind is kept so a missing folder and a rejected link differ.
+      field(hash, kind === "d" ? "u" : kind);
+      field(hash, label);
+      return;
+    }
+    field(hash, "d");
+    field(hash, label);
+    field(hash, id.dev);
+    field(hash, id.ino);
+    if (depth >= MAX_WATCH_DEPTH) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      complete = false;
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const child = join(dir, entry.name);
+      const childLabel = label + "/" + entry.name;
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        addTree(child, childLabel, depth + 1);
+      } else {
+        addFile(child, childLabel);
+      }
+    }
+  };
+
+  let rootNames: string[];
+  try {
+    rootNames = readdirSync(root);
+  } catch {
+    return null;
+  }
+  /**
+   * Spelling on disk of a folder at path, read from its parent listing.
+   * The exact name wins. A case variant is used only when the exact path
+   * resolves to it, which happens on a case-insensitive volume. On a
+   * case-sensitive volume a lone variant is a different folder that is not
+   * watched, so the exact name is kept and the folder counts as missing.
+   */
+  const diskSpelling = (path: string, names: readonly string[] | null): string => {
+    const base = basename(path);
+    if (names === null || names.includes(base)) return base;
+    if (!CASE_INSENSITIVE_FS) return base;
+    const variant = names.find((name) => normalizeName(name) === normalizeName(base));
+    if (variant === undefined) return base;
+    try {
+      const exact = statSync(path, { bigint: true });
+      const other = statSync(join(dirname(path), variant), { bigint: true });
+      if (exact.dev === other.dev && exact.ino === other.ino) return variant;
+    } catch {
+      // The exact path does not resolve, so the variant is a different folder.
+    }
+    return base;
+  };
+  const parentNames = (path: string): string[] | null => {
+    try {
+      return readdirSync(dirname(path));
+    } catch {
+      return null;
+    }
+  };
+
+  for (const dir of WATCHED_DIRS) {
+    const path = join(root, dir);
+    const spelling = diskSpelling(path, rootNames);
+    field(hash, "n");
+    field(hash, spelling);
+    addTree(join(root, spelling), dir, 0);
+  }
+  for (const dir of [...extraDirs].sort()) {
+    field(hash, "e");
+    field(hash, diskSpelling(dir, parentNames(dir)));
+    addTree(dir, "extra:" + dir, 0);
+  }
+  const rootFiles = new Set<string>([...WATCHED_FILE_SET, ...extraRootFiles]);
+  for (const name of [...rootNames].sort()) {
+    if (name.startsWith(".")) continue;
+    if (!rootFiles.has(normalizeName(name))) continue;
+    field(hash, "r");
+    field(hash, name);
+    addFile(join(root, name), "root:" + normalizeName(name));
+  }
+  return complete ? hash.digest("hex") : null;
+}
+
 /**
  * Watches workspace folders under dataRoot using guarded non-recursive fs.watch
  * handles (avoiding Node Linux recursive watch EACCES crashes and Node 22.18
@@ -145,6 +372,31 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /**
+   * Fingerprint of the watched files as of the last refresh, or as of startup.
+   * Null means the last snapshot could not be read fully.
+   */
+  let lastSnapshot: string | null = null;
+  let startedAt = performance.now();
+  let suppressedInWindow = false;
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Monotonic clock, so a wall-clock change cannot stretch the window.
+  const inStartupWindow = (): boolean => performance.now() - startedAt <= STARTUP_REPLAY_WINDOW_MS;
+
+  /**
+   * When the startup window ends, reconcile once if any burst was dropped.
+   * Another writer can change a file and restore it within the window while
+   * the index moved on, and the dropped burst would otherwise leave the index
+   * stale until the next change.
+   */
+  const endStartupWindow = (): void => {
+    windowTimer = undefined;
+    if (closed || !suppressedInWindow) return;
+    suppressedInWindow = false;
+    (options.onStartupWindowEnd ?? options.onChange)();
+  };
+
   const flush = (): void => {
     if (debounceTimer !== undefined) {
       clearTimeout(debounceTimer);
@@ -154,7 +406,18 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
       clearTimeout(maxWaitTimer);
       maxWaitTimer = undefined;
     }
-    if (!closed) options.onChange();
+    if (closed) return;
+    // Only shortly after startup, drop bursts that left every watched file as
+    // it was, such as macOS replaying writes from just before the watch started.
+    if (inStartupWindow()) {
+      const next = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
+      if (next !== null && next === lastSnapshot) {
+        suppressedInWindow = true;
+        return;
+      }
+      lastSnapshot = next;
+    }
+    options.onChange();
   };
 
   const schedule = (): void => {
@@ -408,6 +671,10 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   }
 
   reconcileAllTopDirs();
+  lastSnapshot = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
+  startedAt = performance.now();
+  windowTimer = setTimeout(endStartupWindow, STARTUP_REPLAY_WINDOW_MS + maxWaitMs + debounceMs);
+  windowTimer.unref();
 
   return {
     get watchedCount(): number {
@@ -423,6 +690,10 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
       if (maxWaitTimer !== undefined) {
         clearTimeout(maxWaitTimer);
         maxWaitTimer = undefined;
+      }
+      if (windowTimer !== undefined) {
+        clearTimeout(windowTimer);
+        windowTimer = undefined;
       }
       for (const key of [...watchers.keys()]) {
         dropWatcher(key);

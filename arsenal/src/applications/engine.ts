@@ -4,6 +4,8 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 // The engine is plain JavaScript with zero third-party deps here.
 import * as trackerParse from "../../../engine/tracker-parse.mjs";
+import * as dirLock from "../../../engine/lib/dir-lock.mjs";
+import * as pathResolver from "../../../engine/path-resolver.mjs";
 
 export interface RawTrackerRow {
   num: number;
@@ -32,6 +34,87 @@ export interface EngineTrackerParser {
 }
 
 export const engineTracker = trackerParse as unknown as EngineTrackerParser;
+
+export interface DirLockHandle {
+  attempts: number;
+  waitMs: number;
+  staleRecovered: boolean;
+  release: () => void;
+}
+
+export interface EngineDirLock {
+  acquireDirLock(
+    lockDir: string,
+    options?: {
+      timeoutMs?: number;
+      retryMs?: number;
+      staleMs?: number;
+      owner?: Record<string, unknown>;
+      timeoutError?: () => Error;
+    },
+  ): Promise<DirLockHandle>;
+}
+
+export const engineDirLock = dirLock as unknown as EngineDirLock;
+
+export interface EnginePathResolver {
+  canonicalizeTrackerPath(path: string): string;
+  storedSpelling(path: string): string;
+}
+
+export const enginePathResolver = pathResolver as unknown as EnginePathResolver;
+
+const lockPrefixCache = new Map<string, string>();
+const LOCK_PREFIX_RE = /basename\(candidate\)\.startsWith\(['"]([a-z0-9-]+)['"]\)/;
+
+/**
+ * Reads the shared tracker lock directory prefix directly from
+ * engine/tracker-utils.mjs so Arsenal stays aligned with the CLI lock contract
+ * without duplicating the literal or loading js-yaml.
+ */
+export function loadTrackerLockPrefix(engineDir: string): string {
+  const utilsPath = resolve(engineDir, "tracker-utils.mjs");
+  const cached = lockPrefixCache.get(utilsPath);
+  if (cached !== undefined) return cached;
+  const text = readRegularFile(utilsPath, MAX_STATES_BYTES).toString("utf8");
+  const match = LOCK_PREFIX_RE.exec(text);
+  if (!match?.[1]) {
+    throw new Error("Could not read tracker lock prefix from engine/tracker-utils.mjs.");
+  }
+  lockPrefixCache.set(utilsPath, match[1]);
+  return match[1];
+}
+
+/**
+ * Returns trailing annotation text after a YYYY-MM-DD date inside a Status cell
+ * (e.g. "Applied 2026-11-01 via referral" -> "via referral"), matching
+ * engine/tracker-utils.mjs statusTextAfterDate().
+ */
+export function statusTextAfterDate(input: string): string {
+  const withoutBoldOrLeading = input
+    .replace(/\*\*/g, "")
+    .trim()
+    .replace(LEADING_STATUS_DATE_RE, "");
+  return STATUS_DATE_RE.exec(withoutBoldOrLeading)?.[1]?.trim() ?? "";
+}
+
+/**
+ * True when entry already appears as a whole "; "-delimited entry in notes
+ * (matching engine/tracker-utils.mjs even when entry itself contains "; ").
+ */
+export function hasNoteEntry(notes: string, entry: string): boolean {
+  const target = entry.trim();
+  if (!target) return true;
+  const escaped = target.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+  return new RegExp(`(?:^|;\\s*)${escaped}(?:\\s*;|$)`).test(notes.trim());
+}
+
+/** Prepends entry to a "; "-delimited Notes cell, matching engine/tracker-utils.mjs. */
+export function prependNote(existing: string, entry: string): string {
+  const clean = existing.trim();
+  if (!clean || clean === "-" || clean === "\u2014") return entry;
+  return `${entry}; ${clean}`;
+}
 
 export const canonicalStateSchema = z.object({
   id: z.string().min(1),

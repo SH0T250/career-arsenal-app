@@ -8,6 +8,7 @@
 export const DEFAULT_LIMIT = 50;
 export const MAX_PAGE_LIMIT = 200;
 export const MAX_QUERY_LENGTH = 200;
+export const MAX_NOTES_LENGTH = 2000;
 /** Report byte cap in arsenal/src/applications/readers.ts (200 KB). */
 export const REPORT_BYTE_CAP = 200 * 1024;
 
@@ -93,11 +94,15 @@ export const REPORT_BYTE_CAP = 200 * 1024;
 
 /**
  * @typedef {ApplicationListItem & {
+ *   rowKey?: string,
+ *   revision?: string,
  *   notes: string,
  *   url: string | null,
  *   report: ApplicationReport | null,
  *   history: StatusHistoryItem[],
  *   historyAmbiguous: boolean,
+ *   canEditStatus?: boolean,
+ *   canEditNotes?: boolean,
  *   reportTruncated?: boolean,
  * }} ApplicationDetailItem
  */
@@ -281,6 +286,8 @@ export function isValidDetailResponse(data) {
   if (!isValidListItem(item) || typeof item.notes !== "string") return false;
   if (!(item.url === null || typeof item.url === "string")) return false;
   if (typeof item.historyAmbiguous !== "boolean") return false;
+  if (item.canEditStatus !== undefined && typeof item.canEditStatus !== "boolean") return false;
+  if (item.canEditNotes !== undefined && typeof item.canEditNotes !== "boolean") return false;
   if (!Array.isArray(item.history)) return false;
   const historyOk = item.history.every((entry) => {
     if (typeof entry !== "object" || entry === null) return false;

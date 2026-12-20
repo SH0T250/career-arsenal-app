@@ -28,3 +28,28 @@ declare module "../../../*/tracker-parse.mjs" {
   export function firstLinkTarget(value: string): string | null;
   export function extractTrackerReportNumbers(reportCell: string, notesCell?: string): number[];
 }
+
+declare module "../../../*/lib/dir-lock.mjs" {
+  export interface DirLockHandle {
+    attempts: number;
+    waitMs: number;
+    staleRecovered: boolean;
+    release: () => void;
+  }
+
+  export function acquireDirLock(
+    lockDir: string,
+    options?: {
+      timeoutMs?: number;
+      retryMs?: number;
+      staleMs?: number;
+      owner?: Record<string, unknown>;
+      timeoutError?: () => Error;
+    },
+  ): Promise<DirLockHandle>;
+}
+
+declare module "../../../*/path-resolver.mjs" {
+  export function canonicalizeTrackerPath(path: string): string;
+  export function storedSpelling(path: string): string;
+}

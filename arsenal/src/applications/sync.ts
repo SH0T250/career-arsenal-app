@@ -1,8 +1,13 @@
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { removeDocument, upsertDocument } from "../db/search.ts";
-import { canonicalStateSchema, isValidIsoDate, type CanonicalState } from "./engine.ts";
-import { readApplicationsWorkspace, type ParsedStatusEvent } from "./readers.ts";
+import {
+  canonicalStateSchema,
+  isValidIsoDate,
+  resolveLedgerState,
+  type CanonicalState,
+} from "./engine.ts";
+import { readApplicationsWorkspace, TIE_BREAKER_ID_RE, type ParsedStatusEvent } from "./readers.ts";
 
 export const APPLICATION_DOC_TYPE = "application";
 
@@ -12,6 +17,10 @@ export const META_ISSUE_COUNT = "applications_issue_count";
 export const META_TRACKER_FOUND = "applications_tracker_found";
 export const META_STATES = "applications_states";
 export const META_GENERATION = "applications_generation";
+export const META_NO_STATUS_ALIASES = "applications_no_status_aliases";
+export const META_NO_NOTES_ALIASES = "applications_no_notes_aliases";
+export const META_AMBIGUOUS_ALIASES = "applications_ambiguous_aliases";
+export const META_LEDGER_SOURCE = "applications_ledger_source";
 
 export interface SyncApplicationsResult {
   synced: boolean;
@@ -21,6 +30,8 @@ export interface SyncApplicationsResult {
   issueCount: number;
   syncedAt: string | null;
   error?: "read_failed";
+  /** True when status-log.tsv had a transient read error (tracker still synced; caller should retry). */
+  ledgerReadFailed?: boolean;
   /** System error code such as EACCES, never a path or message. */
   errorCode?: string;
 }
@@ -33,6 +44,15 @@ const previousReportSchema = z.object({
   report_target: z.string().nullable(),
   report_file: z.string().nullable(),
   report_text: z.string().nullable(),
+});
+const storedEventSchema = z.object({
+  num: z.number(),
+  date: z.string(),
+  from_state: z.string().nullable(),
+  to_state: z.string(),
+  source: z.string(),
+  note: z.string(),
+  line_no: z.number(),
 });
 
 function rollback(db: Database): void {
@@ -228,19 +248,61 @@ function syncLocked(
 
   const storedFingerprint = getMeta(db, META_FINGERPRINT);
   if (storedFingerprint === snapshot.fingerprint) {
+    const storedEventCount = snapshot.ledgerReadFailed
+      ? currentCounts(db).events
+      : snapshot.events.length;
     db.exec("COMMIT;");
     return {
       synced: false,
       skipped: true,
       rowCount: snapshot.rows.length,
-      eventCount: snapshot.events.length,
+      eventCount: storedEventCount,
       issueCount: snapshot.issueCount,
       syncedAt: getMeta(db, META_SYNCED_AT),
+      ...(snapshot.ledgerTransientError ? { ledgerReadFailed: true } : {}),
     };
   }
 
+  // Reuse cached ledger events during a ledger read failure only when they came
+  // from the same ledger file. After switching trackers, an unreadable ledger
+  // must not attach the previous tracker's history to the new applications.
+  const storedLedgerSource = getMeta(db, META_LEDGER_SOURCE);
+  const reuseStoredEvents =
+    snapshot.ledgerReadFailed &&
+    storedLedgerSource !== null &&
+    snapshot.ledgerSource !== null &&
+    storedLedgerSource === snapshot.ledgerSource;
+  const eventsForSync: ParsedStatusEvent[] = reuseStoredEvents
+    ? z
+        .array(storedEventSchema)
+        .parse(
+          db
+            .prepare(
+              "SELECT num, date, from_state, to_state, source, note, line_no FROM main.status_events ORDER BY id ASC",
+            )
+            .all(),
+        )
+        .map((row) => ({
+          num: row.num,
+          date: row.date,
+          fromState: row.from_state,
+          fromId:
+            row.from_state === null
+              ? null
+              : (resolveLedgerState(row.from_state, snapshot.states)?.id ?? null),
+          toState: row.to_state,
+          toId:
+            row.to_state === "-"
+              ? null
+              : (resolveLedgerState(row.to_state, snapshot.states)?.id ?? null),
+          source: row.source,
+          note: row.note,
+          lineNo: row.line_no,
+        }))
+    : snapshot.events;
+
   const eventsByNum = new Map<number, ParsedStatusEvent[]>();
-  for (const event of snapshot.events) {
+  for (const event of eventsForSync) {
     const list = eventsByNum.get(event.num);
     if (list) list.push(event);
     else eventsByNum.set(event.num, [event]);
@@ -275,7 +337,9 @@ function syncLocked(
       .map((row) => row.doc_id);
 
     db.exec("DELETE FROM main.applications;");
-    db.exec("DELETE FROM main.status_events;");
+    if (!snapshot.ledgerReadFailed || !reuseStoredEvents) {
+      db.exec("DELETE FROM main.status_events;");
+    }
 
     const insertApp = db.prepare(`
       INSERT INTO main.applications (
@@ -366,18 +430,20 @@ function syncLocked(
       upsertDocument(db, { docType: APPLICATION_DOC_TYPE, docId, title, body });
     }
 
-    for (let i = 0; i < snapshot.events.length; i += 1) {
-      const event = snapshot.events[i]!;
-      insertEvent.run(
-        i + 1,
-        event.num,
-        event.date,
-        event.fromState,
-        event.toState,
-        event.source,
-        event.note,
-        event.lineNo,
-      );
+    if (!snapshot.ledgerReadFailed) {
+      for (let i = 0; i < snapshot.events.length; i += 1) {
+        const event = snapshot.events[i]!;
+        insertEvent.run(
+          i + 1,
+          event.num,
+          event.date,
+          event.fromState,
+          event.toState,
+          event.source,
+          event.note,
+          event.lineNo,
+        );
+      }
     }
 
     for (const staleId of existingDocIds) {
@@ -395,6 +461,35 @@ function syncLocked(
     setMeta(db, META_SYNCED_AT, syncedAt);
     setMeta(db, META_ISSUE_COUNT, String(snapshot.issueCount));
     setMeta(db, META_TRACKER_FOUND, snapshot.trackerFound ? "1" : "0");
+    if (snapshot.ledgerSource !== null && (!snapshot.ledgerReadFailed || !reuseStoredEvents)) {
+      setMeta(db, META_LEDGER_SOURCE, snapshot.ledgerSource);
+    }
+    setMeta(
+      db,
+      META_NO_STATUS_ALIASES,
+      JSON.stringify(snapshot.rows.filter((row) => !row.hasStatusColumn).map((row) => row.alias)),
+    );
+    setMeta(
+      db,
+      META_NO_NOTES_ALIASES,
+      JSON.stringify(snapshot.rows.filter((row) => !row.hasNotesColumn).map((row) => row.alias)),
+    );
+    const baseAliasCounts = new Map<string, number>();
+    for (const row of snapshot.rows) {
+      const base = row.alias.split("~").slice(0, 2).join("~");
+      baseAliasCounts.set(base, (baseAliasCounts.get(base) ?? 0) + 1);
+    }
+    const ambiguousAliases = snapshot.rows
+      .filter((row) => {
+        const base = row.alias.split("~").slice(0, 2).join("~");
+        return (
+          row.uneditableRow ||
+          (baseAliasCounts.get(base) ?? 0) > 1 ||
+          TIE_BREAKER_ID_RE.test(row.alias)
+        );
+      })
+      .map((row) => row.alias);
+    setMeta(db, META_AMBIGUOUS_ALIASES, JSON.stringify(ambiguousAliases));
     setMeta(
       db,
       META_STATES,
@@ -419,8 +514,9 @@ function syncLocked(
     synced: true,
     skipped: false,
     rowCount: snapshot.rows.length,
-    eventCount: snapshot.events.length,
+    eventCount: eventsForSync.length,
     issueCount: snapshot.issueCount,
     syncedAt,
+    ...(snapshot.ledgerTransientError ? { ledgerReadFailed: true } : {}),
   };
 }

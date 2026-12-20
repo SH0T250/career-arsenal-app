@@ -1,5 +1,7 @@
 import { resolveConfinedTrackerPath } from "../src/applications/readers.ts";
-import { syncApplications } from "../src/applications/sync.ts";
+import { isRetryableRecoveryError } from "../src/applications/recovery-retry.ts";
+import { recoverPendingApplicationTransaction } from "../src/applications/writer.ts";
+import { getMeta, META_GENERATION, syncApplications } from "../src/applications/sync.ts";
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
@@ -42,8 +44,8 @@ try {
   process.exit(1);
 }
 
-const syncWorkspace = (): void => {
-  if (!workspaceDb.db.isOpen) return;
+const syncWorkspace = (): { ok: boolean; synced: boolean; retryLedger: boolean } => {
+  if (!workspaceDb.db.isOpen) return { ok: false, synced: false, retryLedger: false };
   try {
     const result = syncApplications(workspaceDb.db, {
       dataRoot: config.dataRoot,
@@ -53,10 +55,17 @@ const syncWorkspace = (): void => {
       console.error(
         `Applications index sync could not read the workspace${result.errorCode ? ` (${result.errorCode})` : ""}; keeping the last good index.`,
       );
+      return { ok: false, synced: false, retryLedger: false };
     }
+    return {
+      ok: true,
+      synced: result.synced,
+      retryLedger: result.ledgerReadFailed === true,
+    };
   } catch (error) {
     const code = systemCode(error);
     console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
+    return { ok: false, synced: false, retryLedger: false };
   }
 };
 
@@ -95,18 +104,247 @@ function trackerWatchTargets(
 }
 
 const trackerWatch = trackerWatchTargets(config.dataRoot, config.engineDir);
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+/** True while retryTimer runs the loud reconcile instead of the quiet startup window reconcile. */
+let retryTimerLoud = false;
+const clearSyncRetry = (): void => {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+};
+let recoveryPending = false;
+let recoveryInFlight = false;
+let recoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let recoveryAttempt = 0;
+const scheduleRecoveryRetry = (): void => {
+  if (recoveryRetryTimer !== null) return;
+  const delayMs = Math.min(250 * 2 ** Math.min(recoveryAttempt, 5), 5_000);
+  recoveryAttempt += 1;
+  recoveryRetryTimer = setTimeout(() => {
+    recoveryRetryTimer = null;
+    runRecovery();
+  }, delayMs);
+  recoveryRetryTimer.unref?.();
+};
+// Recovery runs independently of the index sync, so a recovery that keeps
+// failing never stops SQLite from following applications.md on disk.
+const runRecovery = (): void => {
+  if (!recoveryPending || recoveryInFlight) return;
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  recoveryPending = false;
+  recoveryInFlight = true;
+  recoverPendingApplicationTransaction({
+    dataRoot: config.dataRoot,
+    engineDir: config.engineDir,
+  }).then(
+    () => {
+      recoveryInFlight = false;
+      recoveryAttempt = 0;
+      reconcileAndBroadcast(0);
+    },
+    (error: unknown) => {
+      recoveryInFlight = false;
+      const code = systemCode(error);
+      console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+      if (isRetryableRecoveryError(error)) {
+        recoveryPending = true;
+        scheduleRecoveryRetry();
+      }
+    },
+  );
+};
+const scheduleSyncRetry = (attempt: number): void => {
+  retryTimerLoud = true;
+  const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    reconcileAndBroadcast(attempt + 1);
+  }, delayMs);
+  retryTimer.unref?.();
+};
+const MAX_LEDGER_RETRIES = 12;
+const reconcileAndBroadcast = (attempt = 0): void => {
+  // Carry a queued quiet startup window check forward instead of dropping it.
+  if (retryTimer !== null && !retryTimerLoud) quietReconcilePending = true;
+  clearSyncRetry();
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  const outcome = syncWorkspace();
+  if (outcome.ok) {
+    // Read the generation once, so the comparison and the recorded value agree.
+    const current = indexGeneration();
+    const movedMeanwhile = quietReconcilePending && generationDiffers(current);
+    // Keep a pending quiet check until the generation can be read, because a
+    // refresh sent while reads fail can reach pages before they can reload.
+    if (current !== null) quietReconcilePending = false;
+    // Always broadcast a successful tracker sync to open tabs, even if a
+    // transient ledger read error still needs a capped background retry.
+    const broadcast = outcome.synced || !outcome.retryLedger || movedMeanwhile;
+    if (broadcast) liveHub.broadcastRefresh();
+    // Record the generation only when open pages were told about this state,
+    // and only from a successful read.
+    if (broadcast && current !== null) announcedGeneration = current;
+    if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) {
+      scheduleSyncRetry(attempt);
+    } else if (quietReconcilePending && current === null && retryTimer === null) {
+      scheduleQuietRetry(1);
+    }
+    return;
+  }
+  scheduleSyncRetry(attempt);
+};
+
+/**
+ * Startup window reconcile. Another writer can change a file and restore it
+ * while a replayed burst was dropped, so the index is synced again. Clients
+ * hear about it only when the sync changed the indexed data, so a dropped
+ * replay alone never makes open pages reload.
+ */
+/**
+ * Index generation last known to open pages of this server. Null until startup
+ * finishes, because recovery can hold startup past the end of the window.
+ */
+let announcedGeneration: string | null = null;
+/** True once startup has tried to record the generation, even if that read failed. */
+let startupGenerationRecorded = false;
+/** Set when the startup window reconcile had to wait for a pending retry. */
+let quietReconcilePending = false;
+
+/** Current index generation, or null when it cannot be read. */
+const indexGeneration = (): string | null => {
+  if (!workspaceDb.db.isOpen) return null;
+  try {
+    return getMeta(workspaceDb.db, META_GENERATION) ?? "0";
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * True when the index moved since this server last announced it. An unreadable
+ * generation or an unknown baseline counts as moved, so open pages refresh
+ * instead of staying stale. The caller passes the one generation value it read
+ * for this decision, and records that same value after it broadcasts.
+ */
+const generationDiffers = (current: string | null): boolean =>
+  announcedGeneration === null || current === null || current !== announcedGeneration;
+
+/**
+ * Broadcasts for the startup window reconcile only when this sync changed the
+ * index, or when the index generation moved since this server last announced
+ * it, for example when another server sharing the index synced an edit and a
+ * later restore. A dropped replay alone changes neither. An unknown baseline
+ * counts as moved. When the generation cannot be read and this sync changed
+ * nothing, it retries until a read succeeds, so a change made by another
+ * process is not missed. If this sync changed the index, open pages already
+ * refresh and the last announced generation stays, so a later check compares
+ * against it.
+ */
+const broadcastIfIndexMoved = (synced: boolean, attempt: number): void => {
+  const current = indexGeneration();
+  if (current === null) {
+    // Keep checking until the generation can be read, even when this sync
+    // changed the index and already sent a refresh, because that refresh can
+    // reach open pages while reads still fail.
+    if (synced) liveHub.broadcastRefresh();
+    if (retryTimer === null) scheduleQuietRetry(attempt + 1);
+    // A loud retry owns the timer. Let it run the generation check afterward.
+    else if (retryTimerLoud) quietReconcilePending = true;
+    return;
+  }
+  const moved =
+    announcedGeneration === null || (current !== null && current !== announcedGeneration);
+  if (synced || moved) liveHub.broadcastRefresh();
+  if (current !== null) announcedGeneration = current;
+};
+
+const reconcileAfterStartupWindow = (): void => {
+  if (!workspaceDb.db.isOpen || liveHub.closed) return;
+  // Startup has not finished recording the generation yet. Check again later.
+  if (!startupGenerationRecorded) {
+    if (retryTimer === null) scheduleQuietRetry(1);
+    else quietReconcilePending = true;
+    return;
+  }
+  const outcome = syncWorkspace();
+  if (!outcome.ok) {
+    // Keep the quiet policy on retry. A pending retry keeps running and the
+    // generation check happens after it.
+    if (retryTimer === null) scheduleQuietRetry(1);
+    else quietReconcilePending = true;
+    return;
+  }
+  broadcastIfIndexMoved(outcome.synced, 0);
+  if (outcome.retryLedger && retryTimer === null) scheduleQuietRetry(1);
+};
+
+const scheduleQuietRetry = (attempt: number): void => {
+  if (retryTimer !== null) return;
+  retryTimerLoud = false;
+  const delayMs = Math.min(250 * 2 ** Math.min(attempt, 5), 5_000);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (!workspaceDb.db.isOpen || liveHub.closed) return;
+    if (!startupGenerationRecorded) {
+      // Startup is still recovering. Wait without syncing.
+      scheduleQuietRetry(attempt + 1);
+      return;
+    }
+    const outcome = syncWorkspace();
+    if (!outcome.ok) {
+      scheduleQuietRetry(attempt + 1);
+      return;
+    }
+    broadcastIfIndexMoved(outcome.synced, attempt);
+    if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) scheduleQuietRetry(attempt + 1);
+  }, delayMs);
+  retryTimer.unref?.();
+};
+
 const watcher = createWorkspaceWatcher({
   dataRoot: config.dataRoot,
   extraDirs: trackerWatch.dirs,
   extraRootFiles: trackerWatch.rootFiles,
   onChange: () => {
-    syncWorkspace();
-    liveHub.broadcastRefresh();
+    reconcileAndBroadcast(0);
+  },
+  onStartupWindowEnd: () => {
+    reconcileAfterStartupWindow();
   },
 });
 
-// Initial index build before accepting HTTP traffic.
-syncWorkspace();
+// Replay any interrupted two-file commit before the initial index build.
+try {
+  await recoverPendingApplicationTransaction({
+    dataRoot: config.dataRoot,
+    engineDir: config.engineDir,
+  });
+} catch (error) {
+  const code = systemCode(error);
+  console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
+  if (isRetryableRecoveryError(error)) {
+    recoveryPending = true;
+  }
+}
+
+// Initial index build before accepting HTTP traffic. If it fails or hits a
+// transient ledger error, keep retrying with capped backoff through the same
+// coordinator the watcher uses.
+const initialSync = syncWorkspace();
+if (!initialSync.ok || initialSync.retryLedger) {
+  reconcileAndBroadcast(0);
+}
+if (recoveryPending) {
+  scheduleRecoveryRetry();
+}
+announcedGeneration = indexGeneration();
+startupGenerationRecorded = true;
+if (retryTimer !== null && !retryTimerLoud) {
+  // The startup window ended during recovery. Reconcile now instead of waiting
+  // for the next quiet retry.
+  clearSyncRetry();
+  reconcileAfterStartupWindow();
+}
 
 const server = await startServer({
   port: config.port,
@@ -115,6 +353,11 @@ const server = await startServer({
     liveHub,
     applications: {
       db: workspaceDb.db,
+      workspace: {
+        dataRoot: config.dataRoot,
+        engineDir: config.engineDir,
+        liveHub,
+      },
     },
     getStatus: () => ({
       ok: true,
@@ -125,6 +368,11 @@ const server = await startServer({
     }),
   }),
   onBeforeClose: () => {
+    clearSyncRetry();
+    if (recoveryRetryTimer !== null) {
+      clearTimeout(recoveryRetryTimer);
+      recoveryRetryTimer = null;
+    }
     watcher.close();
     liveHub.close();
   },

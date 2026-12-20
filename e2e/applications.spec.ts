@@ -59,6 +59,12 @@ async function startWorkspaceServer(options: {
       runSync();
       liveHub.broadcastRefresh();
     },
+    // A dropped startup burst is reconciled quietly: clients refresh only if the index changed.
+    onStartupWindowEnd: () => {
+      if (!wsDb.db.isOpen) return;
+      const result = syncApplications(wsDb.db, { dataRoot, engineDir });
+      if (result.synced) liveHub.broadcastRefresh();
+    },
   });
 
   runSync();
@@ -298,7 +304,7 @@ test("preserves search focus and detail panel focus across live SSE updates", as
     );
     writeFileSync(trackerPath, updatedRow1, "utf8");
 
-    await expect(page.getByTestId("apps-detail-panel")).toContainText(
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue(
       "Updated live note during SSE panel focus test.",
       { timeout: 10_000 },
     );

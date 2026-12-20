@@ -1,9 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createWorkspaceWatcher, hasHiddenSegment } from "../arsenal/src/server/watcher.ts";
+import {
+  createWorkspaceWatcher,
+  hasHiddenSegment,
+  STARTUP_REPLAY_WINDOW_MS,
+} from "../arsenal/src/server/watcher.ts";
 
 const made: string[] = [];
 afterAll(() => {
@@ -378,4 +391,160 @@ describe("createWorkspaceWatcher", () => {
       watcher.close();
     }
   });
+  it("ignores events that leave watched files unchanged, but still sees real edits", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const tracker = join(dataDir, "applications.md");
+    writeFileSync(tracker, "# same\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      // Rewriting identical bytes and touching the timestamp change nothing the
+      // index reads. macOS can replay writes from just before startup this way.
+      writeFileSync(tracker, "# same\n");
+      const later = new Date(Date.now() + 5_000);
+      utimesSync(tracker, later, later);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(calls).toBe(0);
+
+      writeFileSync(tracker, "# changed\n");
+      await waitFor(() => calls >= 1);
+      expect(calls).toBe(1);
+
+      // Returning to earlier content is still a real change.
+      writeFileSync(tracker, "# same\n");
+      await waitFor(() => calls >= 2);
+    } finally {
+      watcher.close();
+    }
+  });
+  it("still refreshes after startup when a file is changed and then restored", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const tracker = join(dataDir, "applications.md");
+    writeFileSync(tracker, "# original\n");
+
+    let calls = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    try {
+      // Past the startup replay window, an unchanged burst refreshes again, so
+      // a change another writer indexed and then reverted is reconciled.
+      await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 200));
+      const before = calls;
+      writeFileSync(tracker, "# original\n");
+      await waitFor(() => calls > before);
+    } finally {
+      watcher.close();
+    }
+  }, 20_000);
+
+  it.runIf(process.platform !== "win32")(
+    "fingerprints the exact watched folder when a case variant folder also exists",
+    async () => {
+      const root = tempDir();
+      mkdirSync(join(root, "REPORTS"));
+      try {
+        mkdirSync(join(root, "reports"));
+      } catch {
+        return; // Case-insensitive disk: the second folder cannot exist beside the first.
+      }
+      if (readdirSync(root).length < 2) return;
+      writeFileSync(join(root, "REPORTS", "other.md"), "# other\n");
+      writeFileSync(join(root, "reports", "001.md"), "# one\n");
+      // Let setup events settle so a late delivery cannot land after startup.
+      await new Promise((r) => setTimeout(r, 250));
+
+      let calls = 0;
+      const watcher = createWorkspaceWatcher({
+        dataRoot: root,
+        debounceMs: 60,
+        onChange: () => {
+          calls += 1;
+        },
+      });
+      try {
+        writeFileSync(join(root, "reports", "001.md"), "# one edited\n");
+        await waitFor(() => calls >= 1);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
+  it("calls onStartupWindowEnd once after a dropped startup burst, and not onChange", async () => {
+    const root = tempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    const tracker = join(dataDir, "applications.md");
+    writeFileSync(tracker, "# same\n");
+
+    let changes = 0;
+    let windowEnds = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        changes += 1;
+      },
+      onStartupWindowEnd: () => {
+        windowEnds += 1;
+      },
+    });
+    try {
+      writeFileSync(tracker, "# same\n");
+      await new Promise((r) => setTimeout(r, 400));
+      expect(changes).toBe(0);
+      expect(windowEnds).toBe(0);
+      await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 1_500));
+      expect(windowEnds).toBe(1);
+      expect(changes).toBe(0);
+    } finally {
+      watcher.close();
+    }
+  }, 20_000);
+
+  it("does not call onStartupWindowEnd when no startup burst was dropped", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, "data"));
+    let changes = 0;
+    let windowEnds = 0;
+    const watcher = createWorkspaceWatcher({
+      dataRoot: root,
+      debounceMs: 60,
+      onChange: () => {
+        changes += 1;
+      },
+      onStartupWindowEnd: () => {
+        windowEnds += 1;
+      },
+    });
+    try {
+      await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 1_500));
+      // macOS FSEvents can replay the folder creation from just before the watch
+      // started. The watcher then drops that unchanged burst and reconciles once
+      // when the startup window ends, which is correct, so allow that there.
+      if (process.platform === "darwin") {
+        expect(windowEnds).toBeLessThanOrEqual(1);
+      } else {
+        expect(windowEnds).toBe(0);
+      }
+      expect(changes).toBe(0);
+    } finally {
+      watcher.close();
+    }
+  }, 20_000);
 });

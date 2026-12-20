@@ -9,6 +9,7 @@
 import {
   AGE_OPTIONS,
   DEFAULT_LIMIT,
+  MAX_NOTES_LENGTH,
   MAX_PAGE_LIMIT,
   SORT_OPTIONS,
   buildApplicationsQueryString,
@@ -58,9 +59,10 @@ import { hashFor, hashForApplication } from "../router.js";
 /**
  * @typedef {object} ApplicationsController
  * @property {HTMLElement} element
- * @property {(update: ApplicationsRouteUpdate) => void} onRoute
+ * @property {(update: ApplicationsRouteUpdate, approved?: boolean) => boolean} onRoute
  * @property {() => void} onRefresh
  * @property {() => void} destroy
+ * @property {() => boolean} [canLeave]
  */
 
 /**
@@ -200,6 +202,7 @@ export function mountApplications(doc, options = {}) {
   let filters = createDefaultFilters();
   /** @type {StateSummary[]} */
   let states = [];
+  let statesRetriedForEditor = false;
   /** @type {ApplicationsSummary} */
   let summary = { total: 0, byStatus: {}, active: 0, interviewing: 0, offers: 0 };
   /** @type {ApplicationListItem[]} */
@@ -251,10 +254,103 @@ export function mountApplications(doc, options = {}) {
   let detailError = null;
   /** @type {string | null} */
   let lastDetailSnapshot = null;
+  /** @type {string | null} */
+  let renderedDetailSnapshot = null;
   let pendingDetailFocus = selectedId !== null;
 
   let foregroundDetailInFlight = false;
   let pendingBackgroundDetailRefresh = false;
+
+  /** @type {string | null} */
+  let editRowKey = null;
+  /** @type {string | null} */
+  let editBaselineRevision = null;
+  let editBaselineStatusRaw = "";
+  let editBaselineStatusId = "";
+  let editBaselineNotes = "";
+  /** @type {ApplicationDetailItem | null} */
+  let pendingDiskDetail = null;
+  let reloadingLatest = false;
+  let draftStatus = "";
+  let draftNotes = "";
+  let editSaving = false;
+  /** @type {string | null} */
+  let editError = null;
+  /** @type {string | null} */
+  let editFeedback = null;
+  let editExternalConflict = false;
+  let editIdentityLost = false;
+  // Set when a save or Reload confirmed on disk that the row is gone. The index
+  // behind background GETs can lag, so those responses never clear this.
+  let editIdentityLostConfirmed = false;
+  let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
+  let editSaveSeq = 0;
+  /**
+   * Values this editor committed to disk when the save reported sync_failed,
+   * kept until a refresh returns the new revision. Null otherwise.
+   * @type {{ statusId: string; notes: string; prevNotes: string; prevStatusRaw: string; statusChanged: boolean; notesChanged: boolean; canEditNotes: boolean } | null}
+   */
+  let committedUnsyncedEdit = null;
+
+  /**
+   * Notes the writer stores for notesText: line breaks and tabs become spaces,
+   * pipes become " / ", and the result is trimmed.
+   * @param {string} notesText
+   */
+  function sanitizeNotesLikeWriter(notesText) {
+    return (
+      notesText
+        .replace(/[\r\n\t]+/g, " ")
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
+        .replace(/\s*\|\s*/g, " / ")
+        .trim()
+    );
+  }
+
+  /**
+   * Legacy annotation after a date in a Status cell, as engine statusTextAfterDate reads it.
+   * @param {string} statusRaw
+   */
+  function statusAnnotationLikeEngine(statusRaw) {
+    const text = statusRaw
+      .replace(/\*\*/g, "")
+      .trim()
+      .replace(/^\d{4}-\d{2}-\d{2}\b[\s,:\u2013\u2014-]*/, "");
+    const match = text.match(
+      /\s*(?:[-\u2013\u2014,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?(.*)$/i,
+    );
+    return match ? (match[1] ?? "").trim() : "";
+  }
+
+  /**
+   * Exact Notes value the writer stores for the committed edit, including a
+   * legacy status annotation moved in front during a status change.
+   * @param {{ notes: string; prevNotes: string; prevStatusRaw: string; statusChanged: boolean; notesChanged: boolean; canEditNotes: boolean }} committed
+   */
+  function expectedCommittedNotes(committed) {
+    if (!committed.canEditNotes) return committed.prevNotes;
+    let desired = committed.notesChanged
+      ? sanitizeNotesLikeWriter(committed.notes)
+      : committed.prevNotes;
+    if (committed.statusChanged) {
+      const annotation = sanitizeNotesLikeWriter(committed.prevStatusRaw);
+      if (statusAnnotationLikeEngine(committed.prevStatusRaw) !== "") {
+        const kept = desired.trim();
+        const escaped = annotation.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const present =
+          annotation === "" || new RegExp(`(?:^|;\\s*)${escaped}(?:\\s*;|$)`).test(kept);
+        if (!present) {
+          desired =
+            kept && kept !== "\u2014" && kept !== "-" ? `${annotation}; ${kept}` : annotation;
+        }
+      }
+    }
+    return desired;
+  }
+
+  /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement; reloadDraftBtn: HTMLButtonElement } | null} */
+  let activeEditRefs = null;
 
   let destroyed = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -270,6 +366,19 @@ export function mountApplications(doc, options = {}) {
   section.setAttribute("aria-labelledby", "applications-heading");
   section.setAttribute("data-testid", "applications-page");
   section.setAttribute("data-detail-open", selectedId !== null ? "true" : "false");
+
+  const editLiveRegion = el(doc, "div", "sr-only", "");
+  editLiveRegion.setAttribute("role", "status");
+  editLiveRegion.setAttribute("aria-live", "polite");
+  editLiveRegion.setAttribute("aria-atomic", "true");
+  editLiveRegion.setAttribute("data-testid", "apps-edit-live");
+  section.append(editLiveRegion);
+
+  function announceEditStatus(/** @type {string} */ text) {
+    // Clear then set so repeated identical announcements are still spoken by assistive tech.
+    editLiveRegion.textContent = "";
+    editLiveRegion.textContent = text;
+  }
 
   const header = el(doc, "header", "apps-header");
   const headerTitles = el(doc, "div", "apps-header-titles");
@@ -637,8 +746,41 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /** @type {string | null} */
+  let approvedDetailSwitch = null;
+
+  /** @param {string | null} nextId */
+  function canSwitchDetail(nextId) {
+    if (selectedId === null || nextId === selectedId) return true;
+    if (editSaving) {
+      announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+      return false;
+    }
+    if (isEditDirty() && doc.defaultView !== null) {
+      return doc.defaultView.confirm(
+        "You have unsaved changes. Discard them and leave this application?",
+      );
+    }
+    return true;
+  }
+
+  /** @param {string} key */
+  function markApprovedDetailSwitch(key) {
+    approvedDetailSwitch = key;
+    const targetHash = key === "__close__" ? hashFor("applications") : hashForApplication(key);
+    // Clear only when the address did not change, so the approval survives until
+    // the route update reads it, but never stays stale.
+    doc.defaultView?.setTimeout(() => {
+      if (approvedDetailSwitch === key && doc.defaultView?.location.hash !== targetHash) {
+        approvedDetailSwitch = null;
+      }
+    }, 0);
+  }
+
   /** @param {string} id */
   function openDetail(id) {
+    if (!canSwitchDetail(id)) return;
+    markApprovedDetailSwitch(id);
     const targetHash = hashForApplication(id);
     if (doc.defaultView?.location.hash === targetHash) {
       applyRouteUpdate({ detailId: id, invalidDetail: false });
@@ -648,6 +790,8 @@ export function mountApplications(doc, options = {}) {
   }
 
   function closeDetail() {
+    if (!canSwitchDetail(null)) return;
+    markApprovedDetailSwitch("__close__");
     lastClosedId = canonicalSelectedId ?? selectedId;
     const targetHash = hashFor("applications");
     if (doc.defaultView?.location.hash === targetHash) {
@@ -865,6 +1009,23 @@ export function mountApplications(doc, options = {}) {
       link.href = hashForApplication(item.id);
       link.setAttribute("data-app-link", item.id);
       if (isSelected) link.setAttribute("aria-current", "true");
+      link.addEventListener("click", (event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        if (!canSwitchDetail(item.id)) {
+          event.preventDefault();
+          return;
+        }
+        markApprovedDetailSwitch(item.id);
+      });
       link.append(
         el(doc, "span", "apps-company", item.company || "Unknown company"),
         el(doc, "span", "apps-role", item.role || "Untitled role"),
@@ -956,6 +1117,632 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /** Stable row identity (survives duplicate->unique id transitions). */
+  function stableRowKey(/** @type {ApplicationDetailItem} */ item) {
+    return typeof item.rowKey === "string" && item.rowKey.length > 0 ? item.rowKey : item.id;
+  }
+
+  function isEditDirty() {
+    if (detailItem === null || editRowKey !== stableRowKey(detailItem)) return false;
+    const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesDirty = draftNotes !== editBaselineNotes;
+    return statusDirty || notesDirty;
+  }
+
+  function clearEditState() {
+    mountedStatesKey = "";
+    editRowKey = null;
+    editBaselineRevision = null;
+    editBaselineStatusRaw = "";
+    editBaselineStatusId = "";
+    editBaselineNotes = "";
+    pendingDiskDetail = null;
+    reloadingLatest = false;
+    draftStatus = "";
+    draftNotes = "";
+    editSaving = false;
+    editError = null;
+    editFeedback = null;
+    editExternalConflict = false;
+    editIdentityLost = false;
+    editIdentityLostConfirmed = false;
+    editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
+    committedUnsyncedEdit = null;
+    editLiveRegion.textContent = "";
+    editSaveSeq += 1;
+    activeEditRefs = null;
+  }
+
+  /**
+   * Synchronizes the editor draft with the latest server detail item.
+   * When force is false and the user has unsaved edits for the same item,
+   * the user's draft is preserved and an external-change notice is surfaced
+   * if the underlying status or notes changed on disk.
+   *
+   * @param {ApplicationDetailItem} item
+   * @param {boolean} [force]
+   */
+  function syncDraftFromDetail(item, force = false) {
+    const key = stableRowKey(item);
+    const rev = typeof item.revision === "string" ? item.revision : null;
+    if (!force && editRowKey !== null && editRowKey !== key && isEditDirty()) {
+      editConflictMessage =
+        "A different application now uses this tracker number on disk. Your draft is preserved.";
+      editExternalConflict = true;
+      editIdentityLost = true;
+      return;
+    }
+    if (!force && editIdentityLostConfirmed && editRowKey !== null && editRowKey !== key) {
+      // A stale background response for a replacement row must not clear a
+      // confirmed identity loss, even while the draft is clean.
+      return;
+    }
+    if (editRowKey !== key || force) {
+      committedUnsyncedEdit = null;
+      editRowKey = key;
+      editBaselineRevision = rev;
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      draftStatus = item.statusId ?? "";
+      draftNotes = item.notes;
+      pendingDiskDetail = null;
+      editError = null;
+      editExternalConflict = false;
+      editIdentityLost = false;
+      editIdentityLostConfirmed = false;
+      if (!force) editFeedback = null;
+      return;
+    }
+    // Same logical row (even if id changed from num~hash to num).
+    if (!isEditDirty()) {
+      if (
+        !force &&
+        committedUnsyncedEdit !== null &&
+        ((item.statusId ?? "") !== committedUnsyncedEdit.statusId ||
+          item.notes !== expectedCommittedNotes(committedUnsyncedEdit))
+      ) {
+        // A save reached disk but its index sync failed, and the draft is
+        // clean again. A stale response that does not hold the committed edit
+        // must not replace the committed values or restore an old revision.
+        return;
+      }
+      if (editIdentityLostConfirmed) {
+        // A save or Reload confirmed on disk that the row is gone. A stale
+        // background response must not clear that, even with a clean draft.
+        return;
+      }
+      committedUnsyncedEdit = null;
+      editBaselineRevision = rev;
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      draftStatus = item.statusId ?? "";
+      draftNotes = item.notes;
+      pendingDiskDetail = null;
+      editExternalConflict = false;
+      // The same row is recognized again and no draft is pending, so saving is safe.
+      editIdentityLost = false;
+      editIdentityLostConfirmed = false;
+      return;
+    }
+    const statusDirty = draftStatus !== "" && draftStatus !== editBaselineStatusId;
+    const notesDirty = draftNotes !== editBaselineNotes;
+    const capabilityConflict =
+      (statusDirty && item.canEditStatus === false) || (notesDirty && item.canEditNotes === false);
+    if (
+      committedUnsyncedEdit !== null &&
+      editBaselineRevision === null &&
+      rev !== null &&
+      (item.statusId ?? "") === committedUnsyncedEdit.statusId &&
+      item.notes === expectedCommittedNotes(committedUnsyncedEdit)
+    ) {
+      // A save committed to disk but its index sync failed, and a newer draft
+      // started before the refresh. The disk row holds exactly that committed
+      // edit, so adopt its revision and stored values as the baseline and keep
+      // the newer draft instead of reporting an external change.
+      const notesTouched = draftNotes !== committedUnsyncedEdit.notes;
+      const committedNotesChanged =
+        item.notes !== committedUnsyncedEdit.notes &&
+        item.notes !== sanitizeNotesLikeWriter(committedUnsyncedEdit.notes);
+      if (notesTouched && committedNotesChanged) {
+        // The writer changed Notes beyond the typed text (for example it moved
+        // a legacy status annotation into Notes), and the newer draft edited
+        // Notes without that text. Adopting silently could erase it, so ask.
+        pendingDiskDetail = item;
+        editExternalConflict = true;
+        editConflictMessage =
+          "Saving the status also moved text into Notes on disk. Reload to see the saved Notes before editing them. Your draft is preserved.";
+        announceEditStatus(editConflictMessage);
+        committedUnsyncedEdit = null;
+        return;
+      }
+      // Fields the newer draft left untouched follow the committed disk values,
+      // so the next save does not write back stale notes or status.
+      if (!notesTouched && draftNotes !== item.notes) {
+        draftNotes = item.notes;
+        if (activeEditRefs !== null) activeEditRefs.textarea.value = item.notes;
+      }
+      if (draftStatus === "" || draftStatus === committedUnsyncedEdit.statusId) {
+        draftStatus = item.statusId ?? draftStatus;
+      }
+      editBaselineRevision = rev;
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      committedUnsyncedEdit = null;
+    }
+    const changed =
+      capabilityConflict ||
+      (rev !== null && editBaselineRevision !== null && rev !== editBaselineRevision) ||
+      item.statusRaw !== editBaselineStatusRaw ||
+      item.notes !== editBaselineNotes;
+    if (
+      !changed &&
+      committedUnsyncedEdit === null &&
+      editBaselineRevision === null &&
+      rev !== null &&
+      item.statusRaw === editBaselineStatusRaw &&
+      item.notes === editBaselineNotes
+    ) {
+      // A save whose index sync failed cleared the revision. The unchanged
+      // disk row still carries the latest revision, so later saves send it.
+      editBaselineRevision = rev;
+    }
+    if (changed) {
+      const wasConflict = editExternalConflict;
+      pendingDiskDetail = item;
+      editExternalConflict = true;
+      editIdentityLost = capabilityConflict || editIdentityLostConfirmed;
+      editConflictMessage = capabilityConflict
+        ? "This field can no longer be edited because the tracker layout changed on disk. Your draft is preserved."
+        : "Updated on disk while you were editing. Your draft is preserved.";
+      if (!wasConflict) announceEditStatus(editConflictMessage);
+    } else {
+      pendingDiskDetail = null;
+      if (!editIdentityLostConfirmed) {
+        editExternalConflict = false;
+        editIdentityLost = false;
+      }
+    }
+  }
+
+  let mountedStatesKey = "";
+  function refreshMountedStatusSelect() {
+    if (activeEditRefs === null || detailItem === null || states.length === 0) return;
+    const key = JSON.stringify(states);
+    // Rebuilding identical options would close a dropdown the user has open.
+    if (key === mountedStatesKey && activeEditRefs.select.options.length >= states.length) return;
+    mountedStatesKey = key;
+    populateStatusSelectOptions(activeEditRefs.select, detailItem);
+  }
+
+  /** Populates the status <select> options from canonical states without losing selection. */
+  function populateStatusSelectOptions(
+    /** @type {HTMLSelectElement} */ selectEl,
+    /** @type {ApplicationDetailItem} */ item,
+  ) {
+    const currentValue = draftStatus;
+    mountedStatesKey = states.length > 0 ? JSON.stringify(states) : "";
+    selectEl.replaceChildren();
+    if (item.statusId === null) {
+      const placeholder = doc.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = `Current: ${item.statusRaw || "Unrecognized"}`;
+      placeholder.disabled = true;
+      selectEl.append(placeholder);
+    }
+    if (states.length > 0) {
+      for (const state of states) {
+        const opt = doc.createElement("option");
+        opt.value = state.id;
+        opt.textContent = state.label;
+        selectEl.append(opt);
+      }
+    } else if (item.statusId !== null) {
+      const fallback = doc.createElement("option");
+      fallback.value = item.statusId;
+      fallback.textContent = item.statusLabel;
+      selectEl.append(fallback);
+    }
+    selectEl.value = currentValue;
+  }
+
+  function syncEditControls() {
+    if (activeEditRefs === null) return;
+    const refs = activeEditRefs;
+    const canEditStatus = detailItem === null || detailItem.canEditStatus !== false;
+    const canEditNotes = detailItem === null || detailItem.canEditNotes !== false;
+    const busy = editSaving || reloadingLatest;
+    const dirty = isEditDirty();
+    const notesDirty = draftNotes !== editBaselineNotes;
+    const overLimit = notesDirty && draftNotes.length > MAX_NOTES_LENGTH;
+    refs.count.textContent = `${draftNotes.length} / ${MAX_NOTES_LENGTH}`;
+    refs.count.setAttribute("data-over-limit", overLimit ? "true" : "false");
+    refs.select.disabled = busy || !canEditStatus;
+    refs.textarea.disabled = busy;
+    refs.textarea.readOnly = !canEditNotes;
+    refs.reloadDraftBtn.disabled = busy;
+    refs.saveBtn.disabled = !dirty || busy || overLimit || editIdentityLost;
+    refs.saveBtn.textContent = editSaving ? "Saving..." : "Save changes";
+    refs.resetBtn.disabled = !dirty || busy || editIdentityLost;
+
+    if (editError !== null) {
+      refs.errorBox.textContent = editError;
+      refs.errorBox.hidden = false;
+    } else {
+      refs.errorBox.textContent = "";
+      refs.errorBox.hidden = true;
+    }
+
+    if (editSaving) {
+      refs.statusBox.textContent = "Saving changes to workspace...";
+    } else if (reloadingLatest) {
+      refs.statusBox.textContent = "Loading latest values...";
+    } else if (editFeedback !== null) {
+      refs.statusBox.textContent = editFeedback;
+    } else if (dirty) {
+      refs.statusBox.textContent = "Unsaved changes";
+    } else if (!canEditStatus && !canEditNotes) {
+      refs.statusBox.textContent =
+        "Editing is unavailable for this application in the current workspace.";
+    } else if (!canEditStatus || !canEditNotes) {
+      refs.statusBox.textContent = !canEditStatus
+        ? "Status editing disabled for this row."
+        : "This tracker table has no Notes column.";
+    } else {
+      refs.statusBox.textContent = "";
+    }
+
+    refs.conflictText.textContent = editConflictMessage;
+    refs.conflictBox.hidden = !editExternalConflict;
+  }
+
+  /** Restores keyboard focus to the first enabled editor control if focus was displaced. */
+  function focusEditorFallback(
+    /** @type {{ onlyIfDisabled?: boolean, focusedBefore?: Element | null }} */ options = {},
+  ) {
+    const active = doc.activeElement;
+    const before = options.focusedBefore ?? null;
+    const beforeWasEditorControl =
+      before !== null &&
+      activeEditRefs !== null &&
+      (before === activeEditRefs.textarea ||
+        before === activeEditRefs.select ||
+        before === activeEditRefs.saveBtn ||
+        before === activeEditRefs.resetBtn ||
+        before === activeEditRefs.reloadDraftBtn);
+    if (
+      options.onlyIfDisabled === true &&
+      beforeWasEditorControl &&
+      (active === null || active === doc.body) &&
+      before instanceof HTMLElement &&
+      before.isConnected
+    ) {
+      // The browser already moved focus to the body when the control was disabled.
+      if (activeEditRefs !== null) {
+        const candidates = [
+          activeEditRefs.textarea,
+          activeEditRefs.select,
+          activeEditRefs.resetBtn,
+          activeEditRefs.reloadDraftBtn,
+        ];
+        for (const node of candidates) {
+          if (!node.disabled && node.isConnected) {
+            node.focus({ preventScroll: true });
+            return;
+          }
+        }
+      }
+      return;
+    }
+    // After a background refresh, only recover focus that a disabled control
+    // lost. Focus resting on the document body is left alone.
+    if (options.onlyIfDisabled === true && (active === null || active === doc.body)) return;
+    const displaced =
+      active === null ||
+      active === doc.body ||
+      (active instanceof HTMLButtonElement && active.disabled) ||
+      (active instanceof HTMLInputElement && active.disabled) ||
+      (active instanceof HTMLTextAreaElement && active.disabled) ||
+      (active instanceof HTMLSelectElement && active.disabled);
+    if (!displaced) return;
+    if (activeEditRefs !== null) {
+      const candidates = [
+        activeEditRefs.textarea,
+        activeEditRefs.select,
+        activeEditRefs.resetBtn,
+        activeEditRefs.reloadDraftBtn,
+      ];
+      for (const node of candidates) {
+        if (!node.disabled && node.isConnected) {
+          node.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
+    const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
+    if (titleEl instanceof HTMLElement) {
+      titleEl.focus({ preventScroll: true });
+    }
+  }
+
+  async function saveDetailEdits() {
+    if (
+      editSaving ||
+      reloadingLatest ||
+      editIdentityLost ||
+      detailItem === null ||
+      editRowKey !== stableRowKey(detailItem)
+    )
+      return;
+    if (!isEditDirty()) return;
+    const targetId = detailItem.id;
+    const statusChanged =
+      detailItem.canEditStatus !== false &&
+      draftStatus !== "" &&
+      draftStatus !== editBaselineStatusId;
+    const notesChanged = detailItem.canEditNotes !== false && draftNotes !== editBaselineNotes;
+    if (!statusChanged && !notesChanged) return;
+    if (notesChanged && draftNotes.length > MAX_NOTES_LENGTH) {
+      editError = `Notes must be at most ${MAX_NOTES_LENGTH} characters.`;
+      syncEditControls();
+      return;
+    }
+    if (editBaselineRevision === null) {
+      editError = "Missing row revision token. Reload the application before saving.";
+      syncEditControls();
+      return;
+    }
+    /** @type {Record<string, string>} */
+    const body = { id: targetId, expectedRevision: editBaselineRevision };
+    if (statusChanged) body.status = draftStatus;
+    if (notesChanged) body.notes = draftNotes;
+
+    // Cancel any in-flight detail GET so an older response cannot overwrite this save.
+    detailGuard.cancel();
+    foregroundDetailInFlight = false;
+    pendingBackgroundDetailRefresh = false;
+
+    const seq = (editSaveSeq += 1);
+    editSaving = true;
+    editError = null;
+    editFeedback = null;
+    syncEditControls();
+
+    try {
+      const response = await fetchFn("/api/applications/detail", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify(body),
+      });
+      if (destroyed || seq !== editSaveSeq) return;
+
+      /** @type {unknown} */
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (destroyed || seq !== editSaveSeq) return;
+
+      if (!response.ok) {
+        let message = "Could not save changes to the local workspace.";
+        let errorCode = "";
+        if (
+          payload !== null &&
+          typeof payload === "object" &&
+          "error" in payload &&
+          payload.error !== null &&
+          typeof payload.error === "object"
+        ) {
+          if ("message" in payload.error && typeof payload.error.message === "string") {
+            message = payload.error.message;
+          }
+          if ("code" in payload.error && typeof payload.error.code === "string") {
+            errorCode = payload.error.code;
+          }
+        }
+        editSaving = false;
+        if (errorCode === "sync_failed") {
+          // The files were saved even though the index refresh failed. Treat the
+          // draft as the saved baseline so the next refresh of those same values
+          // is not reported as an external change.
+          committedUnsyncedEdit = {
+            statusId: draftStatus !== "" ? draftStatus : editBaselineStatusId,
+            notes: draftNotes,
+            prevNotes: editBaselineNotes,
+            prevStatusRaw: editBaselineStatusRaw,
+            statusChanged: draftStatus !== "" && draftStatus !== editBaselineStatusId,
+            notesChanged: draftNotes !== editBaselineNotes,
+            canEditNotes: detailItem.canEditNotes !== false,
+          };
+          editBaselineStatusId = draftStatus;
+          editBaselineNotes = draftNotes;
+          editBaselineRevision = null;
+          editExternalConflict = false;
+          pendingDiskDetail = null;
+          editFeedback = message;
+          syncEditControls();
+          return;
+        }
+        editError = message;
+        if (response.status === 404 || errorCode === "not_found") {
+          // The server confirmed the row is gone, so Reset must not reopen it.
+          editConflictMessage =
+            "This application was removed or renumbered on disk. Your draft is preserved.";
+          editExternalConflict = true;
+          editIdentityLost = true;
+          editIdentityLostConfirmed = true;
+        }
+        if (response.status === 409 && errorCode === "conflict") {
+          editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
+          editExternalConflict = true;
+        }
+        syncEditControls();
+        return;
+      }
+
+      if (!isValidDetailResponse(payload)) {
+        editSaving = false;
+        editError = "The local server returned unexpected application data.";
+        syncEditControls();
+        return;
+      }
+
+      detailGuard.cancel();
+      foregroundDetailInFlight = false;
+      detailItem = payload.item;
+      canonicalSelectedId = payload.item.id;
+      lastDetailSnapshot = JSON.stringify(payload.item);
+      renderedDetailSnapshot = lastDetailSnapshot;
+      editSaving = false;
+      editFeedback = "Saved to applications.md.";
+      syncDraftFromDetail(payload.item, true);
+      syncRowSelection();
+      renderDetail();
+      focusEditorFallback();
+      announceEditStatus("Saved changes to applications.md.");
+      void loadList({ background: true });
+    } catch {
+      if (destroyed || seq !== editSaveSeq) return;
+      editError = "Could not reach the local War Room server.";
+    } finally {
+      if (!destroyed && seq === editSaveSeq) {
+        editSaving = false;
+        syncEditControls();
+        focusEditorFallback();
+        if (
+          pendingBackgroundDetailRefresh &&
+          selectedId !== null &&
+          !selectedInvalid &&
+          !foregroundDetailInFlight &&
+          !reloadingLatest
+        ) {
+          pendingBackgroundDetailRefresh = false;
+          void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
+        }
+      }
+    }
+  }
+
+  /**
+   * Id used to re-fetch the open application in the background. A bare tracker
+   * number becomes ambiguous if a distinct duplicate appears, so use the stable
+   * row key captured when the editor loaded. An alias deep link keeps its own id
+   * so a stale alias still reports not found.
+   */
+  function backgroundDetailId() {
+    if (selectedId !== null && selectedId.includes("~")) return selectedId;
+    return editRowKey ?? selectedId;
+  }
+
+  /** Fetches fresh detail without discarding the user's draft until the GET succeeds. */
+  async function reloadLatestDetail() {
+    if (reloadingLatest || selectedId === null) return;
+    reloadingLatest = true;
+    editError = null;
+    syncEditControls();
+    const routeIdAtReload = selectedId;
+    let id = backgroundDetailId() ?? selectedId;
+    const { seq, signal } = detailGuard.next();
+    try {
+      let response = await fetchFn(
+        `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+        {
+          signal,
+          headers: { Accept: "application/json" },
+        },
+      );
+      if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (
+        (response.status === 404 || response.status === 400) &&
+        id !== selectedId &&
+        selectedId !== null &&
+        !selectedId.includes("~")
+      ) {
+        id = selectedId;
+        response = await fetchFn(
+          `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+          {
+            signal,
+            headers: { Accept: "application/json" },
+          },
+        );
+        if (destroyed || !detailGuard.isCurrent(seq)) return;
+      }
+      if (response.status === 404) {
+        editError = "This application no longer exists on disk. Your draft is still shown above.";
+        // Confirmed gone, so Reset must not reopen editing on the stale detail.
+        editConflictMessage =
+          "This application was removed or renumbered on disk. Your draft is preserved.";
+        editExternalConflict = true;
+        editIdentityLost = true;
+        editIdentityLostConfirmed = true;
+        announceEditStatus(editConflictMessage);
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      if (response.status === 400) {
+        editError = "This application no longer exists on disk. Your draft is still shown above.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      if (!response.ok) {
+        editError = "Could not load the latest values from disk. Your draft is preserved.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      const payload = await response.json();
+      if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (!isValidDetailResponse(payload)) {
+        editError =
+          "The local server returned unexpected application data. Your draft is preserved.";
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      detailItem = payload.item;
+      canonicalSelectedId = payload.item.id;
+      lastDetailSnapshot = JSON.stringify(payload.item);
+      renderedDetailSnapshot = lastDetailSnapshot;
+      reloadingLatest = false;
+      editFeedback = null;
+      syncDraftFromDetail(payload.item, true);
+      syncRowSelection();
+      renderDetail();
+      focusEditorFallback();
+    } catch (error) {
+      if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
+      editError = "Could not reach the local War Room server. Your draft is preserved.";
+      syncEditControls();
+    } finally {
+      reloadingLatest = false;
+      if (!destroyed && detailItem !== null) {
+        syncEditControls();
+        focusEditorFallback();
+      }
+      if (
+        pendingBackgroundDetailRefresh &&
+        !destroyed &&
+        selectedId === routeIdAtReload &&
+        !selectedInvalid &&
+        !foregroundDetailInFlight
+      ) {
+        pendingBackgroundDetailRefresh = false;
+        void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
+      }
+    }
+  }
+
   function renderDetail() {
     const isOpen = selectedId !== null;
     // Capture the table's horizontal scroll before the list pane can be hidden.
@@ -964,6 +1751,7 @@ export function mountApplications(doc, options = {}) {
     workspace.setAttribute("data-detail-open", isOpen ? "true" : "false");
     detailPane.hidden = !isOpen;
     if (!isOpen) {
+      activeEditRefs = null;
       detailPane.replaceChildren();
       // The list pane is visible again; reapply the saved horizontal scroll
       // in case a refresh rebuilt the table while the pane was hidden.
@@ -1106,10 +1894,162 @@ export function mountApplications(doc, options = {}) {
     addMeta("PDF", item.pdfReady ? "Ready" : "Not generated");
     panel.append(dl);
 
-    const notesSection = el(doc, "section", "apps-detail-section");
-    notesSection.append(el(doc, "h3", "apps-section-heading", "Notes"));
-    notesSection.append(el(doc, "p", "apps-notes-text", item.notes.trim() || "No notes recorded."));
-    panel.append(notesSection);
+    if (editRowKey !== stableRowKey(item) && !(editIdentityLostConfirmed && editRowKey !== null)) {
+      // A confirmed identity loss keeps the preserved draft and its disabled
+      // Reset even when the panel re-renders with a replacement row.
+      syncDraftFromDetail(item, true);
+    }
+
+    const editSection = el(doc, "section", "apps-detail-section apps-edit-section");
+    editSection.append(el(doc, "h3", "apps-section-heading", "Status & notes"));
+
+    const editForm = doc.createElement("form");
+    editForm.className = "apps-edit-form";
+    editForm.setAttribute("data-testid", "apps-edit-form");
+    editForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void saveDetailEdits();
+    });
+
+    const conflictBox = el(doc, "div", "apps-edit-notice");
+    conflictBox.setAttribute("role", "status");
+    conflictBox.setAttribute("data-testid", "apps-edit-conflict");
+    conflictBox.hidden = !editExternalConflict;
+    const conflictText = el(
+      doc,
+      "span",
+      "apps-edit-notice-text",
+      "Updated on disk while you were editing. Your draft is preserved.",
+    );
+    const reloadDraftBtn = doc.createElement("button");
+    reloadDraftBtn.type = "button";
+    reloadDraftBtn.className = "apps-edit-notice-btn";
+    reloadDraftBtn.textContent = "Discard draft & reload";
+    reloadDraftBtn.setAttribute("data-testid", "apps-edit-reload");
+    reloadDraftBtn.addEventListener("click", () => {
+      void reloadLatestDetail();
+    });
+    conflictBox.append(conflictText, reloadDraftBtn);
+    editForm.append(conflictBox);
+
+    const statusField = el(doc, "div", "apps-edit-field");
+    const statusLabel = doc.createElement("label");
+    statusLabel.className = "apps-label";
+    statusLabel.htmlFor = "apps-edit-status";
+    statusLabel.textContent = "Status";
+    const statusSelect = doc.createElement("select");
+    statusSelect.className = "apps-select apps-edit-select";
+    statusSelect.id = "apps-edit-status";
+    statusSelect.setAttribute("data-testid", "apps-edit-status");
+    populateStatusSelectOptions(statusSelect, item);
+    statusSelect.addEventListener("change", () => {
+      draftStatus = statusSelect.value;
+      editError = null;
+      editFeedback = null;
+      syncEditControls();
+    });
+    statusField.append(statusLabel, statusSelect);
+    editForm.append(statusField);
+
+    const notesField = el(doc, "div", "apps-edit-field");
+    const notesLabelRow = el(doc, "div", "apps-edit-label-row");
+    const notesLabel = doc.createElement("label");
+    notesLabel.className = "apps-label";
+    notesLabel.htmlFor = "apps-edit-notes";
+    notesLabel.textContent = "Notes";
+    const notesCount = el(
+      doc,
+      "span",
+      "apps-edit-count",
+      `${draftNotes.length} / ${MAX_NOTES_LENGTH}`,
+    );
+    notesCount.id = "apps-edit-count";
+    notesCount.setAttribute("data-testid", "apps-edit-count");
+    notesLabelRow.append(notesLabel, notesCount);
+
+    const notesTextarea = doc.createElement("textarea");
+    notesTextarea.className = "apps-textarea";
+    notesTextarea.id = "apps-edit-notes";
+    notesTextarea.setAttribute("aria-describedby", "apps-edit-count");
+    notesTextarea.rows = 3;
+    notesTextarea.maxLength = MAX_NOTES_LENGTH;
+    notesTextarea.placeholder = "Add notes for this application...";
+    notesTextarea.value = draftNotes;
+    notesTextarea.setAttribute("data-testid", "apps-edit-notes");
+    notesTextarea.addEventListener("input", () => {
+      draftNotes = notesTextarea.value;
+      editError = null;
+      editFeedback = null;
+      syncEditControls();
+    });
+    notesField.append(notesLabelRow, notesTextarea);
+    editForm.append(notesField);
+
+    const errorBox = el(doc, "p", "apps-edit-error", editError ?? "");
+    errorBox.setAttribute("role", "alert");
+    errorBox.setAttribute("data-testid", "apps-edit-error");
+    errorBox.hidden = editError === null;
+    editForm.append(errorBox);
+
+    const actionsRow = el(doc, "div", "apps-edit-actions");
+    const saveBtn = doc.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "apps-action-button apps-save-button";
+    saveBtn.textContent = "Save changes";
+    saveBtn.setAttribute("data-testid", "apps-edit-save");
+
+    const resetBtn = doc.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "apps-secondary-button";
+    resetBtn.textContent = "Reset";
+    resetBtn.setAttribute("data-testid", "apps-edit-reset");
+    resetBtn.addEventListener("click", () => {
+      if (detailItem === null) return;
+      if (editIdentityLost) {
+        // The row is known to be gone or replaced, so do not reopen editing on it.
+        announceEditStatus(editConflictMessage);
+        return;
+      }
+      editError = null;
+      editFeedback = null;
+      const latest = pendingDiskDetail ?? detailItem;
+      detailItem = latest;
+      renderedDetailSnapshot = JSON.stringify(latest);
+      syncDraftFromDetail(latest, true);
+      renderDetail();
+      focusEditorFallback();
+    });
+
+    const statusBox = el(doc, "span", "apps-edit-status-msg", "");
+    statusBox.setAttribute("role", "status");
+    statusBox.setAttribute("aria-live", "polite");
+    statusBox.setAttribute("data-testid", "apps-edit-status-msg");
+
+    actionsRow.append(saveBtn, resetBtn, statusBox);
+    editForm.append(actionsRow);
+
+    if (states.length === 0 && !statesRetriedForEditor) {
+      statesRetriedForEditor = true;
+      // The earlier states request may have failed; try again so the selector
+      // is not left with only the current value.
+      void loadStates();
+    }
+    activeEditRefs = {
+      select: statusSelect,
+      textarea: notesTextarea,
+      count: notesCount,
+      saveBtn,
+      resetBtn,
+      errorBox,
+      statusBox,
+      conflictBox,
+      conflictText,
+      reloadDraftBtn,
+    };
+    syncEditControls();
+
+    editSection.append(editForm);
+    panel.append(editSection);
 
     const historySection = el(doc, "section", "apps-detail-section");
     historySection.append(el(doc, "h3", "apps-section-heading", "Status history"));
@@ -1212,6 +2152,9 @@ export function mountApplications(doc, options = {}) {
       if (isValidStatesResponse(payload)) {
         states = payload.states;
         renderStatusChips();
+        if (activeEditRefs !== null && detailItem !== null) {
+          refreshMountedStatusSelect();
+        }
       }
     } catch (error) {
       if (isAbortError(error)) return;
@@ -1383,6 +2326,7 @@ export function mountApplications(doc, options = {}) {
       summary = payload.summary;
       if (Array.isArray(payload.states) && payload.states.length > 0) {
         states = payload.states;
+        refreshMountedStatusSelect();
       }
       items = payload.items;
       loadedQueryKey = requestQueryKey;
@@ -1512,6 +2456,7 @@ export function mountApplications(doc, options = {}) {
         issues = rebuilt.issues;
         if (Array.isArray(rebuilt.states) && rebuilt.states.length > 0) {
           states = rebuilt.states;
+          refreshMountedStatusSelect();
         }
         loadedSyncedAt = rebuilt.syncedAt;
         syncedAt = rebuilt.syncedAt;
@@ -1574,30 +2519,64 @@ export function mountApplications(doc, options = {}) {
    * @param {{ background: boolean }} opts
    */
   async function loadDetail(id, opts) {
-    if (opts.background && foregroundDetailInFlight) {
+    if (opts.background && (foregroundDetailInFlight || reloadingLatest || editSaving)) {
       pendingBackgroundDetailRefresh = true;
       return;
     }
 
     const { seq, signal } = detailGuard.next();
     if (!opts.background) {
+      clearEditState();
       foregroundDetailInFlight = true;
       detailLoading = true;
       detailNotFound = false;
       detailError = null;
       detailItem = null;
       lastDetailSnapshot = null;
+      renderedDetailSnapshot = null;
       renderDetail();
     }
 
     const params = new URLSearchParams({ id });
     try {
-      const response = await fetchFn(`/api/applications/detail?${params.toString()}`, {
+      let response = await fetchFn(`/api/applications/detail?${params.toString()}`, {
         signal,
         headers: { Accept: "application/json" },
       });
       if (destroyed || !detailGuard.isCurrent(seq)) return;
+      if (
+        (response.status === 404 || response.status === 400) &&
+        opts.background &&
+        id !== selectedId &&
+        selectedId !== null &&
+        !selectedId.includes("~")
+      ) {
+        // The stable alias can change if an external edit alters identity fields
+        // such as company or role. The bare number still finds a unique row.
+        id = selectedId;
+        response = await fetchFn(
+          `/api/applications/detail?${new URLSearchParams({ id }).toString()}`,
+          {
+            signal,
+            headers: { Accept: "application/json" },
+          },
+        );
+        if (destroyed || !detailGuard.isCurrent(seq)) return;
+      }
       if (response.status === 404 || response.status === 400) {
+        if (opts.background && detailItem !== null && (isEditDirty() || editSaving)) {
+          if (!editSaving) {
+            editConflictMessage =
+              "This application was removed or renumbered on disk. Your draft is preserved.";
+            editExternalConflict = true;
+            editIdentityLost = true;
+            announceEditStatus(editConflictMessage);
+            const focusedBeforeRefresh = doc.activeElement;
+            syncEditControls();
+            focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
+          }
+          return;
+        }
         detailLoading = false;
         detailNotFound = true;
         detailError = null;
@@ -1627,19 +2606,70 @@ export function mountApplications(doc, options = {}) {
         return;
       }
 
+      const incomingKey = stableRowKey(payload.item);
+      if (
+        opts.background &&
+        detailItem !== null &&
+        editRowKey !== null &&
+        incomingKey !== editRowKey &&
+        (isEditDirty() || editSaving || editIdentityLostConfirmed)
+      ) {
+        if (!editSaving) {
+          editConflictMessage =
+            "A different application now uses this tracker number on disk. Your draft is preserved.";
+          editExternalConflict = true;
+          editIdentityLost = true;
+          announceEditStatus(editConflictMessage);
+          const focusedBeforeRefresh = doc.activeElement;
+          syncEditControls();
+          focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
+        }
+        return;
+      }
+
       const nextSnapshot = JSON.stringify(payload.item);
       canonicalSelectedId = payload.item.id;
       syncRowSelection();
 
+      const editingCurrent =
+        opts.background &&
+        detailItem !== null &&
+        editRowKey !== null &&
+        incomingKey === editRowKey &&
+        isEditDirty();
       detailItem = payload.item;
       detailLoading = false;
       detailNotFound = false;
       detailError = null;
 
-      if (opts.background && nextSnapshot === lastDetailSnapshot) {
+      if (
+        opts.background &&
+        nextSnapshot === lastDetailSnapshot &&
+        nextSnapshot === renderedDetailSnapshot
+      ) {
+        if (
+          editIdentityLost &&
+          !editIdentityLostConfirmed &&
+          editRowKey !== null &&
+          incomingKey === editRowKey
+        ) {
+          editIdentityLost = false;
+          syncDraftFromDetail(payload.item, false);
+          syncEditControls();
+        }
         return;
       }
       lastDetailSnapshot = nextSnapshot;
+      syncDraftFromDetail(payload.item, !opts.background);
+      if (editingCurrent) {
+        // Keep the user's unsaved form inputs and cursor intact; surface conflict notice if disk changed.
+        const focusedBeforeRefresh = doc.activeElement;
+        syncEditControls();
+        // A capability change can disable the focused Status or Save control.
+        focusEditorFallback({ onlyIfDisabled: true, focusedBefore: focusedBeforeRefresh });
+        return;
+      }
+      renderedDetailSnapshot = nextSnapshot;
       renderDetail();
     } catch (error) {
       if (destroyed || isAbortError(error) || !detailGuard.isCurrent(seq)) return;
@@ -1654,21 +2684,44 @@ export function mountApplications(doc, options = {}) {
         detailLoading = false;
         if (pendingBackgroundDetailRefresh && !destroyed && selectedId === id && !selectedInvalid) {
           pendingBackgroundDetailRefresh = false;
-          void loadDetail(id, { background: true });
+          void loadDetail(backgroundDetailId() ?? id, { background: true });
         }
       }
     }
   }
 
-  /** @param {ApplicationsRouteUpdate} update */
-  function applyRouteUpdate(update) {
+  /**
+   * @param {ApplicationsRouteUpdate} update
+   * @param {boolean} [shellApproved]
+   * @returns {boolean} false when the switch was refused and the shell must undo the navigation.
+   */
+  function applyRouteUpdate(update, shellApproved = false) {
     const prevId = selectedId;
+    const switchKey = update.detailId ?? "__close__";
+    const alreadyApproved = shellApproved || approvedDetailSwitch === switchKey;
+    approvedDetailSwitch = null;
+    if (!alreadyApproved && prevId !== null && update.detailId !== prevId && editSaving) {
+      // The shell returns to the previous history entry, so Back and Forward
+      // stay exactly as they were.
+      announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+      return false;
+    }
+    if (
+      !alreadyApproved &&
+      prevId !== null &&
+      update.detailId !== prevId &&
+      isEditDirty() &&
+      doc.defaultView !== null &&
+      !doc.defaultView.confirm("You have unsaved changes. Discard them and leave this application?")
+    ) {
+      return false;
+    }
     const prevCanonical = canonicalSelectedId;
     const prevInvalid = selectedInvalid;
     selectedId = update.detailId;
     selectedInvalid = update.invalidDetail;
 
-    if (prevId === selectedId && prevInvalid === selectedInvalid) return;
+    if (prevId === selectedId && prevInvalid === selectedInvalid) return true;
 
     canonicalSelectedId = null;
     syncRowSelection();
@@ -1678,6 +2731,7 @@ export function mountApplications(doc, options = {}) {
       foregroundDetailInFlight = false;
       pendingBackgroundDetailRefresh = false;
       pendingDetailFocus = false;
+      clearEditState();
       detailItem = null;
       detailLoading = false;
       detailNotFound = false;
@@ -1693,12 +2747,12 @@ export function mountApplications(doc, options = {}) {
           // preventScroll keeps the table's horizontal position when the list reappears.
           link.focus({ preventScroll: true });
           restoreTableScroll();
-          return;
+          return true;
         }
       }
       searchInput.focus({ preventScroll: true });
       restoreTableScroll();
-      return;
+      return true;
     }
 
     pendingDetailFocus = true;
@@ -1713,10 +2767,11 @@ export function mountApplications(doc, options = {}) {
       detailError = null;
       lastDetailSnapshot = null;
       renderDetail();
-      return;
+      return true;
     }
 
     void loadDetail(selectedId, { background: false });
+    return true;
   }
 
   // --- Event listeners ---
@@ -1842,15 +2897,26 @@ export function mountApplications(doc, options = {}) {
 
   return {
     element: section,
-    onRoute(update) {
-      applyRouteUpdate(update);
+    onRoute(update, approved = false) {
+      return applyRouteUpdate(update, approved);
     },
     onRefresh() {
       if (destroyed) return;
       void loadList({ background: true });
       if (selectedId !== null && !selectedInvalid) {
-        void loadDetail(selectedId, { background: true });
+        void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
       }
+    },
+    canLeave() {
+      if (destroyed) return true;
+      if (editSaving) {
+        announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+        return false;
+      }
+      if (!isEditDirty() || doc.defaultView === null) return true;
+      return doc.defaultView.confirm(
+        "You have unsaved changes. Discard them and leave this application?",
+      );
     },
     destroy() {
       destroyed = true;

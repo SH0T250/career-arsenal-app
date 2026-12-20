@@ -28,6 +28,7 @@ arsenal/guard.local.json
 /cv.md
 /portals.yml
 /applications.md
+/status-log.tsv
 /follow-ups.md
 /voice-dna.md
 /article-digest.md
@@ -52,6 +53,10 @@ arsenal/guard.local.json
 # The local SQLite index and its side files, wherever the data root is.
 # Last in the file so the demo/ re-includes above cannot bring it back.
 .arsenal/
+.applications-tx.json
+.applications-tx.alt.json
+.applications-tx.alt-*.json
+.applications-tx.unresolved.*.json
 *.db-wal
 *.db-shm
 *.db-journal
