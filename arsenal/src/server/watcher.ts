@@ -1,8 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
+  openSync,
+  readSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
@@ -127,8 +131,64 @@ export function hasHiddenSegment(filename: string): boolean {
   return filename.split(/[\\/]/).some((segment) => segment.startsWith("."));
 }
 
-/** Largest watched file whose content is hashed. Bigger files use size and mtime instead. */
+/** Largest watched file whose content is hashed. Bigger files use identity and timestamps. */
 const MAX_HASHED_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * How long after the watcher starts a burst that left every watched file
+ * unchanged is dropped. macOS FSEvents can replay changes made shortly before
+ * fs.watch started, and those replays arrive within moments of startup. After
+ * this window every burst refreshes, as before, so a file changed and restored
+ * by another writer while the index moved on is still reconciled.
+ */
+export const STARTUP_REPLAY_WINDOW_MS = 10_000;
+
+/** Cached digest of one file, reused while its identity and timestamps are unchanged. */
+interface CachedDigest {
+  key: string;
+  digest: string;
+}
+
+type DigestCache = Map<string, CachedDigest>;
+
+/** Appends one length-prefixed field, so no file name or link target can blur a boundary. */
+function field(hash: Hash, value: string | bigint | number): void {
+  const text = String(value);
+  hash.update(String(Buffer.byteLength(text)));
+  hash.update(":");
+  hash.update(text);
+}
+
+/** Reads a regular file through a descriptor, refusing non-regular files without blocking. */
+function digestRegularFile(path: string, size: bigint): string | null {
+  let fd: number | undefined;
+  try {
+    const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | noFollow);
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile()) return null;
+    const limit = Number(size > opened.size ? size : opened.size) + 1;
+    const buffer = Buffer.alloc(Math.min(limit, MAX_HASHED_FILE_BYTES + 1));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset > MAX_HASHED_FILE_BYTES) return null;
+    return createHash("sha256").update(buffer.subarray(0, offset)).digest("hex");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
 
 /**
  * Content fingerprint of everything the watcher reports on: the watched
@@ -147,30 +207,55 @@ function snapshotWatchedState(
   realRoot: string | null,
   extraDirs: readonly string[],
   extraRootFiles: ReadonlySet<string>,
+  cache: DigestCache,
 ): string | null {
   const hash = createHash("sha256");
   let complete = true;
+  const seen = new Set<string>();
 
   const addFile = (path: string, label: string): void => {
+    seen.add(path);
     try {
       const stats = lstatSync(path, { bigint: true });
       if (stats.isSymbolicLink()) {
-        hash.update(`l\\0${label}\\0${readlinkSync(path)}\\0`);
+        field(hash, "l");
+        field(hash, label);
+        field(hash, readlinkSync(path));
         return;
       }
       if (!stats.isFile()) {
-        hash.update(`o\\0${label}\\0${stats.mode}\\0`);
+        field(hash, "o");
+        field(hash, label);
+        field(hash, stats.mode);
         return;
       }
+      const statKey = [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":");
       if (stats.size > BigInt(MAX_HASHED_FILE_BYTES)) {
-        hash.update(`b\\0${label}\\0${stats.size}\\0${stats.mtimeNs}\\0`);
+        // Too large to hash on every burst. Identity and both timestamps change
+        // when the file is replaced or rewritten.
+        field(hash, "b");
+        field(hash, label);
+        field(hash, statKey);
         return;
       }
-      const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
-      hash.update(`f\\0${label}\\0${stats.size}\\0${digest}\\0`);
+      const cached = cache.get(path);
+      let digest = cached !== undefined && cached.key === statKey ? cached.digest : null;
+      if (digest === null) {
+        digest = digestRegularFile(path, stats.size);
+        if (digest === null) {
+          complete = false;
+          return;
+        }
+        cache.set(path, { key: statKey, digest });
+      }
+      field(hash, "f");
+      field(hash, label);
+      field(hash, stats.size);
+      field(hash, digest);
     } catch (error) {
       if (systemCode(error) === "ENOENT") {
-        hash.update(`m\\0${label}\\0`);
+        field(hash, "m");
+        field(hash, label);
         return;
       }
       complete = false;
@@ -178,13 +263,26 @@ function snapshotWatchedState(
   };
 
   const addTree = (dir: string, label: string, depth: number): void => {
+    let kind: string;
+    try {
+      const stats = lstatSync(dir, { bigint: true });
+      kind = stats.isSymbolicLink() ? "s" : stats.isDirectory() ? "d" : "o";
+    } catch (error) {
+      if (systemCode(error) !== "ENOENT") complete = false;
+      kind = "m";
+    }
     const id = depth === 0 ? confinedDirIdentity(dir, realRoot) : dirIdentity(dir);
     if (id === null) {
-      // Missing, a symlink, or outside the data root: not watched.
-      hash.update(`x\\0${label}\\0`);
+      // Missing, a symlink, not a folder, or outside the data root: not watched.
+      // The kind is kept so a missing folder and a rejected link differ.
+      field(hash, kind === "d" ? "u" : kind);
+      field(hash, label);
       return;
     }
-    hash.update(`d\\0${label}\\0${id.dev}\\0${id.ino}\\0`);
+    field(hash, "d");
+    field(hash, label);
+    field(hash, id.dev);
+    field(hash, id.ino);
     if (depth >= MAX_WATCH_DEPTH) return;
     let entries;
     try {
@@ -197,7 +295,7 @@ function snapshotWatchedState(
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const child = join(dir, entry.name);
-      const childLabel = `${label}/${entry.name}`;
+      const childLabel = label + "/" + entry.name;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         addTree(child, childLabel, depth + 1);
       } else {
@@ -212,20 +310,46 @@ function snapshotWatchedState(
   } catch {
     return null;
   }
+  /** Spelling on disk of a top-level folder, preferring the exact watched name. */
+  const topSpelling = (dir: string): string => {
+    if (rootNames.includes(dir)) return dir;
+    if (!CASE_INSENSITIVE_FS) return dir;
+    return rootNames.find((name) => normalizeName(name) === dir) ?? dir;
+  };
+  /** Spelling on disk of an extra folder, read from its parent listing. */
+  const extraSpelling = (dir: string): string => {
+    const base = basename(dir);
+    try {
+      const names = readdirSync(dirname(dir));
+      if (names.includes(base)) return base;
+      if (!CASE_INSENSITIVE_FS) return base;
+      return names.find((name) => normalizeName(name) === normalizeName(base)) ?? base;
+    } catch {
+      return base;
+    }
+  };
+
   for (const dir of WATCHED_DIRS) {
-    const spelling = rootNames.find((name) => normalizeName(name) === dir) ?? dir;
-    hash.update(`n\\0${spelling}\\0`);
+    const spelling = topSpelling(dir);
+    field(hash, "n");
+    field(hash, spelling);
     addTree(join(root, spelling), dir, 0);
   }
   for (const dir of [...extraDirs].sort()) {
-    addTree(dir, `extra:${dir}`, 0);
+    field(hash, "e");
+    field(hash, extraSpelling(dir));
+    addTree(dir, "extra:" + dir, 0);
   }
   const rootFiles = new Set<string>([...WATCHED_FILE_SET, ...extraRootFiles]);
   for (const name of [...rootNames].sort()) {
     if (name.startsWith(".")) continue;
     if (!rootFiles.has(normalizeName(name))) continue;
-    hash.update(`r\\0${name}\\0`);
-    addFile(join(root, name), `root:${normalizeName(name)}`);
+    field(hash, "r");
+    field(hash, name);
+    addFile(join(root, name), "root:" + normalizeName(name));
+  }
+  for (const key of [...cache.keys()]) {
+    if (!seen.has(key)) cache.delete(key);
   }
   return complete ? hash.digest("hex") : null;
 }
@@ -263,6 +387,8 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
    * Null means the last snapshot could not be read fully.
    */
   let lastSnapshot: string | null = null;
+  let startedAt = Date.now();
+  const digestCache: DigestCache = new Map();
 
   const flush = (): void => {
     if (debounceTimer !== undefined) {
@@ -276,9 +402,13 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
     if (closed) return;
     // Drop bursts that left every watched file as it was, such as macOS
     // replaying writes from just before the watch started.
-    const next = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
-    if (next !== null && next === lastSnapshot) return;
-    lastSnapshot = next;
+    // Only shortly after startup, drop bursts that left every watched file as
+    // it was, such as macOS replaying writes from just before the watch started.
+    if (Date.now() - startedAt <= STARTUP_REPLAY_WINDOW_MS) {
+      const next = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles, digestCache);
+      if (next !== null && next === lastSnapshot) return;
+      lastSnapshot = next;
+    }
     options.onChange();
   };
 
@@ -533,7 +663,8 @@ export function createWorkspaceWatcher(options: WorkspaceWatcherOptions): Worksp
   }
 
   reconcileAllTopDirs();
-  lastSnapshot = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles);
+  lastSnapshot = snapshotWatchedState(root, realRoot, extraDirs, extraRootFiles, digestCache);
+  startedAt = Date.now();
 
   return {
     get watchedCount(): number {
