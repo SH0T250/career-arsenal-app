@@ -796,11 +796,24 @@ export function extractTrackerTableRows(lines: readonly string[]): {
   const cliExtractCellUrl =
     (engineTracker as unknown as { extractCellUrl?: (cell: string) => string }).extractCellUrl ??
     ((cell: string): string => cell);
-  const defaultColmap = engineTracker.resolveColumns(
-    unfencedLines.map((l) =>
-      l.startsWith("|") ? logicalHeaderLine(l) : /^[ \t]+\|/.test(l) ? "" : l,
-    ),
-  );
+  // Only a tracker header that appears before the first numbered pipe row may
+  // set the default map. A later reference table with tracker labels in another
+  // order must not remap the columns of headerless rows that come before it.
+  const defaultColmapLines: string[] = [];
+  for (let idx = 0; idx < normalizedLines.length; idx += 1) {
+    if (!outsideFences[idx]) continue;
+    const l = normalizedLines[idx] ?? "";
+    if (/^(?: {4,}|[ \t]*\t)/.test(l)) continue;
+    const t = l.trim();
+    if (!t.startsWith("|")) continue;
+    if (engineTracker.isHeaderRow(logicalHeaderLine(t))) {
+      defaultColmapLines.push(logicalHeaderLine(t));
+      break;
+    }
+    const firstCell = (splitLogicalCells(t)[0] ?? "").trim();
+    if (NUMBERED_CELL_RE.test(firstCell)) break;
+  }
+  const defaultColmap = engineTracker.resolveColumns(defaultColmapLines);
   let activeColmap: Record<string, number> = defaultColmap;
   // The raw engine split treats an escaped pipe as a column delimiter, so a row
   // such as "| Beta \| Team | 1 |" shifts every later raw cell. When a row

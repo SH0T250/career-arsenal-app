@@ -189,3 +189,18 @@ describe("round 25 findings", () => {
     expect(result.rows.map((row) => row.company)).toEqual(["Alpha"]);
   });
 });
+
+describe("round 26 findings", () => {
+  it("does not let a later reference table remap a headerless row's Status and Notes", () => {
+    const result = extractTrackerTableRows([
+      "| 1 | 2026-01-01 | Alpha | Dev | 4 | Applied | no | - | mynote |",
+      "",
+      "| # | Date | Company | Role | Score | Notes | PDF | Report | Status |",
+      "|---|---|---|---|---|---|---|---|---|",
+      "| a | b | c | d | e | f | g | h | i |",
+    ]);
+    expect(result.rows.map((row) => [row.company, row.statusRaw, row.notes])).toEqual([
+      ["Alpha", "Applied", "mynote"],
+    ]);
+  });
+});

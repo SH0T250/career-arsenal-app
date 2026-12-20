@@ -788,7 +788,16 @@ test("keeps a confirmed missing application lost when a stale replacement row ar
     // A new edit must not re-enable Reset while the identity loss stays confirmed.
     await notes.fill("Another draft after replacement");
     await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
-    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+    // The typed draft must still count as unsaved, so leaving asks first.
+    await expect(notes).toHaveValue("Another draft after replacement");
+    let leaveDialogs = 0;
+    page.on("dialog", (dialog) => {
+      leaveDialogs += 1;
+      void dialog.dismiss();
+    });
+    await page.locator('a[data-page="overview"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    expect(leaveDialogs).toBe(1);
   } finally {
     await srv.close();
   }

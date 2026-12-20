@@ -2612,7 +2612,7 @@ export function mountApplications(doc, options = {}) {
         detailItem !== null &&
         editRowKey !== null &&
         incomingKey !== editRowKey &&
-        (isEditDirty() || editSaving)
+        (isEditDirty() || editSaving || editIdentityLostConfirmed)
       ) {
         if (!editSaving) {
           editConflictMessage =
