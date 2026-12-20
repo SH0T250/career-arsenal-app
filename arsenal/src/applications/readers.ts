@@ -25,7 +25,7 @@ export const MAX_REPORT_BYTES = 200 * 1024;
 /** Largest tracker or ledger read (16 MB). */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024;
 /** Bump whenever reader or sync logic changes, so old indexes rebuild once. */
-export const SYNC_LOGIC_VERSION = "v9-cols";
+export const SYNC_LOGIC_VERSION = "v10-cols";
 
 /** Matches a disambiguated tie-breaker alias like "10~abcdef012345~2", never an all-digit 12-hex hash. */
 export const TIE_BREAKER_ID_RE = /^\d+~[0-9a-f]{12}~\d+$/;
@@ -797,7 +797,9 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     (engineTracker as unknown as { extractCellUrl?: (cell: string) => string }).extractCellUrl ??
     ((cell: string): string => cell);
   const defaultColmap = engineTracker.resolveColumns(
-    unfencedLines.map((l) => (l.trim().startsWith("|") ? logicalHeaderLine(l.trim()) : l)),
+    unfencedLines.map((l) =>
+      l.startsWith("|") ? logicalHeaderLine(l) : /^[ \t]+\|/.test(l) ? "" : l,
+    ),
   );
   let activeColmap: Record<string, number> = defaultColmap;
   // The raw engine split treats an escaped pipe as a column delimiter, so a row
@@ -901,7 +903,8 @@ export function extractTrackerTableRows(lines: readonly string[]): {
         indented &&
         Number.isSafeInteger(indented.num) &&
         indented.num > 0 &&
-        indented.num !== indentedNum
+        indented.num !== indentedNum &&
+        (indentedRawValid || indentedLogical !== null)
       ) {
         indentedExtraEntries.push({ lineIdx: i, num: indented.num });
       }
@@ -1037,6 +1040,14 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     const recoveredFromLogical =
       logicalNum !== null && (!parsed || parsed.num !== logicalNum || line.includes("\\|"));
     const rowNum = recoveredFromLogical && logicalNum !== null ? logicalNum : parsed!.num;
+    if (recoveredFromLogical && logicalCellCount(line) < 5) {
+      // A short escaped-pipe fragment is not a tracker row.
+      if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0) {
+        indentedNums.push(parsed.num);
+      }
+      if (inTrackerTable) issueCount += 1;
+      continue;
+    }
     if (parsed && Number.isSafeInteger(parsed.num) && parsed.num > 0 && parsed.num !== rowNum) {
       // The engine's raw split reads a different number for this row; count it too.
       indentedNums.push(parsed.num);
@@ -1262,6 +1273,9 @@ export function readApplicationsWorkspace(options: {
       if (present) {
         if (!isReallyInsideDataRoot(options.dataRoot, ledgerPath)) {
           ledgerState = "escaped";
+          // The path may have been retargeted since the earlier lookup, so the
+          // earlier source is not trusted. Cached events from it are not reused.
+          ledgerSource = null;
           ledgerReadFailed = true;
           issueCount += 1;
         } else {

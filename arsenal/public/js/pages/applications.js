@@ -282,6 +282,46 @@ export function mountApplications(doc, options = {}) {
   let editIdentityLost = false;
   let editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
   let editSaveSeq = 0;
+  /**
+   * Values this editor committed to disk when the save reported sync_failed,
+   * kept until a refresh returns the new revision. Null otherwise.
+   * @type {{ statusId: string; notes: string; prevNotes: string; statusChanged: boolean } | null}
+   */
+  let committedUnsyncedEdit = null;
+
+  /**
+   * Notes the writer stores for notesText: line breaks and tabs become spaces,
+   * pipes become " / ", and the result is trimmed.
+   * @param {string} notesText
+   */
+  function sanitizeNotesLikeWriter(notesText) {
+    return (
+      notesText
+        .replace(/[\r\n\t]+/g, " ")
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
+        .replace(/\s*\|\s*/g, " / ")
+        .trim()
+    );
+  }
+
+  /**
+   * True when disk notes are the committed notes, possibly with a legacy status
+   * annotation the writer moved in front during a status change.
+   * @param {string} diskNotes
+   * @param {{ notes: string; prevNotes: string; statusChanged: boolean }} committed
+   */
+  function notesMatchCommittedEdit(diskNotes, committed) {
+    if (diskNotes === committed.notes || diskNotes === sanitizeNotesLikeWriter(committed.notes)) {
+      return true;
+    }
+    if (!committed.statusChanged) return false;
+    const base =
+      committed.notes !== committed.prevNotes
+        ? sanitizeNotesLikeWriter(committed.notes)
+        : committed.prevNotes;
+    return diskNotes.endsWith(`; ${base}`) || (base === "" && diskNotes.length > 0);
+  }
 
   /** @type {{ select: HTMLSelectElement; textarea: HTMLTextAreaElement; count: HTMLElement; saveBtn: HTMLButtonElement; resetBtn: HTMLButtonElement; errorBox: HTMLElement; statusBox: HTMLElement; conflictBox: HTMLElement; conflictText: HTMLElement; reloadDraftBtn: HTMLButtonElement } | null} */
   let activeEditRefs = null;
@@ -1080,6 +1120,7 @@ export function mountApplications(doc, options = {}) {
     editExternalConflict = false;
     editIdentityLost = false;
     editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
+    committedUnsyncedEdit = null;
     editLiveRegion.textContent = "";
     editSaveSeq += 1;
     activeEditRefs = null;
@@ -1105,6 +1146,7 @@ export function mountApplications(doc, options = {}) {
       return;
     }
     if (editRowKey !== key || force) {
+      committedUnsyncedEdit = null;
       editRowKey = key;
       editBaselineRevision = rev;
       editBaselineStatusRaw = item.statusRaw;
@@ -1137,6 +1179,23 @@ export function mountApplications(doc, options = {}) {
     const notesDirty = draftNotes !== editBaselineNotes;
     const capabilityConflict =
       (statusDirty && item.canEditStatus === false) || (notesDirty && item.canEditNotes === false);
+    if (
+      committedUnsyncedEdit !== null &&
+      editBaselineRevision === null &&
+      rev !== null &&
+      (item.statusId ?? "") === committedUnsyncedEdit.statusId &&
+      notesMatchCommittedEdit(item.notes, committedUnsyncedEdit)
+    ) {
+      // A save committed to disk but its index sync failed, and a newer draft
+      // started before the refresh. The disk row holds exactly that committed
+      // edit, so adopt its revision and stored values as the baseline and keep
+      // the newer draft instead of reporting an external change.
+      editBaselineRevision = rev;
+      editBaselineStatusRaw = item.statusRaw;
+      editBaselineStatusId = item.statusId ?? "";
+      editBaselineNotes = item.notes;
+      committedUnsyncedEdit = null;
+    }
     const changed =
       capabilityConflict ||
       (rev !== null && editBaselineRevision !== null && rev !== editBaselineRevision) ||
@@ -1415,6 +1474,12 @@ export function mountApplications(doc, options = {}) {
           // The files were saved even though the index refresh failed. Treat the
           // draft as the saved baseline so the next refresh of those same values
           // is not reported as an external change.
+          committedUnsyncedEdit = {
+            statusId: draftStatus !== "" ? draftStatus : editBaselineStatusId,
+            notes: draftNotes,
+            prevNotes: editBaselineNotes,
+            statusChanged: draftStatus !== "" && draftStatus !== editBaselineStatusId,
+          };
           editBaselineStatusId = draftStatus;
           editBaselineNotes = draftNotes;
           editBaselineRevision = null;
@@ -1425,6 +1490,13 @@ export function mountApplications(doc, options = {}) {
           return;
         }
         editError = message;
+        if (response.status === 404 || errorCode === "not_found") {
+          // The server confirmed the row is gone, so Reset must not reopen it.
+          editConflictMessage =
+            "This application was removed or renumbered on disk. Your draft is preserved.";
+          editExternalConflict = true;
+          editIdentityLost = true;
+        }
         if (response.status === 409 && errorCode === "conflict") {
           editConflictMessage = "Updated on disk while you were editing. Your draft is preserved.";
           editExternalConflict = true;
@@ -1521,7 +1593,18 @@ export function mountApplications(doc, options = {}) {
         );
         if (destroyed || !detailGuard.isCurrent(seq)) return;
       }
-      if (response.status === 404 || response.status === 400) {
+      if (response.status === 404) {
+        editError = "This application no longer exists on disk. Your draft is still shown above.";
+        // Confirmed gone, so Reset must not reopen editing on the stale detail.
+        editConflictMessage =
+          "This application was removed or renumbered on disk. Your draft is preserved.";
+        editExternalConflict = true;
+        editIdentityLost = true;
+        reloadingLatest = false;
+        syncEditControls();
+        return;
+      }
+      if (response.status === 400) {
         editError = "This application no longer exists on disk. Your draft is still shown above.";
         reloadingLatest = false;
         syncEditControls();

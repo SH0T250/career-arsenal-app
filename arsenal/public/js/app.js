@@ -63,6 +63,25 @@ let approvedLeaveTarget = null;
 const NAV_INDEX_KEY = "caNavIndex";
 let currentNavIndex = 0;
 let restoringHistory = false;
+// Set by popstate just before the hashchange it causes, so route() can tell a
+// Back or Forward traversal apart from a freshly pushed entry.
+let traversalPending = false;
+let acceptedSessionIndex = readSessionHistoryIndex();
+
+/**
+ * Position of the current entry in the browser's session history, when the
+ * browser exposes it. Unlike stored indexes this is exact for every entry,
+ * including entries created before this shell stamped indexes.
+ * @returns {number | null}
+ */
+function readSessionHistoryIndex() {
+  const nav = /** @type {{ currentEntry?: { index?: unknown } | null } | undefined} */ (
+    Reflect.get(window, "navigation")
+  );
+  const entry = nav ? nav.currentEntry : null;
+  const index = entry ? entry.index : undefined;
+  return typeof index === "number" && index >= 0 ? index : null;
+}
 
 /** @returns {number | null} */
 function readNavIndex() {
@@ -90,20 +109,29 @@ function stampNavIndex(index) {
 
 /**
  * Undoes a navigation the page refused. entryIndex is the index stored on the
- * entry the refused navigation landed on (null for a freshly pushed entry).
+ * entry the refused navigation landed on (null when it has none).
+ *
+ * @param {number | null} entryIndex
+ * @param {number | null} landedSessionIndex
+ * @param {boolean} wasTraversal
  */
-/** @param {number | null} entryIndex */
-function undoRejectedNavigation(entryIndex) {
-  if (entryIndex === null) {
-    // The landed entry predates index stamping, so its distance is unknown and
-    // stepping back could overshoot. Restore the accepted address in place.
-    if (typeof acceptedHash === "string" && window.location.hash !== acceptedHash) {
-      window.history.replaceState(window.history.state, "", acceptedHash);
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
+function undoRejectedNavigation(entryIndex, landedSessionIndex, wasTraversal) {
+  /** @type {number} */
+  let delta;
+  if (landedSessionIndex !== null && acceptedSessionIndex !== null) {
+    // Exact distance, even when the landed entry has no stored index.
+    delta = acceptedSessionIndex - landedSessionIndex;
+  } else if (entryIndex === null) {
+    if (wasTraversal) {
+      // An older entry without a stored index, and its distance is unknown.
+      // Never rewrite that older entry's address; leave the stack untouched.
+      return;
     }
-    return;
+    // A freshly pushed entry sits one step after the entry the user was on.
+    delta = -1;
+  } else {
+    delta = currentNavIndex - entryIndex;
   }
-  const delta = currentNavIndex - entryIndex;
   if (delta === 0 || window.location.hash === acceptedHash) return;
   restoringHistory = true;
   window.history.go(delta);
@@ -186,13 +214,26 @@ function mountPage(parsed) {
 }
 
 function route() {
+  const wasTraversal = traversalPending;
+  traversalPending = false;
+  const landedSessionIndex = readSessionHistoryIndex();
   if (restoringHistory) {
     restoringHistory = false;
+    // Stamp the entry we returned to, so it is never mistaken for a new push.
+    if (readNavIndex() === null) stampNavIndex(currentNavIndex);
     acceptedHash = window.location.hash;
+    if (landedSessionIndex !== null) acceptedSessionIndex = landedSessionIndex;
     return;
   }
   const landedNavIndex = readNavIndex();
-  if (landedNavIndex === null) {
+  // Some browsers fire popstate for new fragment entries too, so when the
+  // session position is known, an entry one step after the accepted one is
+  // treated as a fresh push. An older entry reached by Back or Forward is not.
+  const freshPush =
+    landedSessionIndex !== null && acceptedSessionIndex !== null
+      ? landedSessionIndex === acceptedSessionIndex + 1
+      : !wasTraversal;
+  if (landedNavIndex === null && freshPush) {
     // A freshly pushed entry sits one step after the entry the user was on,
     // even when abandoned forward entries left gaps in older numbering.
     stampNavIndex(currentNavIndex + 1);
@@ -212,7 +253,7 @@ function route() {
     const sameApproved = approvedLeaveTarget === parsed.page;
     approvedLeaveTarget = null;
     if (activePage.onRoute(parsed, sameApproved) === false) {
-      undoRejectedNavigation(landedNavIndex);
+      undoRejectedNavigation(landedNavIndex, landedSessionIndex, wasTraversal);
       return;
     }
   } else {
@@ -223,7 +264,7 @@ function route() {
       if (typeof stay === "string" && window.location.hash !== stay) {
         // Return to the history entry the user was on, keeping Back and
         // Forward exactly as they were before the refused navigation.
-        undoRejectedNavigation(landedNavIndex);
+        undoRejectedNavigation(landedNavIndex, landedSessionIndex, wasTraversal);
       }
       return;
     }
@@ -232,6 +273,7 @@ function route() {
   }
   acceptedHash = window.location.hash;
   currentNavIndex = readNavIndex() ?? currentNavIndex;
+  if (landedSessionIndex !== null) acceptedSessionIndex = landedSessionIndex;
 
   /** @type {string[]} */
   const currentIds = navState(NAV_ITEMS, parsed.page)
@@ -338,9 +380,14 @@ startLiveUpdates({
 // A history jump between two entries with the same fragment fires popstate but
 // no hashchange. Track the entry index so a later refused Back uses the right step.
 window.addEventListener("popstate", () => {
-  if (window.location.hash !== acceptedHash) return;
+  if (window.location.hash !== acceptedHash) {
+    traversalPending = true;
+    return;
+  }
   const index = readNavIndex();
   if (index !== null) currentNavIndex = index;
+  const sessionIndex = readSessionHistoryIndex();
+  if (sessionIndex !== null) acceptedSessionIndex = sessionIndex;
 });
 window.addEventListener("hashchange", route);
 route();

@@ -31,6 +31,7 @@ import {
   isValidIsoDate,
   loadCanonicalStates,
   loadTrackerLockPrefix,
+  openForRead,
   prependNote,
   resolveCanonicalState,
   statusTextAfterDate,
@@ -890,6 +891,18 @@ function resolveConfinedLedgerTarget(
         "Status ledger exceeds the 16 MB workspace limit.",
       );
     }
+    if (code === "ENOENT" || code === "ENOTFILE") {
+      // The ledger existed at lstat but vanished or became non-regular before
+      // the verified read. Treat the race as a concurrent change so recovery
+      // retries instead of leaving the pending journal until the next write.
+      const raced = new ApplicationWriteError(
+        409,
+        "workspace_error",
+        "Status ledger disappeared or became a non-regular file while staging.",
+      );
+      raced.fsCode = String(code);
+      throw raced;
+    }
     throw error;
   }
   assertNotProtectedTarget(engineDir, details.realPath);
@@ -1006,10 +1019,8 @@ function isNonJsonRegularFile(filePath: string): boolean {
   try {
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile()) return false;
-    fd = openSync(
-      filePath,
-      constants.O_RDONLY | (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0),
-    );
+    // Non-blocking, so a candidate swapped for a named pipe cannot freeze recovery.
+    fd = openForRead(filePath, true);
     const fst = fstatSync(fd);
     if (!fst.isFile()) return false;
     const buf = Buffer.alloc(256);
@@ -1395,7 +1406,8 @@ function quarantineJournal(
       // in-place rewrite from JSON to a non-JSON file (same inode) is never moved.
       let prefix: Buffer;
       try {
-        const pfd = openSync(child, constants.O_RDONLY);
+        // Non-blocking, so a file swapped for a named pipe cannot freeze recovery.
+        const pfd = openForRead(child, true);
         try {
           const buf = Buffer.alloc(256);
           const n = readSync(pfd, buf, 0, buf.length, 0);
@@ -1543,10 +1555,8 @@ function recoverSingleJournal(options: {
     }
     // Read through one descriptor so the bytes and the identity describe the
     // same file, with a hard size cap enforced on that descriptor.
-    const jfd = openSync(
-      journalPath,
-      constants.O_RDONLY | (process.platform !== "win32" ? (constants.O_NOFOLLOW ?? 0) : 0),
-    );
+    // Non-blocking, so a candidate swapped for a named pipe cannot freeze recovery.
+    const jfd = openForRead(journalPath, true);
     try {
       const fst = fstatSync(jfd, { bigint: true });
       if (!fst.isFile() || fst.size > BigInt(MAX_JOURNAL_BYTES)) return;
@@ -2554,8 +2564,11 @@ export async function updateApplicationFile(
       }
 
       if (stagedTracker !== null && updatedTrackerBytes !== null) {
-        const installedStat = statSync(stagedTracker.tmpPath, { bigint: true });
+        let installedStat: ReturnType<typeof statSync> | null = null;
         try {
+          // Inside the guarded path, so a staged temp that vanished here still
+          // removes this save's journal and reports a retryable race.
+          installedStat = statSync(stagedTracker.tmpPath, { bigint: true });
           commitStagedTemp({
             dataRoot: options.dataRoot,
             engineDir: options.engineDir,
@@ -2571,7 +2584,7 @@ export async function updateApplicationFile(
           throw trackerCommitError;
         }
         stagedTracker = null;
-        if (stagedRollback !== null) {
+        if (stagedRollback !== null && installedStat !== null) {
           stagedRollback.expectedTarget = {
             dev: installedStat.dev,
             ino: installedStat.ino,

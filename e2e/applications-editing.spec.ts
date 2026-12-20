@@ -484,3 +484,178 @@ test("canceled Back after branching history or a reload keeps the editor and the
     await srv.close();
   }
 });
+
+test("returns from a refused address-bar change and a refused Back onto an unstamped entry without rewriting history", async ({
+  page,
+}) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#overview`);
+    await page.locator('a[data-page="applications"]').click();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.locator('a[data-app-link="1"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    const notes = page.getByTestId("apps-edit-notes");
+    let dialogs = 0;
+    page.on("dialog", (dialog) => {
+      dialogs += 1;
+      void dialog.dismiss();
+    });
+
+    // Refused address-bar hash edit: one Back must reach the Applications list.
+    await notes.fill("Address draft");
+    await page.evaluate(() => {
+      window.location.hash = "#settings";
+    });
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(notes).toHaveValue("Address draft");
+    expect(dialogs).toBe(1);
+    await page.getByTestId("apps-edit-reset").click();
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+
+    // Make the Applications list entry predate index stamping.
+    await page.locator('a[data-app-link="1"]').click();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.evaluate(() => {
+      window.history.replaceState(null, "");
+    });
+    await page.goForward();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await page.getByTestId("apps-edit-notes").fill("Unstamped draft");
+    dialogs = 0;
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications\/1$/);
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Unstamped draft");
+    expect(dialogs).toBe(1);
+    await page.getByTestId("apps-edit-reset").click();
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#overview$/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("keeps a follow-up draft savable after a save whose index sync failed", async ({ page }) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#applications/1`);
+    await expect(page.getByTestId("apps-edit-status")).toHaveValue("applied");
+    let failNextPatch = true;
+    await page.route("**/api/applications/detail", async (route) => {
+      if (route.request().method() !== "PATCH" || !failNextPatch) {
+        await route.continue();
+        return;
+      }
+      failNextPatch = false;
+      // Commit the status change to disk the way the writer does, then report
+      // that the follow-up index sync failed.
+      const trackerPath = join(srv.dataRoot, "data", "applications.md");
+      const disk = readFileSync(trackerPath, "utf8");
+      writeFileSync(
+        trackerPath,
+        disk.replace(
+          "| Northwind Labs | Direct | Platform Engineer | 4.4/5 | Applied |",
+          "| Northwind Labs | Direct | Platform Engineer | 4.4/5 | Offer |",
+        ),
+        "utf8",
+      );
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "sync_failed",
+            message:
+              "Changes were saved to applications.md, but refreshing the local index failed.",
+          },
+        }),
+      });
+    });
+    await page.getByTestId("apps-edit-status").selectOption("offer");
+    await page.getByTestId("apps-edit-save").click();
+    await expect(page.getByTestId("apps-edit-status-msg")).toContainText("refreshing the local");
+
+    // Start a follow-up draft before any refresh returns the new revision.
+    await page.getByTestId("apps-edit-notes").fill("Follow-up draft after sync failure");
+    // Trigger a refresh that reads the committed Offer row with its new revision.
+    const trackerPath = join(srv.dataRoot, "data", "applications.md");
+    writeFileSync(trackerPath, readFileSync(trackerPath, "utf8"), "utf8");
+    await page.waitForTimeout(800);
+    await expect(page.getByTestId("apps-edit-conflict")).toBeHidden();
+    await page.getByTestId("apps-edit-save").click();
+    await expect(page.getByTestId("apps-edit-status-msg")).toContainText("Saved");
+    expect(readFileSync(trackerPath, "utf8")).toContain("Follow-up draft after sync failure");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("disables Reset after a save or reload confirms the application is gone", async ({ page }) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#applications/1`);
+    await expect(page.getByTestId("apps-edit-notes")).toBeVisible();
+    await page.route("**/api/applications/detail", async (route) => {
+      if (route.request().method() !== "PATCH") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "not_found", message: "Application not found." } }),
+      });
+    });
+    await page.getByTestId("apps-edit-notes").fill("Draft before removal");
+    await page.getByTestId("apps-edit-save").click();
+    await expect(page.getByTestId("apps-edit-error")).toContainText("not found");
+    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+    await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Draft before removal");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("disables Reset when Reload reports the application is gone", async ({ page }) => {
+  const srv = await startEditableWorkspaceServer();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${srv.url}/#applications/1`);
+    const notes = page.getByTestId("apps-edit-notes");
+    await expect(notes).toBeVisible();
+    await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    await notes.fill("Draft kept after reload 404");
+    // An external edit surfaces the conflict notice with its Reload button.
+    const trackerPath = join(srv.dataRoot, "data", "applications.md");
+    writeFileSync(
+      trackerPath,
+      readFileSync(trackerPath, "utf8").replace(
+        "Fictional application. A demo recruiter sent a scheduling note.",
+        "External note arrived.",
+      ),
+      "utf8",
+    );
+    await expect(page.getByTestId("apps-edit-conflict")).toBeVisible();
+    await page.route("**/api/applications/detail?*", async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "not_found", message: "Application not found." } }),
+      });
+    });
+    await page.getByTestId("apps-edit-reload").click();
+    await expect(page.getByTestId("apps-edit-error")).toContainText("no longer exists");
+    await expect(page.getByTestId("apps-edit-reset")).toBeDisabled();
+    await expect(notes).toHaveValue("Draft kept after reload 404");
+  } finally {
+    await srv.close();
+  }
+});
