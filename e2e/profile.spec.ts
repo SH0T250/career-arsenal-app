@@ -105,18 +105,19 @@ test.describe("Profile tabs page", () => {
       await cvTab.click();
       await expect(page).toHaveURL(/\/#profile\/cv$/);
       await expect(cvTab).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByTestId("profile-doc-body")).toContainText("Northwind Labs");
+      await expect(cvTab).toBeFocused();
+      await expect(page.getByTestId("profile-panel-cv")).toContainText("Northwind Labs");
 
       // Keyboard ArrowRight to Narrative tab
       await cvTab.focus();
       await page.keyboard.press("ArrowRight");
       await expect(page).toHaveURL(/\/#profile\/narrative$/);
-      await expect(page.getByTestId("profile-doc-body")).toContainText("narrative file");
+      await expect(page.getByTestId("profile-panel-narrative")).toContainText("narrative file");
 
       // Keyboard End to Targeting Brief tab
       await page.keyboard.press("End");
       await expect(page).toHaveURL(/\/#profile\/brief$/);
-      await expect(page.getByTestId("profile-doc-body")).toContainText("Looking for platform");
+      await expect(page.getByTestId("profile-panel-brief")).toContainText("Looking for platform");
 
       // Keyboard Home back to Summary
       await page.keyboard.press("Home");
@@ -146,7 +147,7 @@ test.describe("Profile tabs page", () => {
     const server = await startProfileWorkspaceServer({ withDemo: true });
     try {
       await page.goto(`${server.url}/#profile/cv`);
-      await expect(page.getByTestId("profile-doc-body")).toContainText("Northwind Labs");
+      await expect(page.getByTestId("profile-panel-cv")).toContainText("Northwind Labs");
       await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
 
       writeFileSync(
@@ -154,7 +155,7 @@ test.describe("Profile tabs page", () => {
         "# Quinn Hale\n\n## Experience\n\n### Lead Engineer, Cedar Peak (fictional)\n\nUpdated live over SSE.\n",
       );
 
-      await expect(page.getByTestId("profile-doc-body")).toContainText("Cedar Peak", {
+      await expect(page.getByTestId("profile-panel-cv")).toContainText("Cedar Peak", {
         timeout: 5000,
       });
       await expect(page).toHaveURL(/\/#profile\/cv$/);

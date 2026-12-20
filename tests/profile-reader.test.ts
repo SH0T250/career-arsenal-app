@@ -38,6 +38,8 @@ describe("profile reader helpers", () => {
     expect(sanitizeExternalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
     expect(sanitizeExternalUrl("file:///etc/passwd")).toBeNull();
     expect(sanitizeExternalUrl("mailto:test@example.com")).toBeNull();
+    expect(sanitizeExternalUrl("https://user:secret@example.com/demo")).toBeNull();
+    expect(sanitizeExternalUrl("https://token@example.com/demo")).toBeNull();
     expect(sanitizeExternalUrl("not a url")).toBeNull();
     expect(sanitizeExternalUrl("")).toBeNull();
     expect(sanitizeExternalUrl(null)).toBeNull();
@@ -76,6 +78,14 @@ describe("profile reader helpers", () => {
       "---",
       "",
       "## Experience",
+      "",
+      "## Experience 2",
+      "",
+      "| Role | Fit |",
+      "| --- | --- |",
+      "| Platform Engineer | Primary |",
+      "",
+      "<!-- unfinished secret comment password=12345",
     ].join("\n");
 
     const parsed = parseMarkdownBlocks(md);
@@ -83,8 +93,9 @@ describe("profile reader helpers", () => {
       { level: 1, text: "Main Title", id: "main-title" },
       { level: 2, text: "Experience", id: "experience" },
       { level: 2, text: "Experience", id: "experience-2" },
+      { level: 2, text: "Experience 2", id: "experience-2-2" },
     ]);
-    expect(parsed.sectionCount).toBe(3);
+    expect(parsed.sectionCount).toBe(4);
     expect(parsed.wordCount).toBeGreaterThan(15);
     expect(parsed.blocks.map((b) => b.type)).toEqual([
       "heading",
@@ -96,7 +107,10 @@ describe("profile reader helpers", () => {
       "code",
       "rule",
       "heading",
+      "heading",
+      "table",
     ]);
+    expect(JSON.stringify(parsed)).not.toContain("password=12345");
   });
 });
 
@@ -259,6 +273,23 @@ describe("readWorkspaceProfile", () => {
     expect(profile.documents.brief.readable).toBe(true);
     expect(profile.documents.brief.truncated).toBe(true);
   });
+
+  it.runIf(process.platform === "win32")(
+    "refuses Windows directory junctions escaping the workspace root",
+    () => {
+      const root = makeTempDir("ca-profile-win-escape-");
+      const outside = makeTempDir("ca-profile-win-outside-");
+      writeFileSync(join(outside, "_profile.md"), "# Secret\n\nNever expose this.");
+      symlinkSync(outside, join(root, "modes"), "junction");
+
+      const profile = readWorkspaceProfile(root);
+      expect(profile.documents.narrative.present).toBe(true);
+      expect(profile.documents.narrative.readable).toBe(false);
+      expect(profile.documents.narrative.error).toBe("File is outside the workspace.");
+      expect(profile.filesLoaded).toBe(0);
+      expect(JSON.stringify(profile)).not.toContain("Never expose this.");
+    },
+  );
 
   it.skipIf(process.platform === "win32")("refuses symlinks escaping the workspace root", () => {
     const root = makeTempDir("ca-profile-escape-");

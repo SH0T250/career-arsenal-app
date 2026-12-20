@@ -23,6 +23,11 @@ export const profileDocumentBlockSchema = z.discriminatedUnion("type", [
     items: z.array(z.string()),
   }),
   z.object({
+    type: z.literal("table"),
+    headers: z.array(z.string()),
+    rows: z.array(z.array(z.string())),
+  }),
+  z.object({
     type: z.literal("code"),
     language: z.string().nullable(),
     text: z.string(),

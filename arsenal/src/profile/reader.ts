@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   notRegularFileError,
@@ -53,15 +53,50 @@ function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-function isInsideRootByIdentity(realRoot: string, realTarget: string): boolean {
+function isInsideByText(realRoot: string, realTarget: string): boolean {
+  const rel = relative(realRoot, realTarget);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Checks that realTarget is inside realRoot using both lexical containment and
+ * directory identity (walking ancestors to root). Filesystems that report inode
+ * 0 fall back to strict lexical containment so inode 0 never causes a false match.
+ */
+function isInsideRootSafely(realRoot: string, realTarget: string): boolean {
+  if (!isInsideByText(realRoot, realTarget)) return false;
   const rootId = fileIdentity(realRoot);
+  if (rootId.ino === 0n) return true;
   let cursor = realTarget;
   for (;;) {
-    if (sameIdentity(fileIdentity(cursor), rootId)) return true;
+    const curId = fileIdentity(cursor);
+    if (curId.ino !== 0n && sameIdentity(curId, rootId)) return true;
     const parent = dirname(cursor);
     if (parent === cursor) return false;
     cursor = parent;
   }
+}
+
+/** Decodes a possibly truncated UTF-8 buffer without leaving a broken trailing codepoint. */
+function decodeUtf8Safe(buf: Buffer, truncated: boolean): string {
+  let end = buf.length;
+  if (truncated && end > 0) {
+    // Walk back over any UTF-8 continuation bytes (10xxxxxx) at the tail.
+    let i = end - 1;
+    while (i >= 0 && ((buf[i] ?? 0) & 0xc0) === 0x80) i -= 1;
+    if (i >= 0) {
+      const lead = buf[i] ?? 0;
+      const expectedLen =
+        (lead & 0x80) === 0 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+      if (end - i < expectedLen) end = i;
+    }
+  }
+  let text = buf.subarray(0, end).toString("utf8");
+  if (truncated) {
+    const lastNewline = text.lastIndexOf("\n");
+    if (lastNewline > 0) text = text.slice(0, lastNewline);
+  }
+  return text;
 }
 
 type ConfinedReadResult =
@@ -77,16 +112,17 @@ function readConfinedWorkspaceFile(
 ): ConfinedReadResult {
   if (realRoot === null) return { kind: "missing" };
   const candidate = resolve(realRoot, ...relativeSegments);
-  let realFile: string;
+
+  let realBefore: string;
   try {
-    realFile = realpathSync(candidate);
+    realBefore = realpathSync(candidate);
   } catch (error) {
     if (isMissing(error)) return { kind: "missing" };
     return { kind: "error", message: "Could not read this workspace file." };
   }
 
   try {
-    if (!isInsideRootByIdentity(realRoot, realFile)) {
+    if (!isInsideRootSafely(realRoot, realBefore)) {
       return { kind: "error", message: "File is outside the workspace." };
     }
   } catch (error) {
@@ -96,26 +132,37 @@ function readConfinedWorkspaceFile(
 
   let fd: number;
   try {
-    fd = openForRead(realFile, true);
+    fd = openForRead(realBefore, true);
   } catch (error) {
     if (isMissing(error)) return { kind: "missing" };
     return { kind: "error", message: "Could not open this workspace file." };
   }
 
   try {
-    const stats = fstatSync(fd);
-    if (!stats.isFile()) {
+    const fdStats = fstatSync(fd, { bigint: true });
+    if (!fdStats.isFile()) {
       throw notRegularFileError();
     }
-    const updatedAt = Number.isFinite(stats.mtimeMs) ? new Date(stats.mtimeMs).toISOString() : null;
+
+    // Re-verify confinement and descriptor identity after opening to close TOCTOU races.
+    const realAfter = realpathSync(candidate);
+    if (!isInsideRootSafely(realRoot, realAfter)) {
+      return { kind: "error", message: "File is outside the workspace." };
+    }
+    const afterStats = statSync(realAfter, { bigint: true });
+    if (
+      fdStats.ino !== 0n &&
+      afterStats.ino !== 0n &&
+      (fdStats.dev !== afterStats.dev || fdStats.ino !== afterStats.ino)
+    ) {
+      return { kind: "error", message: "Workspace file changed while reading." };
+    }
+
+    const mtimeMs = Number(fdStats.mtimeMs);
+    const updatedAt = Number.isFinite(mtimeMs) ? new Date(mtimeMs).toISOString() : null;
     if (allowTruncate) {
       const { buf, truncated } = readPrefixFromFd(fd, maxBytes);
-      let text = buf.toString("utf8");
-      if (truncated) {
-        const lastNewline = text.lastIndexOf("\n");
-        if (lastNewline > 0) text = text.slice(0, lastNewline);
-      }
-      return { kind: "ok", text, truncated, updatedAt };
+      return { kind: "ok", text: decodeUtf8Safe(buf, truncated), truncated, updatedAt };
     }
     const buf = readBoundedFromFd(fd, maxBytes);
     return { kind: "ok", text: buf.toString("utf8"), truncated: false, updatedAt };
@@ -126,6 +173,9 @@ function readConfinedWorkspaceFile(
     }
     if (code === "ENOTFILE") {
       return { kind: "error", message: "Expected a regular file in the workspace." };
+    }
+    if (isMissing(error)) {
+      return { kind: "missing" };
     }
     return { kind: "error", message: "Could not read this workspace file." };
   } finally {
@@ -170,8 +220,9 @@ function asStringList(value: unknown): string[] {
 }
 
 /**
- * Normalizes a profile URL to an allowlisted http(s) link. Bare host paths like
- * "github.com/jane" are normalized to https://. Rejects javascript:, data:, etc.
+ * Normalizes a profile URL to an allowlisted http(s) link without embedded
+ * credentials. Bare host paths like "github.com/jane" are normalized to
+ * https://. Rejects javascript:, data:, and userinfo-bearing URLs.
  */
 export function sanitizeExternalUrl(raw: unknown): string | null {
   const text = asNonEmptyString(raw);
@@ -186,6 +237,7 @@ export function sanitizeExternalUrl(raw: unknown): string | null {
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username !== "" || parsed.password !== "") return null;
     if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
     return parsed.toString();
   } catch {
@@ -376,35 +428,148 @@ function parseProfileConfigYaml(text: string, updatedAt: string | null): Profile
   };
 }
 
-/** Strips basic inline markdown formatting into clean plain text for textContent rendering. */
-export function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/(^|\s)_([^_]+)_(?=\s|$|[.,;:!?])/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
+/**
+ * Strips inline markdown links and images in linear O(n) time without
+ * backtracking regexes.
+ */
+function stripInlineLinks(input: string): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    const isImage = ch === "!" && input[i + 1] === "[";
+    if (isImage || ch === "[") {
+      const labelStart = isImage ? i + 2 : i + 1;
+      const closeBracket = input.indexOf("]", labelStart);
+      if (closeBracket !== -1 && input[closeBracket + 1] === "(") {
+        const closeParen = input.indexOf(")", closeBracket + 2);
+        if (closeParen !== -1) {
+          out += input.slice(labelStart, closeBracket);
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
-function slugifyHeading(text: string, used: Map<string, number>): string {
+/** Strips paired delimiter spans (e.g. `, **, __, *) in linear O(n) time. */
+function stripPairedDelimiter(input: string, delim: string): string {
+  let out = "";
+  let i = 0;
+  const len = delim.length;
+  while (i < input.length) {
+    if (input.startsWith(delim, i)) {
+      const close = input.indexOf(delim, i + len);
+      if (close > i + len) {
+        out += input.slice(i + len, close);
+        i = close + len;
+        continue;
+      }
+    }
+    out += input[i];
+    i += 1;
+  }
+  return out;
+}
+
+/** Strips basic inline markdown formatting into clean plain text in linear time. */
+export function stripInlineMarkdown(text: string): string {
+  let out = stripInlineLinks(text);
+  out = stripPairedDelimiter(out, "`");
+  out = stripPairedDelimiter(out, "**");
+  out = stripPairedDelimiter(out, "__");
+  out = stripPairedDelimiter(out, "*");
+  out = out.replace(/(^|\s)_([^_\s][^_]*?)_(?=\s|$|[.,;:!?])/g, "$1$2");
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function slugifyHeading(text: string, usedIds: Set<string>): string {
   const base =
     text
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "") || "section";
-  const count = used.get(base) ?? 0;
-  used.set(base, count + 1);
-  return count === 0 ? base : `${base}-${count + 1}`;
+  if (!usedIds.has(base)) {
+    usedIds.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (usedIds.has(`${base}-${suffix}`)) suffix += 1;
+  const id = `${base}-${suffix}`;
+  usedIds.add(id);
+  return id;
 }
 
 function countWords(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
   return trimmed.split(/\s+/).length;
+}
+
+/** Parses an ATX heading line without backtracking regexes. */
+function parseHeadingLine(trimmed: string): { level: 1 | 2 | 3 | 4; text: string } | null {
+  let hashes = 0;
+  while (hashes < trimmed.length && hashes < 7 && trimmed[hashes] === "#") hashes += 1;
+  if (hashes === 0 || hashes > 6) return null;
+  const sep = trimmed[hashes];
+  if (sep !== " " && sep !== "\t") return null;
+  let body = trimmed.slice(hashes + 1).trim();
+  // Strip optional closing ATX hashes if preceded by whitespace or entire body is hashes.
+  let end = body.length;
+  while (end > 0 && body[end - 1] === "#") end -= 1;
+  if (end < body.length && (end === 0 || body[end - 1] === " " || body[end - 1] === "\t")) {
+    body = body.slice(0, end).trim();
+  }
+  const text = stripInlineMarkdown(body);
+  if (text.length === 0) return null;
+  const level = (hashes <= 4 ? hashes : 4) as 1 | 2 | 3 | 4;
+  return { level, text };
+}
+
+function isTableSeparatorLine(trimmed: string): boolean {
+  if (!trimmed.includes("|")) return false;
+  const cells = splitTableRow(trimmed);
+  if (cells.length === 0) return false;
+  return cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+function splitTableRow(trimmed: string): string[] {
+  let line = trimmed;
+  if (line.startsWith("|")) line = line.slice(1);
+  if (line.endsWith("|")) line = line.slice(0, -1);
+  return line.split("|").map((cell) => stripInlineMarkdown(cell.trim()));
+}
+
+function isHorizontalRule(trimmed: string): boolean {
+  return /^(?:---+|\*\*\*+|___+)$/.test(trimmed);
+}
+
+function isBlockStart(trimmed: string, nextTrimmed: string | undefined): boolean {
+  if (trimmed.length === 0) return true;
+  if (/^(`{3,}|~{3,})/.test(trimmed)) return true;
+  if (parseHeadingLine(trimmed) !== null) return true;
+  if (isHorizontalRule(trimmed)) return true;
+  if (/^>\s?/.test(trimmed)) return true;
+  if (/^[-*+]\s+/.test(trimmed)) return true;
+  if (/^\d+\.\s+/.test(trimmed)) return true;
+  if (trimmed.includes("|") && nextTrimmed !== undefined && isTableSeparatorLine(nextTrimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strips closed HTML comments and any unfinished trailing HTML comment (such as
+ * a comment cut mid-way by preview truncation).
+ */
+function stripHtmlComments(text: string): string {
+  const withoutClosed = text.replace(/<!--[\s\S]*?-->/g, "");
+  const openIdx = withoutClosed.indexOf("<!--");
+  return openIdx === -1 ? withoutClosed : withoutClosed.slice(0, openIdx);
 }
 
 /** Parses a markdown document into safe structured blocks for DOM textContent rendering. */
@@ -414,11 +579,12 @@ export function parseMarkdownBlocks(rawText: string): {
   wordCount: number;
   sectionCount: number;
 } {
-  const cleaned = rawText.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
+  const normalized = rawText.replace(/\r\n?|\u2028|\u2029/g, "\n");
+  const cleaned = stripHtmlComments(normalized);
   const lines = cleaned.split("\n");
   const blocks: ProfileDocumentBlock[] = [];
   const headings: ProfileHeading[] = [];
-  const usedSlugs = new Map<string, number>();
+  const usedIds = new Set<string>();
 
   let i = 0;
   while (i < lines.length) {
@@ -440,8 +606,10 @@ export function parseMarkdownBlocks(rawText: string): {
       i += 1;
       while (i < lines.length) {
         const nextLine = lines[i] ?? "";
-        const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
-        if (closeRe.test(nextLine.trim())) {
+        const nextTrim = nextLine.trim();
+        let count = 0;
+        while (count < nextTrim.length && nextTrim[count] === fenceChar) count += 1;
+        if (count >= fenceLen && nextTrim.slice(count).trim().length === 0) {
           i += 1;
           break;
         }
@@ -452,26 +620,39 @@ export function parseMarkdownBlocks(rawText: string): {
       continue;
     }
 
-    // ATX heading (# to ####, clamp deeper levels to 4)
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
-    if (headingMatch) {
-      const rawLevel = headingMatch[1]?.length ?? 1;
-      const level = (rawLevel <= 4 ? rawLevel : 4) as 1 | 2 | 3 | 4;
-      const text = stripInlineMarkdown(headingMatch[2] ?? "");
-      if (text.length > 0) {
-        const id = slugifyHeading(text, usedSlugs);
-        const heading: ProfileHeading = { level, text, id };
-        headings.push(heading);
-        blocks.push({ type: "heading", ...heading });
-      }
+    // ATX heading
+    const headingParsed = parseHeadingLine(trimmed);
+    if (headingParsed !== null) {
+      const id = slugifyHeading(headingParsed.text, usedIds);
+      const heading: ProfileHeading = { level: headingParsed.level, text: headingParsed.text, id };
+      headings.push(heading);
+      blocks.push({ type: "heading", ...heading });
       i += 1;
       continue;
     }
 
     // Horizontal rule
-    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+    if (isHorizontalRule(trimmed)) {
       blocks.push({ type: "rule" });
       i += 1;
+      continue;
+    }
+
+    // Pipe table (header + separator + data rows)
+    const nextTrimmed = (lines[i + 1] ?? "").trim();
+    if (trimmed.includes("|") && isTableSeparatorLine(nextTrimmed)) {
+      const headers = splitTableRow(trimmed);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length) {
+        const rowLine = (lines[i] ?? "").trim();
+        if (rowLine.length === 0 || !rowLine.includes("|")) break;
+        const cells = splitTableRow(rowLine);
+        const normalizedRow = headers.map((_, idx) => cells[idx] ?? "");
+        rows.push(normalizedRow);
+        i += 1;
+      }
+      if (headers.length > 0) blocks.push({ type: "table", headers, rows });
       continue;
     }
 
@@ -511,21 +692,13 @@ export function parseMarkdownBlocks(rawText: string): {
       continue;
     }
 
-    // Paragraph: collect contiguous non-blank plain lines
+    // Paragraph: always advance at least one line to guarantee termination.
+    const startIdx = i;
     const paraLines: string[] = [];
     while (i < lines.length) {
       const current = (lines[i] ?? "").trim();
-      if (
-        current.length === 0 ||
-        /^(`{3,}|~{3,})/.test(current) ||
-        /^#{1,6}\s+/.test(current) ||
-        /^(?:---+|\*\*\*+|___+)$/.test(current) ||
-        /^>\s?/.test(current) ||
-        /^[-*+]\s+/.test(current) ||
-        /^\d+\.\s+/.test(current)
-      ) {
-        break;
-      }
+      const upcoming = i + 1 < lines.length ? (lines[i + 1] ?? "").trim() : undefined;
+      if (i > startIdx && isBlockStart(current, upcoming)) break;
       paraLines.push(current);
       i += 1;
     }
@@ -539,6 +712,11 @@ export function parseMarkdownBlocks(rawText: string): {
       wordCount += countWords(block.text);
     } else if (block.type === "list") {
       for (const item of block.items) wordCount += countWords(item);
+    } else if (block.type === "table") {
+      for (const header of block.headers) wordCount += countWords(header);
+      for (const row of block.rows) {
+        for (const cell of row) wordCount += countWords(cell);
+      }
     } else if (block.type === "code") {
       wordCount += countWords(block.text);
     }
@@ -623,14 +801,15 @@ export function readWorkspaceProfile(dataRoot: string): ProfileResponse {
   const narrative = readMarkdownDocument(realRoot, "modes/_profile.md", ["modes", "_profile.md"]);
   const brief = readMarkdownDocument(realRoot, "modes/_brief.md", ["modes", "_brief.md"]);
 
-  const filesLoaded = [config.present, cv.present, narrative.present, brief.present].filter(
+  const filesLoaded = [config.readable, cv.readable, narrative.readable, brief.readable].filter(
     Boolean,
   ).length;
+  const hasAnyFile = config.present || cv.present || narrative.present || brief.present;
 
   return profileResponseSchema.parse({
     filesLoaded,
     filesTotal: 4,
-    hasAnyFile: filesLoaded > 0,
+    hasAnyFile,
     config,
     documents: { cv, narrative, brief },
   });

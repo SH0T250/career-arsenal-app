@@ -27,6 +27,7 @@
  *   | { type: "heading"; level: 1 | 2 | 3 | 4; text: string; id: string }
  *   | { type: "paragraph"; text: string }
  *   | { type: "list"; ordered: boolean; items: string[] }
+ *   | { type: "table"; headers: string[]; rows: string[][] }
  *   | { type: "code"; language: string | null; text: string }
  *   | { type: "quote"; text: string }
  *   | { type: "rule" }
@@ -258,6 +259,7 @@ export function safeHref(url) {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username !== "" || parsed.password !== "") return null;
     return parsed.toString();
   } catch {
     return null;
@@ -271,4 +273,35 @@ export function safeHref(url) {
 export function formatWordCount(words) {
   if (words === 1) return "1 word";
   return `${words.toLocaleString("en-US")} words`;
+}
+
+/**
+ * Runtime guard for GET /api/profile JSON responses before rendering.
+ *
+ * @param {unknown} value
+ * @returns {value is ProfileResponse}
+ */
+export function isValidProfileResponse(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const obj = /** @type {Record<string, unknown>} */ (value);
+  if (
+    typeof obj.filesLoaded !== "number" ||
+    obj.filesTotal !== 4 ||
+    typeof obj.hasAnyFile !== "boolean"
+  ) {
+    return false;
+  }
+  const config = obj.config;
+  const docs = obj.documents;
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return false;
+  if (typeof docs !== "object" || docs === null || Array.isArray(docs)) return false;
+  const d = /** @type {Record<string, unknown>} */ (docs);
+  return (
+    typeof d.cv === "object" &&
+    d.cv !== null &&
+    typeof d.narrative === "object" &&
+    d.narrative !== null &&
+    typeof d.brief === "object" &&
+    d.brief !== null
+  );
 }

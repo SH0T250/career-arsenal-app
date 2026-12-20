@@ -7,6 +7,7 @@ import {
   formatUpdatedAt,
   formatWordCount,
   hashForProfileTab,
+  isValidProfileResponse,
   nextProfileTabForKey,
   normalizeProfileTab,
   safeHref,
@@ -59,6 +60,14 @@ function detailRow(doc, label, value) {
   return item;
 }
 
+/** @returns {"auto" | "smooth"} */
+function scrollBehavior() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return "auto";
+  }
+  return "smooth";
+}
+
 /**
  * @param {Document} doc
  * @param {ProfileConfig} config
@@ -68,7 +77,7 @@ function renderSummaryTab(doc, config) {
   const panel = el(doc, "div", "profile-summary-grid");
 
   if (!config.present) {
-    const empty = el(doc, "section", "profile-card profile-callout");
+    const empty = el(doc, "section", "profile-card profile-callout profile-card-wide");
     empty.setAttribute("data-testid", "profile-config-missing");
     empty.append(
       el(doc, "h2", "profile-card-title", "No config/profile.yml found"),
@@ -84,7 +93,11 @@ function renderSummaryTab(doc, config) {
   }
 
   if (!config.readable || config.parseError) {
-    const warn = el(doc, "section", "profile-card profile-callout profile-callout-error");
+    const warn = el(
+      doc,
+      "section",
+      "profile-card profile-callout profile-callout-error profile-card-wide",
+    );
     warn.setAttribute("data-testid", "profile-config-error");
     warn.append(
       el(doc, "h2", "profile-card-title", "Could not read config/profile.yml"),
@@ -266,15 +279,16 @@ function renderSummaryTab(doc, config) {
 /**
  * @param {Document} doc
  * @param {ProfileDocument} documentData
+ * @param {string} tabId
  * @param {string} tabLabel
  * @returns {HTMLElement}
  */
-function renderDocumentTab(doc, documentData, tabLabel) {
+function renderDocumentTab(doc, documentData, tabId, tabLabel) {
   const wrap = el(doc, "div", "profile-doc-layout");
 
   if (!documentData.present) {
     const empty = el(doc, "section", "profile-card profile-callout");
-    empty.setAttribute("data-testid", "profile-doc-missing");
+    empty.setAttribute("data-testid", `profile-doc-missing-${tabId}`);
     empty.append(
       el(doc, "h2", "profile-card-title", `No ${documentData.path} found`),
       el(
@@ -290,7 +304,7 @@ function renderDocumentTab(doc, documentData, tabLabel) {
 
   if (!documentData.readable || documentData.error) {
     const warn = el(doc, "section", "profile-card profile-callout profile-callout-error");
-    warn.setAttribute("data-testid", "profile-doc-error");
+    warn.setAttribute("data-testid", `profile-doc-error-${tabId}`);
     warn.append(
       el(doc, "h2", "profile-card-title", `Could not read ${documentData.path}`),
       el(
@@ -330,13 +344,18 @@ function renderDocumentTab(doc, documentData, tabLabel) {
     const outlineList = el(doc, "div", "profile-outline-pills");
     for (const heading of documentData.headings) {
       if (heading.level > 3) continue;
+      const targetId = `profile-doc-${tabId}-${heading.id}`;
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "profile-outline-pill";
+      btn.setAttribute("data-outline-target", targetId);
       btn.textContent = heading.text;
       btn.addEventListener("click", () => {
-        const target = doc.getElementById(`profile-doc-${heading.id}`);
-        target?.scrollIntoView({ behavior: "smooth", block: "start" });
+        const target = doc.getElementById(targetId);
+        if (target) {
+          target.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+          target.focus({ preventScroll: true });
+        }
       });
       outlineList.append(btn);
     }
@@ -357,10 +376,10 @@ function renderDocumentTab(doc, documentData, tabLabel) {
 
   for (const block of documentData.blocks) {
     if (block.type === "heading") {
-      // Shift heading levels by +1 inside the page so h1 stays reserved for the page title.
       const tag = block.level === 1 ? "h2" : block.level === 2 ? "h3" : "h4";
       const h = el(doc, tag, `profile-md-h profile-md-h${block.level}`, block.text);
-      h.id = `profile-doc-${block.id}`;
+      h.id = `profile-doc-${tabId}-${block.id}`;
+      h.tabIndex = -1;
       card.append(h);
     } else if (block.type === "paragraph") {
       card.append(el(doc, "p", "profile-md-p", block.text));
@@ -370,6 +389,31 @@ function renderDocumentTab(doc, documentData, tabLabel) {
         list.append(el(doc, "li", "profile-md-li", item));
       }
       card.append(list);
+    } else if (block.type === "table") {
+      const tableWrap = el(doc, "div", "profile-md-table-wrap");
+      const table = el(doc, "table", "profile-md-table");
+      const thead = el(doc, "thead");
+      const headRow = el(doc, "tr");
+      for (const cell of block.headers) {
+        const th = el(doc, "th", "", cell);
+        th.setAttribute("scope", "col");
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+      if (block.rows.length > 0) {
+        const tbody = el(doc, "tbody");
+        for (const row of block.rows) {
+          const tr = el(doc, "tr");
+          for (const cell of row) {
+            tr.append(el(doc, "td", "", cell));
+          }
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      tableWrap.append(table);
+      card.append(tableWrap);
     } else if (block.type === "quote") {
       card.append(el(doc, "blockquote", "profile-md-quote", block.text));
     } else if (block.type === "code") {
@@ -383,6 +427,25 @@ function renderDocumentTab(doc, documentData, tabLabel) {
 
   wrap.append(card);
   return wrap;
+}
+
+/**
+ * Captures a stable selector for whichever control inside root currently holds
+ * keyboard focus, so render() can restore focus without dropping it to body.
+ *
+ * @param {Document} doc
+ * @param {HTMLElement} root
+ * @returns {string | null}
+ */
+function captureFocusSelector(doc, root) {
+  const active = doc.activeElement;
+  if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+  const tab = active.getAttribute("data-profile-tab");
+  if (tab) return `[data-profile-tab="${tab}"]`;
+  const outline = active.getAttribute("data-outline-target");
+  if (outline) return `[data-outline-target="${outline}"]`;
+  if (active.id) return `#${active.id}`;
+  return null;
 }
 
 /**
@@ -411,30 +474,27 @@ export function mountProfile(doc, options = {}) {
   /** @type {AbortController | null} */
   let inFlight = null;
 
-  /** @param {ProfileTabId} tabId @param {boolean} focusTab */
-  function selectTab(tabId, focusTab) {
+  /** @param {ProfileTabId} tabId */
+  function selectTab(tabId) {
     if (activeTab === tabId) return;
     activeTab = tabId;
     if (options.onNavigateHash) {
       options.onNavigateHash(hashForProfileTab(tabId));
     }
-    render();
-    if (focusTab) {
-      const btn = root.querySelector(`[data-profile-tab="${tabId}"]`);
-      if (btn instanceof HTMLElement) btn.focus();
-    }
+    render(`[data-profile-tab="${tabId}"]`);
   }
 
-  function render() {
+  /** @param {string | null} [explicitFocusSelector] */
+  function render(explicitFocusSelector = null) {
     if (destroyed) return;
+    const focusSelector = explicitFocusSelector ?? captureFocusSelector(doc, root);
     root.replaceChildren();
 
     // Header
     const header = el(doc, "header", "profile-header");
     const headerText = el(doc, "div", "profile-header-text");
     const title = currentData?.config.identity.name ?? "Profile";
-    const h1 = el(doc, "h1", "profile-title", title);
-    headerText.append(h1);
+    headerText.append(el(doc, "h1", "profile-title", title));
 
     const subtitleParts = [];
     if (currentData?.config.identity.title) subtitleParts.push(currentData.config.identity.title);
@@ -480,6 +540,7 @@ export function mountProfile(doc, options = {}) {
         el(doc, "p", "profile-muted", loadError),
       );
       const retry = doc.createElement("button");
+      retry.id = "profile-retry-btn";
       retry.type = "button";
       retry.className = "profile-retry-btn";
       retry.textContent = "Try again";
@@ -492,6 +553,14 @@ export function mountProfile(doc, options = {}) {
     }
 
     if (!currentData) return;
+
+    // Show background refresh errors even when the workspace is currently empty.
+    if (loadError) {
+      const banner = el(doc, "p", "profile-refresh-warn", loadError);
+      banner.setAttribute("role", "status");
+      banner.setAttribute("data-testid", "profile-refresh-warn");
+      root.append(banner);
+    }
 
     if (!currentData.hasAnyFile) {
       const empty = el(doc, "section", "profile-card profile-callout");
@@ -507,13 +576,6 @@ export function mountProfile(doc, options = {}) {
       );
       root.append(empty);
       return;
-    }
-
-    // Inline error banner if a background refresh failed while showing cached data
-    if (loadError) {
-      const banner = el(doc, "p", "profile-refresh-warn", loadError);
-      banner.setAttribute("role", "status");
-      root.append(banner);
     }
 
     // Tab bar
@@ -543,12 +605,12 @@ export function mountProfile(doc, options = {}) {
       );
       btn.append(labelSpan, metaSpan);
 
-      btn.addEventListener("click", () => selectTab(tab.id, false));
+      btn.addEventListener("click", () => selectTab(tab.id));
       btn.addEventListener("keydown", (event) => {
         const next = nextProfileTabForKey(tab.id, event.key);
         if (next) {
           event.preventDefault();
-          selectTab(next, true);
+          selectTab(next);
         }
       });
 
@@ -556,26 +618,32 @@ export function mountProfile(doc, options = {}) {
     }
     root.append(tablist);
 
-    // Active tab panel
-    const activeDef = PROFILE_TABS.find((t) => t.id === activeTab) ?? PROFILE_TABS[0];
-    const panel = el(doc, "div", "profile-panel");
-    panel.id = `profile-panel-${activeTab}`;
-    panel.setAttribute("role", "tabpanel");
-    panel.setAttribute("aria-labelledby", `profile-tab-${activeTab}`);
-    panel.setAttribute("data-testid", `profile-panel-${activeTab}`);
+    // Render all four tab panels (hiding inactive ones) so every aria-controls
+    // reference resolves and static panels remain keyboard-focusable.
+    for (const tab of PROFILE_TABS) {
+      const isSelected = tab.id === activeTab;
+      const panel = el(doc, "div", "profile-panel");
+      panel.id = `profile-panel-${tab.id}`;
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", `profile-tab-${tab.id}`);
+      panel.setAttribute("data-testid", `profile-panel-${tab.id}`);
+      panel.tabIndex = 0;
+      panel.hidden = !isSelected;
 
-    if (activeTab === "summary") {
-      panel.append(renderSummaryTab(doc, currentData.config));
-    } else {
-      panel.append(
-        renderDocumentTab(
-          doc,
-          currentData.documents[activeTab],
-          activeDef ? activeDef.label : activeTab,
-        ),
-      );
+      if (tab.id === "summary") {
+        panel.append(renderSummaryTab(doc, currentData.config));
+      } else {
+        panel.append(renderDocumentTab(doc, currentData.documents[tab.id], tab.id, tab.label));
+      }
+      root.append(panel);
     }
-    root.append(panel);
+
+    if (focusSelector) {
+      const target = root.querySelector(focusSelector);
+      if (target instanceof HTMLElement && !target.hidden) {
+        target.focus({ preventScroll: true });
+      }
+    }
   }
 
   /** @param {boolean} force */
@@ -608,18 +676,23 @@ export function mountProfile(doc, options = {}) {
       if (destroyed || seq !== requestSeq) return;
 
       if (response.status === 304) {
+        const hadError = loadError !== null;
         loading = false;
         loadError = null;
+        if (hadError) render();
         return;
       }
       if (!response.ok) {
         throw new Error(`Server returned status ${response.status}.`);
       }
 
-      const payload = /** @type {ProfileResponse} */ (await response.json());
+      const raw = await response.json();
       if (destroyed || seq !== requestSeq) return;
+      if (!isValidProfileResponse(raw)) {
+        throw new Error("Received an unexpected profile response.");
+      }
 
-      currentData = payload;
+      currentData = raw;
       currentEtag = response.headers.get("etag");
       loading = false;
       loadError = null;
