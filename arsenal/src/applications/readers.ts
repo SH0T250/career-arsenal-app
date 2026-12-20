@@ -856,11 +856,15 @@ export function extractTrackerTableRows(lines: readonly string[]): {
       engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> }
     ).HEADER_ALIASES;
     const knownLabelCount = logicalLabels.filter((l) => Object.hasOwn(aliasTable, l)).length;
-    // Any GFM header row with at least 4 known tracker labels is treated as a
-    // tracker header (even if Status is renamed or missing) so it never falls
-    // through into the default column map; unrecognized headers are marked
-    // read-only via activeHeaderUnmapped below.
-    const looseHeader = nextIsDelimiter && knownLabelCount >= 4;
+    // A GFM header with unknown labels is treated as an unverified tracker
+    // header when it has >= 4 known labels including Status, or >= 5 known
+    // labels across >= 6 columns (catching renamed Status columns without
+    // pulling unrelated 5-column summary tables into the tracker).
+    const looseHeader =
+      nextIsDelimiter &&
+      knownLabelCount >= 4 &&
+      (logicalLabels.some((l) => Object.hasOwn(aliasTable, l) && aliasTable[l] === "status") ||
+        (logicalLabels.length >= 6 && knownLabelCount >= 5));
     if (
       (engineTracker.isHeaderRow(trimmedLine) ||
         engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine)) ||
@@ -869,27 +873,42 @@ export function extractTrackerTableRows(lines: readonly string[]): {
     ) {
       inTrackerTable = true;
       inUnrelatedTable = false;
-      // Map columns from logical cells so an escaped pipe in a header label does
-      // not shift every later column.
-      activeColmap = engineTracker.resolveColumns([logicalHeaderLine(trimmedLine)]);
+      // Map columns from logical cells, checking for duplicate canonical labels
+      // (e.g. both Status and Statut) and avoiding legacy-position fallback when
+      // the engine does not recognize the header.
       activeHeaderCellCount = logicalCellCount(line);
       const recognizedHeader =
         engineTracker.isHeaderRow(trimmedLine) ||
         engineTracker.isHeaderRow(logicalHeaderLine(trimmedLine));
+      const seenCanonical = new Set<string>();
+      let hasDuplicateCanonical = false;
+      let hasUnknownLabel = false;
+      const strictMap: Record<string, number> = {};
+      const headerCells = splitLogicalCells(trimmedLine);
+      for (let ci = 0; ci < headerCells.length; ci += 1) {
+        const label = (headerCells[ci] ?? "").split("\\|").join("").trim().toLowerCase();
+        if (label.length === 0) continue;
+        if (!Object.hasOwn(aliasTable, label)) {
+          hasUnknownLabel = true;
+          continue;
+        }
+        const canonicalKey = aliasTable[label]!;
+        if (seenCanonical.has(canonicalKey)) {
+          hasDuplicateCanonical = true;
+        } else {
+          seenCanonical.add(canonicalKey);
+          // splitTrackerCells includes leading empty cell at index 0 for "| ... |" rows.
+          strictMap[canonicalKey] = ci + 1;
+        }
+      }
+      activeColmap = recognizedHeader
+        ? engineTracker.resolveColumns([logicalHeaderLine(trimmedLine)])
+        : (strictMap as ReturnType<typeof engineTracker.resolveColumns>);
       activeHeaderUnmapped =
         !recognizedHeader ||
-        trimmedLine.includes("\\|") ||
-        splitLogicalCells(trimmedLine).some((cell) => {
-          const label = cell.split("\\|").join("").trim().toLowerCase();
-          return (
-            label.length > 0 &&
-            !Object.hasOwn(
-              (engineTracker as unknown as { HEADER_ALIASES: Record<string, string | undefined> })
-                .HEADER_ALIASES,
-              label,
-            )
-          );
-        });
+        hasDuplicateCanonical ||
+        hasUnknownLabel ||
+        trimmedLine.includes("\\|");
       continue;
     }
     if (
@@ -1070,6 +1089,23 @@ export function readApplicationsWorkspace(options: {
 
     // Sibling status-log.tsv in the folder the tracker path names, as the engine does.
     const ledgerPath = resolveStatusLogPath(trackerRes.path);
+    // Only genuine transient I/O errors should trigger backoff retries; permanent
+    // conditions (escaped link, oversized file, directory/non-regular file, ELOOP)
+    // must not spin a retry loop.
+    const TRANSIENT_LEDGER_CODES = new Set([
+      "EBUSY",
+      "EAGAIN",
+      "EIO",
+      "EACCES",
+      "EPERM",
+      "EMFILE",
+      "ENFILE",
+    ]);
+    const isTransientLedgerErr = (err: unknown): boolean => {
+      const code = errorCode(err);
+      return code !== undefined && TRANSIENT_LEDGER_CODES.has(code);
+    };
+
     // Wrap both ledger metadata/confinement probes and the file read in one
     // ledger-specific try/catch so an EIO/EACCES on status-log.tsv never aborts
     // tracker/notes reconciliation.
@@ -1097,16 +1133,16 @@ export function readApplicationsWorkspace(options: {
             } else {
               ledgerState = "unreadable";
               ledgerReadFailed = true;
-              ledgerTransientError = true;
+              if (isTransientLedgerErr(readErr)) ledgerTransientError = true;
               issueCount += 1;
             }
           }
         }
       }
-    } catch {
+    } catch (probeErr) {
       ledgerState = "unreadable";
       ledgerReadFailed = true;
-      ledgerTransientError = true;
+      if (isTransientLedgerErr(probeErr)) ledgerTransientError = true;
       issueCount += 1;
     }
 

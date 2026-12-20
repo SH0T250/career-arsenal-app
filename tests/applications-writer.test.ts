@@ -1900,7 +1900,7 @@ describe("round 13 and 14 writer and recovery fixes", () => {
     writeFileSync(
       journalPath,
       JSON.stringify({
-        version: 1,
+        version: 2,
         trackerSha256: digest(committedTracker),
         beforeTrackerSha256: digest(beforeTracker),
         targetAlias: targetRow.alias,
@@ -1958,24 +1958,9 @@ describe("round 15 review fixes", () => {
     const baselineLedger = "2\t2026-11-05\t-\tApplied\tset-status\tInit\n";
     writeFileSync(ledgerPath, baselineLedger, "utf8");
 
-    // Simulate a crash between tracker commit and ledger commit using the real writer hook.
-    await expect(
-      updateApplicationFile({
-        dataRoot,
-        engineDir,
-        env: {},
-        input: { id: "1", status: "interview" },
-        onBeforeLedgerWrite: () => {
-          // Make ledger unreadable and fail before ledger rename so journal stays pending.
-          rmSync(ledgerPath);
-          mkdirSync(ledgerPath);
-          throw new Error("simulated crash before ledger commit");
-        },
-      }),
-    ).rejects.toThrow();
-
-    // Wait: onBeforeLedgerWrite rolled back applications.md unless rollback also failed, so
-    // re-create the exact post-tracker-commit state using the real journal format.
+    // Make ledger unreadable (replaced by a folder) and place a v2 pending journal.
+    rmSync(ledgerPath);
+    mkdirSync(ledgerPath);
     const committedTracker = trackerBefore.replace("| Applied |", "| Interview |");
     writeFileSync(trackerPath, committedTracker, "utf8");
     const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
@@ -1996,7 +1981,7 @@ describe("round 15 review fixes", () => {
     writeFileSync(
       journalPath,
       JSON.stringify({
-        version: 1,
+        version: 2,
         trackerSha256: digest(committedTracker),
         beforeTrackerSha256: digest(trackerBefore),
         targetAlias: afterRow.alias,
@@ -2034,22 +2019,28 @@ describe("round 15 review fixes", () => {
     expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
   });
 
-  it("discovers and replays an alternate pending journal after repairing a ledger symlink", async () => {
+  it("discovers and replays an alternate pending journal after repairing a ledger symlink without touching the former TSV ledger", async () => {
     const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const dir = dirname(trackerPath);
     const original = readFileSync(trackerPath, "utf8");
     const committed = original.replace("| Applied |", "| Interview |");
     writeFileSync(trackerPath, committed, "utf8");
     const baseline = readFileSync(ledgerPath, "utf8");
 
+    // Simulate status-log.tsv originally pointing to .applications-tx.json (a TSV
+    // file), then being replaced with a regular status-log.tsv while the former
+    // TSV file stays in the folder and the pending intent is in .applications-tx.alt.json.
+    const formerTsv = join(dir, ".applications-tx.json");
+    writeFileSync(formerTsv, baseline, "utf8");
+
     const { createHash } = await import("node:crypto");
     const digest = (text: string): string =>
       createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
-    // Pending intent was written to .applications-tx.alt.json before the symlink was repaired.
-    const altJournal = join(dirname(trackerPath), ".applications-tx.alt.json");
+    const altJournal = join(dir, ".applications-tx.alt.json");
     writeFileSync(
       altJournal,
       JSON.stringify({
-        version: 1,
+        version: 2,
         trackerSha256: digest(committed),
         beforeTrackerSha256: digest(original),
         ledgerName: "status-log.tsv",
@@ -2061,7 +2052,70 @@ describe("round 15 review fixes", () => {
     );
 
     await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    // The real alternate journal was replayed and removed, and the former TSV
+    // file at .applications-tx.json was NOT renamed or quarantined!
     expect(existsSync(altJournal)).toBe(false);
+    expect(existsSync(formerTsv)).toBe(true);
+    expect(readFileSync(formerTsv, "utf8")).toBe(baseline);
+    expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
+  });
+
+  it("preserves recovery compatibility for version 1 core-digest journals", async () => {
+    const { dataRoot, trackerPath, ledgerPath } = makeTempWorkspace({ seedDemo: true });
+    const beforeTracker = readFileSync(trackerPath, "utf8");
+    const committedTracker = beforeTracker.replace("| Applied |", "| Interview |");
+    writeFileSync(trackerPath, committedTracker, "utf8");
+    const baseline = readFileSync(ledgerPath, "utf8");
+
+    const { extractTrackerTableRows } = await import("../arsenal/src/applications/readers.ts");
+    const beforeRow = extractTrackerTableRows(beforeTracker.split("\n")).rows.find(
+      (r) => r.num === 1,
+    )!;
+    const afterRow = extractTrackerTableRows(committedTracker.split("\n")).rows.find(
+      (r) => r.num === 1,
+    )!;
+    const { createHash } = await import("node:crypto");
+    const digest = (text: string): string =>
+      createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const v1CoreDigest = (line: string, notesCol: number): string => {
+      const parts = line.split("|");
+      parts[notesCol] = "";
+      return digest(parts.join("|"));
+    };
+
+    const journalPath = join(dirname(trackerPath), ".applications-tx.json");
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        version: 1,
+        trackerSha256: digest(committedTracker),
+        beforeTrackerSha256: digest(beforeTracker),
+        targetAlias: afterRow.alias,
+        beforeTrackerCoreSha256: v1CoreDigest(
+          beforeTracker.split("\n")[beforeRow.lineIdx]!,
+          beforeRow.colmap.notes!,
+        ),
+        trackerCoreSha256: v1CoreDigest(
+          committedTracker.split("\n")[afterRow.lineIdx]!,
+          afterRow.colmap.notes!,
+        ),
+        ledgerName: "status-log.tsv",
+        ledgerRow: "1\t2026-12-19\tApplied\tInterview\tweb\t",
+        beforeLedgerSha256: digest(baseline),
+        beforeLedgerBytesLen: Buffer.byteLength(baseline, "utf8"),
+      }),
+      "utf8",
+    );
+
+    // Edit Notes on row 1 so full trackerSha256 no longer matches, forcing v1 core-digest recovery!
+    const noteEdited = committedTracker.replace(
+      "Waiting on a decision in this demo.",
+      "Edited note after v1 crash",
+    );
+    writeFileSync(trackerPath, noteEdited, "utf8");
+
+    await recoverPendingApplicationTransaction({ dataRoot, engineDir, env: {} });
+    expect(existsSync(journalPath)).toBe(false);
     expect(readFileSync(ledgerPath, "utf8")).toContain("1\t2026-12-19\tApplied\tInterview\tweb\t");
   });
 

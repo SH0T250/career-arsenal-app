@@ -232,19 +232,19 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     // the list and detail panel have already mounted the identical options.
     let releaseStates: (() => void) | null = null;
     let statesIntercepted = false;
-    const statesDelivered = new Promise<void>((resolve) => {
-      void page.route("**/api/applications/states", async (route) => {
-        if (!statesIntercepted) {
-          statesIntercepted = true;
-          await new Promise<void>((done) => {
-            releaseStates = done;
-          });
-          await route.continue();
-          resolve();
-          return;
-        }
-        await route.continue();
-      });
+    let markStatesCaught: (() => void) | null = null;
+    const statesCaught = new Promise<void>((resolve) => {
+      markStatesCaught = resolve;
+    });
+    await page.route("**/api/applications/states", async (route) => {
+      if (!statesIntercepted) {
+        statesIntercepted = true;
+        markStatesCaught?.();
+        await new Promise<void>((done) => {
+          releaseStates = done;
+        });
+      }
+      await route.continue();
     });
 
     // Navigate Overview -> Applications list -> row 1 so Back history is real.
@@ -259,35 +259,40 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     const notesTextarea = page.getByTestId("apps-edit-notes");
     const saveBtn = page.getByTestId("apps-edit-save");
 
-    // Wait for SSE to be live BEFORE mutating disk.
+    // Wait for SSE to be live and the delayed /states request to be intercepted.
     await expect(page.locator("#live-status")).toHaveAttribute("data-state", "live");
+    await statesCaught;
 
-    // Mark the first <option> node and verify BOTH delayed /states AND a real
-    // live SSE list refresh preserve that exact DOM node.
+    const readOptionMarker = () =>
+      page.evaluate(() => {
+        const select = document.querySelector('[data-testid="apps-edit-status"]');
+        const firstOpt = select?.querySelector("option");
+        return (firstOpt as unknown as { __marker?: string } | null)?.__marker ?? null;
+      });
+
+    // Mark the first <option> node BEFORE releasing /states.
     await page.evaluate(() => {
       const select = document.querySelector('[data-testid="apps-edit-status"]');
       const firstOpt = select?.querySelector("option");
       if (firstOpt) (firstOpt as unknown as { __marker?: string }).__marker = "kept";
     });
 
-    if (releaseStates) (releaseStates as () => void)();
-    await statesDelivered;
+    const statesResponse = page.waitForResponse("**/api/applications/states");
+    (releaseStates as (() => void) | null)?.();
+    await statesResponse;
+    // Allow microtasks to apply the /states payload, then verify the option survived.
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+    expect(await readOptionMarker()).toBe("kept");
 
+    // Now trigger a real live SSE list refresh and wait for visible DOM proof.
     const trackerPath = join(srv.dataRoot, "data", "applications.md");
     const disk = readFileSync(trackerPath, "utf8").replace(
       "Blue Heron Analytics",
       "Blue Heron Refreshed",
     );
     writeFileSync(trackerPath, disk, "utf8");
-    // Wait for visible proof that the live refresh actually ran and updated the list!
     await expect(page.getByText("Blue Heron Refreshed")).toBeVisible();
-
-    const optionKept = await page.evaluate(() => {
-      const select = document.querySelector('[data-testid="apps-edit-status"]');
-      const firstOpt = select?.querySelector("option");
-      return (firstOpt as unknown as { __marker?: string } | null)?.__marker ?? null;
-    });
-    expect(optionKept).toBe("kept");
+    expect(await readOptionMarker()).toBe("kept");
 
     // 2. While a PATCH save is in flight, pressing Back must NOT show a discard dialog, clear state, or lose the Applications list history entry.
     await notesTextarea.fill("Unsaved draft before leaving");
@@ -333,7 +338,7 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     await page.goBack();
     await expect(page).toHaveURL(/#applications$/);
 
-    // 3. Unsaved draft prompts when leaving Applications for Overview; cancelling stays on Applications.
+    // 3. Canceling a sidebar link click while dirty must NOT leave the rejected page in browser history!
     await page.getByText("Northwind Labs").first().click();
     await expect(page).toHaveURL(/#applications\/1$/);
     await page.getByTestId("apps-edit-notes").fill("Another unsaved draft");
@@ -341,6 +346,10 @@ test("guards leaving Applications on unsaved draft, blocks discard and preserves
     await page.locator('a[data-page="overview"]').click();
     await expect(page).toHaveURL(/#applications\/1$/);
     await expect(page.getByTestId("apps-edit-notes")).toHaveValue("Another unsaved draft");
+    // Reset draft, then press Back: must return to #applications (NOT the rejected #overview!).
+    await page.getByTestId("apps-edit-reset").click();
+    await page.goBack();
+    await expect(page).toHaveURL(/#applications$/);
 
     expect(errors.consoleErrors).toEqual([]);
     expect(errors.pageErrors).toEqual([]);

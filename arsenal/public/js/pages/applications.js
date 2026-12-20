@@ -680,8 +680,28 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
+  /** @type {string | null} */
+  let approvedDetailSwitch = null;
+
+  /** @param {string | null} nextId */
+  function canSwitchDetail(nextId) {
+    if (selectedId === null || nextId === selectedId) return true;
+    if (editSaving) {
+      announceEditStatus("A save is still in progress. Wait a moment before leaving.");
+      return false;
+    }
+    if (isEditDirty() && doc.defaultView !== null) {
+      return doc.defaultView.confirm(
+        "You have unsaved changes. Discard them and leave this application?",
+      );
+    }
+    return true;
+  }
+
   /** @param {string} id */
   function openDetail(id) {
+    if (!canSwitchDetail(id)) return;
+    approvedDetailSwitch = id;
     const targetHash = hashForApplication(id);
     if (doc.defaultView?.location.hash === targetHash) {
       applyRouteUpdate({ detailId: id, invalidDetail: false });
@@ -691,6 +711,8 @@ export function mountApplications(doc, options = {}) {
   }
 
   function closeDetail() {
+    if (!canSwitchDetail(null)) return;
+    approvedDetailSwitch = "__close__";
     lastClosedId = canonicalSelectedId ?? selectedId;
     const targetHash = hashFor("applications");
     if (doc.defaultView?.location.hash === targetHash) {
@@ -1111,7 +1133,7 @@ export function mountApplications(doc, options = {}) {
     if (activeEditRefs === null || detailItem === null || states.length === 0) return;
     const key = JSON.stringify(states);
     // Rebuilding identical options would close a dropdown the user has open.
-    if (key === mountedStatesKey && activeEditRefs.select.options.length > 1) return;
+    if (key === mountedStatesKey && activeEditRefs.select.options.length >= states.length) return;
     mountedStatesKey = key;
     populateStatusSelectOptions(activeEditRefs.select, detailItem);
   }
@@ -2437,7 +2459,10 @@ export function mountApplications(doc, options = {}) {
   /** @param {ApplicationsRouteUpdate} update */
   function applyRouteUpdate(update) {
     const prevId = selectedId;
-    if (prevId !== null && update.detailId !== prevId && editSaving) {
+    const switchKey = update.detailId ?? "__close__";
+    const alreadyApproved = approvedDetailSwitch === switchKey;
+    approvedDetailSwitch = null;
+    if (!alreadyApproved && prevId !== null && update.detailId !== prevId && editSaving) {
       if (doc.defaultView !== null) {
         const keepHash = hashForApplication(prevId);
         if (doc.defaultView.location.hash !== keepHash) {
@@ -2449,6 +2474,7 @@ export function mountApplications(doc, options = {}) {
       return;
     }
     if (
+      !alreadyApproved &&
       prevId !== null &&
       update.detailId !== prevId &&
       isEditDirty() &&

@@ -54,6 +54,8 @@ if (!(refreshButtonEl instanceof HTMLButtonElement)) {
 /** @type {MountedPage | null} */
 let activePage = null;
 let acceptedHash = window.location.hash;
+/** @type {string | null} */
+let approvedLeaveTarget = null;
 
 /** @returns {Storage | null} */
 function safeLocalStorage() {
@@ -133,9 +135,12 @@ function route() {
   const label = item.label;
 
   if (activePage !== null && activePage.id === parsed.page && activePage.onRoute) {
+    approvedLeaveTarget = null;
     activePage.onRoute(parsed);
   } else {
-    if (activePage?.canLeave && !activePage.canLeave()) {
+    const alreadyApproved = approvedLeaveTarget === parsed.page;
+    approvedLeaveTarget = null;
+    if (!alreadyApproved && activePage?.canLeave && !activePage.canLeave()) {
       const stay = acceptedHash;
       if (typeof stay === "string" && window.location.hash !== stay) {
         // pushState restores the active hash without overwriting the previous
@@ -164,6 +169,22 @@ function route() {
   pageTitle.textContent = label;
   document.title = `${label} | Career Arsenal`;
 }
+
+// Guard app-owned sidebar/dock link clicks BEFORE the hash changes so a
+// declined leave never leaves the rejected page in browser history.
+navList.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest("a[data-page]") : null;
+  if (link === null) return;
+  const nextPage = link.getAttribute("data-page");
+  if (nextPage === null || activePage === null || activePage.id === nextPage) return;
+  if (activePage.canLeave) {
+    if (!activePage.canLeave()) {
+      event.preventDefault();
+      return;
+    }
+    approvedLeaveTarget = nextPage;
+  }
+});
 
 // The skip link moves focus instead of changing the hash, which the router owns.
 skipLink.addEventListener("click", (event) => {

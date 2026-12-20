@@ -43,8 +43,8 @@ try {
   process.exit(1);
 }
 
-const syncWorkspace = (): boolean => {
-  if (!workspaceDb.db.isOpen) return false;
+const syncWorkspace = (): { ok: boolean; synced: boolean; retryLedger: boolean } => {
+  if (!workspaceDb.db.isOpen) return { ok: false, synced: false, retryLedger: false };
   try {
     const result = syncApplications(workspaceDb.db, {
       dataRoot: config.dataRoot,
@@ -54,16 +54,17 @@ const syncWorkspace = (): boolean => {
       console.error(
         `Applications index sync could not read the workspace${result.errorCode ? ` (${result.errorCode})` : ""}; keeping the last good index.`,
       );
-      return false;
+      return { ok: false, synced: false, retryLedger: false };
     }
-    if (result.ledgerReadFailed) {
-      return false;
-    }
-    return true;
+    return {
+      ok: true,
+      synced: result.synced,
+      retryLedger: result.ledgerReadFailed === true,
+    };
   } catch (error) {
     const code = systemCode(error);
     console.error(`Applications index sync failed${code ? ` (${code})` : ""}.`);
-    return false;
+    return { ok: false, synced: false, retryLedger: false };
   }
 };
 
@@ -141,10 +142,21 @@ const runRecovery = (): void => {
     },
     (error: unknown) => {
       recoveryInFlight = false;
-      recoveryPending = true;
       const code = systemCode(error);
       console.error(`Pending tracker transaction recovery failed${code ? ` (${code})` : ""}.`);
-      scheduleRecoveryRetry();
+      // Do not spin indefinitely on permanent workspace/confinement errors
+      // (such as an escaped ledger symlink); only retry transient I/O or lock errors.
+      const isPermanentWorkspaceError =
+        error !== null &&
+        typeof error === "object" &&
+        "status" in error &&
+        typeof (error as { status: unknown }).status === "number" &&
+        (error as { status: number }).status >= 400 &&
+        (error as { status: number }).status < 500;
+      if (!isPermanentWorkspaceError) {
+        recoveryPending = true;
+        scheduleRecoveryRetry();
+      }
     },
   );
 };
@@ -156,11 +168,20 @@ const scheduleSyncRetry = (attempt: number): void => {
   }, delayMs);
   retryTimer.unref?.();
 };
+const MAX_LEDGER_RETRIES = 12;
 const reconcileAndBroadcast = (attempt = 0): void => {
   clearSyncRetry();
   if (!workspaceDb.db.isOpen || liveHub.closed) return;
-  if (syncWorkspace()) {
-    liveHub.broadcastRefresh();
+  const outcome = syncWorkspace();
+  if (outcome.ok) {
+    // Always broadcast a successful tracker sync to open tabs, even if a
+    // transient ledger read error still needs a capped background retry.
+    if (outcome.synced || !outcome.retryLedger) {
+      liveHub.broadcastRefresh();
+    }
+    if (outcome.retryLedger && attempt < MAX_LEDGER_RETRIES) {
+      scheduleSyncRetry(attempt);
+    }
     return;
   }
   scheduleSyncRetry(attempt);
