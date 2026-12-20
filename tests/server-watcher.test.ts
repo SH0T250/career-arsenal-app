@@ -534,7 +534,14 @@ describe("createWorkspaceWatcher", () => {
     });
     try {
       await new Promise((r) => setTimeout(r, STARTUP_REPLAY_WINDOW_MS + 1_500));
-      expect(windowEnds).toBe(0);
+      // macOS FSEvents can replay the folder creation from just before the watch
+      // started. The watcher then drops that unchanged burst and reconciles once
+      // when the startup window ends, which is correct, so allow that there.
+      if (process.platform === "darwin") {
+        expect(windowEnds).toBeLessThanOrEqual(1);
+      } else {
+        expect(windowEnds).toBe(0);
+      }
       expect(changes).toBe(0);
     } finally {
       watcher.close();
