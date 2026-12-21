@@ -101,9 +101,11 @@ export function matchesRegionTerms(
     }
     if (/^[a-z]{2}$/i.test(term)) {
       const upper = term.toUpperCase();
-      const upperRe = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?:$|[\\s,)/\\-.])`);
+      const upperRe = new RegExp(
+        `(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?=$|[\\s,).!\\-/](?!\\s*[a-z]))`,
+      );
       // After a comma, allow lowercase two-letter code only when it ends the segment or is followed by punctuation/digits (not words like "Remote, or hybrid").
-      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).\\-/]|$))`, "i");
+      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).!\\-/]|$))`, "i");
       if (locationParts.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
         return true;
       }

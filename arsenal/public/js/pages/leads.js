@@ -203,18 +203,37 @@ export function mountLeads(doc, options = {}) {
    * Attaches safe backdrop dismissal (both mousedown and click must target the dialog itself).
    * @param {HTMLDialogElement} dialog
    */
+  /**
+   * @param {HTMLDialogElement} dialog
+   * @param {MouseEvent} event
+   * @returns {boolean}
+   */
+  function isOutsideDialogBox(dialog, event) {
+    if (event.target !== dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    );
+  }
+
+  /**
+   * @param {HTMLDialogElement} dialog
+   */
   function wireDialogDismissal(dialog) {
     let pointerDownOnBackdrop = false;
     let pointerUpOnBackdrop = false;
     dialog.addEventListener("mousedown", (event) => {
-      pointerDownOnBackdrop = event.target === dialog;
+      pointerDownOnBackdrop = isOutsideDialogBox(dialog, event);
       pointerUpOnBackdrop = false;
     });
     dialog.addEventListener("mouseup", (event) => {
-      pointerUpOnBackdrop = event.target === dialog;
+      pointerUpOnBackdrop = isOutsideDialogBox(dialog, event);
     });
     dialog.addEventListener("click", (event) => {
-      if (pointerDownOnBackdrop && pointerUpOnBackdrop && event.target === dialog) {
+      if (pointerDownOnBackdrop && pointerUpOnBackdrop && isOutsideDialogBox(dialog, event)) {
         closeActiveDialog();
       }
       pointerDownOnBackdrop = false;
@@ -1066,6 +1085,7 @@ export function mountLeads(doc, options = {}) {
       const confirmBtn = doc.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "ld-btn ld-btn-sm ld-btn-danger";
+      confirmBtn.dataset.focusId = `confirm-del:${lead.id}`;
       confirmBtn.textContent = "Confirm delete";
       confirmBtn.addEventListener("click", () => {
         if (pendingDelete) void confirmDelete(pendingDelete);
@@ -1087,6 +1107,7 @@ export function mountLeads(doc, options = {}) {
       delBtn.addEventListener("click", () => {
         pendingDelete = { id: lead.id, version: lead.version, company: lead.company };
         render();
+        restoreFocus(`confirm-del:${lead.id}`);
       });
       actions.append(delBtn);
     }
@@ -1110,6 +1131,10 @@ export function mountLeads(doc, options = {}) {
    */
   function render(restoreSearchFocus = false) {
     const activeEl = doc.activeElement;
+    const prevFocusId =
+      activeEl instanceof HTMLElement && root.contains(activeEl)
+        ? (activeEl.dataset.focusId ?? (activeEl.id ? `#${activeEl.id}` : null))
+        : null;
     const searchHadFocus =
       restoreSearchFocus ||
       (activeEl instanceof HTMLInputElement && activeEl.id === "ld-search-input");
@@ -1231,6 +1256,7 @@ export function mountLeads(doc, options = {}) {
       btn.id = `ld-tab-${id}`;
       const isSelected = activeTab === id;
       btn.setAttribute("aria-selected", String(isSelected));
+      btn.setAttribute("aria-controls", "ld-tabpanel");
       btn.tabIndex = isSelected ? 0 : -1;
       btn.dataset.leadTab = id;
       btn.append(el(doc, "span", "", label), el(doc, "span", "ld-tab-count", countText));
@@ -1256,6 +1282,7 @@ export function mountLeads(doc, options = {}) {
 
     // Controls panel
     const panel = el(doc, "section", "ld-panel");
+    panel.id = "ld-tabpanel";
     panel.setAttribute("role", "tabpanel");
     panel.setAttribute("aria-labelledby", `ld-tab-${activeTab}`);
 
@@ -1596,6 +1623,13 @@ export function mountLeads(doc, options = {}) {
         if (selStart !== null && selEnd !== null) {
           nextSearch.setSelectionRange(selStart, selEnd);
         }
+      }
+    } else if (prevFocusId) {
+      if (prevFocusId.startsWith("#")) {
+        const byId = root.querySelector(prevFocusId);
+        if (byId instanceof HTMLElement) byId.focus();
+      } else {
+        restoreFocus(prevFocusId);
       }
     }
   }

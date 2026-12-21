@@ -82,6 +82,8 @@ describe("leads-model", () => {
       ["Dallas-TX", "", ["TX"], true],
       ["", "or", ["OR"], true],
       ["Bend, or 97701", "", ["OR"], true],
+      ["Remote OR hybrid", "", ["OR"], false],
+      ["Seattle, WA!", "", ["WA"], true],
     ];
     for (const [loc, reg, terms, expected] of parityCases) {
       expect(matchesRegionTerms(loc, reg, terms), `client: ${loc} / ${reg}`).toBe(expected);

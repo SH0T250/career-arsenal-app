@@ -191,8 +191,10 @@ export function matchesRegionTerms(location, region, parsedTerms) {
     }
     if (/^[a-z]{2}$/i.test(term)) {
       const upper = term.toUpperCase();
-      const upperRe = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?:$|[\\s,)/\\-.])`);
-      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).\\-/]|$))`, "i");
+      const upperRe = new RegExp(
+        `(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?=$|[\\s,).!\\-/](?!\\s*[a-z]))`,
+      );
+      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).!\\-/]|$))`, "i");
       if (locationParts.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
         return true;
       }

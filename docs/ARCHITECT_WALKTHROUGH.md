@@ -937,7 +937,7 @@ This pull request adds the **Job leads** inbox (`#leads`) to the War Room shell,
    - **Summary KPI tiles:** Postings, LinkedIn messages (unread count), On-site (matching configured region), and Saved to apply.
    - **Three inbox tabs with hash routes:** Postings (`#leads`), LinkedIn messages (`#leads/messages`), and configurable On-site (`#leads/onsite`).
    - **Search, filters, and quick triage:** Live search across eight text fields (company, role, location, region, source, sender, message preview, and notes), lane chips and remote-only toggle on Postings, All/Unread/InMail chips and local privacy notice on LinkedIn messages, configurable region filter and source chips on On-site, plus one-click Save, Mark applied, Dismiss/Restore, Mark read/unread, Edit, and two-step Delete.
-   - **Accessible dialogs:** Native `<dialog>` modals for Add/Edit lead and Configure on-site region, with safe backdrop dismissal (requiring both mousedown and click on the backdrop) and focus restoration on close.
+   - **Accessible dialogs:** Native `<dialog>` modals for Add/Edit lead and Configure on-site region, with safe backdrop dismissal (requiring mousedown, mouseup, and click outside the dialog bounds) and focus restoration on close.
    - **Backup note:** Like `interviews`, the `job_leads` and `job_leads_settings` tables are owned by the local SQLite database (`.arsenal/arsenal.db`) rather than rebuilt from markdown files. Stop War Room cleanly before copying `.arsenal/arsenal.db` into your backup folder (and include `.arsenal/arsenal.db-wal` and `.arsenal/arsenal.db-shm` if they exist after an unclean exit).
 
 ### Why this choice over the alternatives
