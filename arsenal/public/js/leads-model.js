@@ -39,6 +39,7 @@
 
 /**
  * @typedef {object} LeadRegionConfig
+ * @property {number} version
  * @property {string} label
  * @property {string} terms
  * @property {string[]} parsedTerms
@@ -172,25 +173,32 @@ export function parseRegionTerms(raw) {
  */
 export function matchesRegionTerms(location, region, parsedTerms) {
   if (parsedTerms.length === 0) return true;
-  const haystacks = [location, region]
-    .flatMap((field) => String(field || "").split(/[;·|]/))
+  const locationParts = String(location || "")
+    .split(/[;·|]/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  if (haystacks.length === 0) return false;
+  const regionParts = String(region || "")
+    .split(/[;·|,]/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (locationParts.length === 0 && regionParts.length === 0) return false;
 
   for (const term of parsedTerms) {
     const escaped = escapeRegExp(term);
+    const wordRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
+    if (regionParts.some((part) => wordRe.test(part))) {
+      return true;
+    }
     if (/^[a-z]{2}$/i.test(term)) {
       const upper = term.toUpperCase();
-      const upperRe = new RegExp(`(?:^|[\\s,(/])${escapeRegExp(upper)}(?:$|[\\s,)/])`);
-      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|[\\s,)/])`, "i");
-      if (haystacks.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
+      const upperRe = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?:$|[\\s,)/\\-.])`);
+      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).\\-/]|$))`, "i");
+      if (locationParts.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
         return true;
       }
       continue;
     }
-    const wordRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
-    if (haystacks.some((part) => wordRe.test(part))) {
+    if (locationParts.some((part) => wordRe.test(part))) {
       return true;
     }
   }

@@ -140,6 +140,7 @@ export function mountLeads(doc, options = {}) {
   let dialogTrigger = null;
   /** @type {string | null} */
   let dialogTriggerFocusId = null;
+  let pendingRenderAfterDialog = false;
 
   /** @type {AbortController | null} */
   let currentAbort = null;
@@ -177,14 +178,23 @@ export function mountLeads(doc, options = {}) {
     }
   }
 
-  function closeActiveDialog() {
+  /**
+   * @param {{ skipFocus?: boolean }} [opts]
+   */
+  function closeActiveDialog(opts = {}) {
     if (!activeDialog) return;
     const dlg = activeDialog;
     const focusId = dialogTriggerFocusId;
     activeDialog = null;
     if (dlg.open) dlg.close();
     dlg.remove();
-    restoreFocus(focusId);
+    if (pendingRenderAfterDialog) {
+      pendingRenderAfterDialog = false;
+      render();
+    }
+    if (!opts.skipFocus) {
+      restoreFocus(focusId);
+    }
     dialogTrigger = null;
     dialogTriggerFocusId = null;
   }
@@ -195,14 +205,20 @@ export function mountLeads(doc, options = {}) {
    */
   function wireDialogDismissal(dialog) {
     let pointerDownOnBackdrop = false;
+    let pointerUpOnBackdrop = false;
     dialog.addEventListener("mousedown", (event) => {
       pointerDownOnBackdrop = event.target === dialog;
+      pointerUpOnBackdrop = false;
+    });
+    dialog.addEventListener("mouseup", (event) => {
+      pointerUpOnBackdrop = event.target === dialog;
     });
     dialog.addEventListener("click", (event) => {
-      if (pointerDownOnBackdrop && event.target === dialog) {
+      if (pointerDownOnBackdrop && pointerUpOnBackdrop && event.target === dialog) {
         closeActiveDialog();
       }
       pointerDownOnBackdrop = false;
+      pointerUpOnBackdrop = false;
     });
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
@@ -211,7 +227,7 @@ export function mountLeads(doc, options = {}) {
   }
 
   /**
-   * @param {{ background: boolean; preserveSearchFocus?: boolean }} opts
+   * @param {{ background: boolean; preserveSearchFocus?: boolean; restoreFocusId?: string | null }} opts
    */
   async function loadData(opts) {
     if (destroyed) return;
@@ -246,6 +262,11 @@ export function mountLeads(doc, options = {}) {
       loading = false;
       if (!activeDialog) {
         render(opts.preserveSearchFocus === true);
+        if (opts.restoreFocusId !== undefined) {
+          restoreFocus(opts.restoreFocusId);
+        }
+      } else {
+        pendingRenderAfterDialog = true;
       }
     } catch (error) {
       if (destroyed || seq !== requestSeq) return;
@@ -287,7 +308,7 @@ export function mountLeads(doc, options = {}) {
         return;
       }
       announce(successLabel);
-      await loadData({ background: false });
+      await loadData({ background: false, restoreFocusId: `edit:${lead.id}` });
     } catch {
       const message = "Could not reach the local server to update the lead.";
       setActionError(message);
@@ -326,7 +347,7 @@ export function mountLeads(doc, options = {}) {
       }
       pendingDelete = null;
       announce(`Deleted ${target.company} lead.`);
-      await loadData({ background: false });
+      await loadData({ background: false, restoreFocusId: "header-add" });
     } catch {
       const message = "Could not reach the local server to delete the lead.";
       setActionError(message);
@@ -654,9 +675,10 @@ export function mountLeads(doc, options = {}) {
           activeTab = nextTab;
           options.onNavigateHash?.(hashForLeadTab(activeTab));
         }
-        closeActiveDialog();
+        const savedFocusId = existing ? `edit:${existing.id}` : dialogTriggerFocusId;
+        closeActiveDialog({ skipFocus: true });
         announce(existing ? `Updated ${company} lead.` : `Added ${company} lead.`);
-        await loadData({ background: false });
+        await loadData({ background: false, restoreFocusId: savedFocusId });
       } catch {
         errorBanner.textContent = "Could not reach the local server to save this lead.";
         errorBanner.hidden = false;
@@ -682,6 +704,7 @@ export function mountLeads(doc, options = {}) {
     dialogTriggerFocusId = trigger?.dataset.focusId ?? null;
 
     const current = data?.regionConfig ?? {
+      version: 0,
       label: "",
       terms: "",
       parsedTerms: [],
@@ -785,6 +808,7 @@ export function mountLeads(doc, options = {}) {
             "X-Dashboard": "1",
           },
           body: JSON.stringify({
+            expectedVersion: current.version,
             label: labelInput.value.trim(),
             terms: termsInput.value.trim(),
           }),
@@ -795,12 +819,16 @@ export function mountLeads(doc, options = {}) {
           errorBanner.hidden = false;
           saveBtn.disabled = false;
           isMutating = false;
+          if (err.code === "version_conflict") {
+            await loadData({ background: true });
+          }
           return;
         }
         isMutating = false;
-        closeActiveDialog();
+        const savedRegionFocusId = dialogTriggerFocusId;
+        closeActiveDialog({ skipFocus: true });
         announce("Updated on-site region filter.");
-        await loadData({ background: false });
+        await loadData({ background: false, restoreFocusId: savedRegionFocusId });
       } catch {
         errorBanner.textContent = "Could not reach the local server to save the region.";
         errorBanner.hidden = false;
@@ -818,13 +846,18 @@ export function mountLeads(doc, options = {}) {
 
   /**
    * @param {LeadTabId} nextTab
+   * @param {boolean} [focusTab]
    */
-  function switchTab(nextTab) {
+  function switchTab(nextTab, focusTab = false) {
     if (nextTab === activeTab) return;
     activeTab = nextTab;
     pendingDelete = null;
     options.onNavigateHash?.(hashForLeadTab(activeTab));
     render();
+    if (focusTab) {
+      const tabEl = root.querySelector(`#ld-tab-${activeTab}`);
+      if (tabEl instanceof HTMLElement) tabEl.focus();
+    }
   }
 
   /**
@@ -1188,16 +1221,35 @@ export function mountLeads(doc, options = {}) {
       ["onsite", onsiteTabLabel(payload.regionConfig), String(payload.summary.onsiteMatchingCount)],
     ];
 
+    /** @type {readonly LeadTabId[]} */
+    const tabOrder = ["postings", "messages", "onsite"];
     for (const [id, label, countText] of tabDefs) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "ld-tab";
       btn.setAttribute("role", "tab");
       btn.id = `ld-tab-${id}`;
-      btn.setAttribute("aria-selected", String(activeTab === id));
+      const isSelected = activeTab === id;
+      btn.setAttribute("aria-selected", String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
       btn.dataset.leadTab = id;
       btn.append(el(doc, "span", "", label), el(doc, "span", "ld-tab-count", countText));
-      btn.addEventListener("click", () => switchTab(id));
+      btn.addEventListener("click", () => switchTab(id, true));
+      btn.addEventListener("keydown", (event) => {
+        const idx = tabOrder.indexOf(id);
+        if (idx === -1) return;
+        /** @type {LeadTabId | undefined} */
+        let target;
+        if (event.key === "ArrowRight") target = tabOrder[(idx + 1) % tabOrder.length];
+        else if (event.key === "ArrowLeft")
+          target = tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length];
+        else if (event.key === "Home") target = tabOrder[0];
+        else if (event.key === "End") target = tabOrder[tabOrder.length - 1];
+        if (target) {
+          event.preventDefault();
+          switchTab(target, true);
+        }
+      });
       tabsBar.append(btn);
     }
     fragment.append(tabsBar);

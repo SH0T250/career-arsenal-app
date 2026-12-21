@@ -140,6 +140,21 @@ test("navigates to Job leads, adds, triages, filters, configures region, and del
     const dialog = page.locator("dialog.ld-dialog");
     await expect(dialog).toBeVisible();
 
+    // LinkedIn-only and On-site-only fields must be hidden for Posting kind.
+    await expect(dialog.getByLabel("Sender name")).toBeHidden();
+    await expect(dialog.getByLabel("Message preview")).toBeHidden();
+    await expect(dialog.getByLabel("Region tag (for on-site)")).toBeHidden();
+
+    // Dragging from backdrop into dialog must NOT dismiss the dialog.
+    const box = await dialog.boundingBox();
+    if (box) {
+      await page.mouse.move(5, 5);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 40, box.y + 40);
+      await page.mouse.up();
+      await expect(dialog).toBeVisible();
+    }
+
     await dialog.getByLabel("Company *").fill("Northwind Grid");
     await dialog.getByLabel("Role *").fill("Senior Implementation Manager");
     await dialog.getByLabel("Location").fill("Remote (US)");
@@ -155,9 +170,12 @@ test("navigates to Job leads, adds, triages, filters, configures region, and del
     await postingCard.getByRole("button", { name: "Save" }).click();
     await expect(postingCard.locator(".ld-status-saved")).toBeVisible();
 
-    // Switch to LinkedIn messages tab
-    await page.getByRole("tab", { name: /LinkedIn messages/ }).click();
+    // Keyboard tab navigation (ArrowRight) moves from Postings to LinkedIn messages and keeps focus on the active tab.
+    const postingsTab = page.getByRole("tab", { name: /^Postings/ });
+    await postingsTab.focus();
+    await page.keyboard.press("ArrowRight");
     await expect(page).toHaveURL(/#leads\/messages$/);
+    await expect(page.getByRole("tab", { name: /LinkedIn messages/ })).toBeFocused();
     await expect(page.getByText("Stored locally in SQLite.")).toBeVisible();
     const msgCard = page.locator(".ld-card", { hasText: "Cascadia Cloud" });
     await expect(msgCard).toBeVisible();

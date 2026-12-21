@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { matchesRegionTerms as serverMatchesRegionTerms } from "../arsenal/src/leads/store.ts";
 import {
   classifySourceKind,
   filterMessages,
@@ -72,6 +73,20 @@ describe("leads-model", () => {
     // Multi-part locations separated by middle dot or semicolon match if any part matches.
     expect(matchesRegionTerms("Chicago, IL · Denver, CO", "", ["Denver"])).toBe(true);
     expect(matchesRegionTerms("Remote", "Front Range", ["Front Range"])).toBe(true);
+
+    // Regression cases from code review: punctuation delimiters, comma+word false positives, dedicated region tag.
+    const parityCases: [string, string, string[], boolean][] = [
+      ["Remote, or hybrid", "", ["OR"], false],
+      ["Portland OR.", "", ["OR"], true],
+      ["Seattle, WA.", "", ["WA"], true],
+      ["Dallas-TX", "", ["TX"], true],
+      ["", "or", ["OR"], true],
+      ["Bend, or 97701", "", ["OR"], true],
+    ];
+    for (const [loc, reg, terms, expected] of parityCases) {
+      expect(matchesRegionTerms(loc, reg, terms), `client: ${loc} / ${reg}`).toBe(expected);
+      expect(serverMatchesRegionTerms(loc, reg, terms), `server: ${loc} / ${reg}`).toBe(expected);
+    }
   });
 
   it("accepts only HTTPS URLs without embedded credentials", () => {
@@ -216,10 +231,16 @@ describe("leads-model", () => {
     expect(formatLeadDate("2025-07-04", 2026)).toBe("Jul 4, 2025");
     expect(formatLeadDate(null)).toBe("");
     expect(
-      onsiteTabLabel({ label: "Colorado", terms: "CO", parsedTerms: ["CO"], updatedAt: null }),
+      onsiteTabLabel({
+        version: 1,
+        label: "Colorado",
+        terms: "CO",
+        parsedTerms: ["CO"],
+        updatedAt: null,
+      }),
     ).toBe("On-site (Colorado)");
-    expect(onsiteTabLabel({ label: "", terms: "", parsedTerms: [], updatedAt: null })).toBe(
-      "On-site",
-    );
+    expect(
+      onsiteTabLabel({ version: 0, label: "", terms: "", parsedTerms: [], updatedAt: null }),
+    ).toBe("On-site");
   });
 });

@@ -141,9 +141,22 @@ describe("GET/POST/PATCH/DELETE /api/leads and PUT /api/leads/region", () => {
       method: "PUT",
       path: "/api/leads/region",
       headers: jsonWriteHeaders(h.port),
-      body: JSON.stringify({ label: "Colorado", terms: "CO, Colorado, Denver" }),
+      body: JSON.stringify({
+        expectedVersion: 0,
+        label: "Colorado",
+        terms: "CO, Colorado, Denver",
+      }),
     });
     expect(regionRes.status).toBe(200);
+
+    // Stale region expectedVersion returns 409
+    const staleRegionRes = await rawRequest(h.port, {
+      method: "PUT",
+      path: "/api/leads/region",
+      headers: jsonWriteHeaders(h.port),
+      body: JSON.stringify({ expectedVersion: 0, label: "Oregon", terms: "OR" }),
+    });
+    expect(staleRegionRes.status).toBe(409);
     const regionBody = JSON.parse(regionRes.body) as {
       regionConfig: { label: string; parsedTerms: string[] };
     };

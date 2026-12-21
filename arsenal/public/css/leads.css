@@ -310,7 +310,8 @@
 }
 
 .ld-card-dismissed {
-  opacity: 0.68;
+  border-style: dashed;
+  background: var(--surface);
 }
 
 .ld-card-top {
@@ -627,4 +628,10 @@
   .ld-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.ld-field[hidden],
+.ld-check-label[hidden],
+.ld-form-error[hidden] {
+  display: none;
 }

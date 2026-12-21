@@ -139,6 +139,10 @@ export type LeadDeleteInput = z.infer<typeof leadDeleteSchema>;
 
 export const leadRegionConfigSchema = z
   .object({
+    expectedVersion: z
+      .number()
+      .int()
+      .nonnegative("Expected version must be a non-negative integer."),
     label: singleLineText("Region label", MAX_REGION_LABEL_LENGTH, false),
     terms: z
       .string({ message: "Region terms must be text." })
@@ -196,6 +200,7 @@ export interface JobLeadRecord {
 }
 
 export interface LeadRegionConfig {
+  version: number;
   label: string;
   terms: string;
   parsedTerms: string[];

@@ -64,6 +64,7 @@ const VALID_LANES = new Set<string>(LEAD_LANES);
 
 const KEY_REGION_LABEL = "onsite_region_label";
 const KEY_REGION_TERMS = "onsite_region_terms";
+const KEY_REGION_VERSION = "onsite_region_version";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -81,25 +82,34 @@ export function matchesRegionTerms(
   parsedTerms: readonly string[],
 ): boolean {
   if (parsedTerms.length === 0) return true;
-  const haystacks = [location, region]
-    .flatMap((field) => field.split(/[;·|]/))
+  const locationParts = location
+    .split(/[;·|]/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  if (haystacks.length === 0) return false;
+  const regionParts = region
+    .split(/[;·|,]/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (locationParts.length === 0 && regionParts.length === 0) return false;
 
   for (const term of parsedTerms) {
     const escaped = escapeRegExp(term);
+    const wordRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
+    // Explicit region tag field is dedicated to region labels, so match case-insensitively.
+    if (regionParts.some((part) => wordRe.test(part))) {
+      return true;
+    }
     if (/^[a-z]{2}$/i.test(term)) {
       const upper = term.toUpperCase();
-      const upperRe = new RegExp(`(?:^|[\\s,(/])${escapeRegExp(upper)}(?:$|[\\s,)/])`);
-      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|[\\s,)/])`, "i");
-      if (haystacks.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
+      const upperRe = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?:$|[\\s,)/\\-.])`);
+      // After a comma, allow lowercase two-letter code only when it ends the segment or is followed by punctuation/digits (not words like "Remote, or hybrid").
+      const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).\\-/]|$))`, "i");
+      if (locationParts.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
         return true;
       }
       continue;
     }
-    const wordRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
-    if (haystacks.some((part) => wordRe.test(part))) {
+    if (locationParts.some((part) => wordRe.test(part))) {
       return true;
     }
   }
@@ -152,18 +162,24 @@ export function getRegionConfig(db: Database): LeadRegionConfig {
     .prepare(
       `SELECT key, value, updated_at
        FROM main.job_leads_settings
-       WHERE key IN (?, ?)`,
+       WHERE key IN (?, ?, ?)`,
     )
-    .all(KEY_REGION_LABEL, KEY_REGION_TERMS) as unknown as RawSettingRow[];
+    .all(KEY_REGION_LABEL, KEY_REGION_TERMS, KEY_REGION_VERSION) as unknown as RawSettingRow[];
+  let version = 0;
   let label = "";
   let terms = "";
   let updatedAt: string | null = null;
   for (const row of rows) {
+    if (row.key === KEY_REGION_VERSION) {
+      const parsed = Number.parseInt(row.value, 10);
+      if (Number.isInteger(parsed) && parsed >= 0) version = parsed;
+    }
     if (row.key === KEY_REGION_LABEL) label = row.value;
     if (row.key === KEY_REGION_TERMS) terms = row.value;
     if (updatedAt === null || row.updated_at > updatedAt) updatedAt = row.updated_at;
   }
   return {
+    version,
     label,
     terms,
     parsedTerms: parseRegionTerms(terms),
@@ -184,9 +200,26 @@ export function updateRegionConfig(
   );
   db.exec("BEGIN IMMEDIATE");
   try {
+    const current = getRegionConfig(db);
+    if (current.version !== input.expectedVersion) {
+      throw new LeadStoreError(
+        409,
+        "version_conflict",
+        "Region settings changed in another tab. Refresh and try again.",
+      );
+    }
+    const nextVersion = current.version + 1;
     upsert.run(KEY_REGION_LABEL, input.label, timestamp);
     upsert.run(KEY_REGION_TERMS, input.terms, timestamp);
+    upsert.run(KEY_REGION_VERSION, String(nextVersion), timestamp);
     db.exec("COMMIT");
+    return {
+      version: nextVersion,
+      label: input.label,
+      terms: input.terms,
+      parsedTerms: parseRegionTerms(input.terms),
+      updatedAt: timestamp,
+    };
   } catch (error) {
     try {
       db.exec("ROLLBACK");
@@ -195,7 +228,6 @@ export function updateRegionConfig(
     }
     throw error;
   }
-  return getRegionConfig(db);
 }
 
 export function listLeads(db: Database, options: { now?: () => Date } = {}): JobLeadsPayload {

@@ -202,10 +202,23 @@ describe("leads schema and SQLite store", () => {
 
     const cfg = updateRegionConfig(
       db,
-      leadRegionConfigSchema.parse({ label: "Colorado", terms: "CO, Colorado, Denver" }),
+      leadRegionConfigSchema.parse({
+        expectedVersion: 0,
+        label: "Colorado",
+        terms: "CO, Colorado, Denver",
+      }),
     );
+    expect(cfg.version).toBe(1);
     expect(cfg.label).toBe("Colorado");
     expect(cfg.parsedTerms).toEqual(["CO", "Colorado", "Denver"]);
+
+    // Stale expectedVersion rejects with 409 conflict.
+    expect(() =>
+      updateRegionConfig(
+        db,
+        leadRegionConfigSchema.parse({ expectedVersion: 0, label: "Oregon", terms: "OR" }),
+      ),
+    ).toThrow(LeadStoreError);
 
     const listed = listLeads(db);
     expect(listed.summary.onsiteTotalCount).toBe(2);
