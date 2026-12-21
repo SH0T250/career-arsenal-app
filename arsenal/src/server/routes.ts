@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
+import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
@@ -19,6 +20,7 @@ export interface AppRoutesOptions {
   liveHub?: LiveHub;
   getStatus?: () => StatusResponse;
   applications?: ApplicationsRoutesOptions;
+  interviews?: InterviewsRoutesOptions;
   profile?: ProfileRoutesOptions;
 }
 
@@ -100,6 +102,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.applications) {
     routes.push(...applicationsRoutes(options.applications));
+  }
+  if (options.interviews) {
+    routes.push(...interviewsRoutes(options.interviews));
   }
   if (options.profile) {
     routes.push(...profileRoutes(options.profile));

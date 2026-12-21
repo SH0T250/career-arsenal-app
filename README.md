@@ -93,7 +93,7 @@ Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server
 ## Why local-first
 
 - **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
-- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search is a local index in an `.arsenal/` folder that this repository ignores, and it can always be rebuilt from the files.
+- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search lives in an `.arsenal/` folder that this repository ignores: the applications index rebuilds automatically from your files, while app-owned records like Interviews are stored in `.arsenal/arsenal.db`. Back up that file with your workspace, and stop War Room before copying it so recent changes are written into the file.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
 - **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up, and they send nothing to a hosted service.
 - **Keep it private.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in `.gitignore`, but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
@@ -161,7 +161,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. The Overview page has shipped. Next up is editing application status and notes from the Applications page. After that come profile tabs, interviews, job leads, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+Career Arsenal is built one small pull request at a time. The Overview page, editing application status and notes from the Applications page, and the Profile tabs page have shipped, and the Interviews page has shipped. Next up come job leads, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 

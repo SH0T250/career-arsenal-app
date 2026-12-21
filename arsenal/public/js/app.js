@@ -11,6 +11,7 @@ import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
+import { mountInterviews } from "./pages/interviews.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -206,6 +207,15 @@ function mountPage(parsed) {
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
       canLeave: () => (controller.canLeave ? controller.canLeave() : true),
+    };
+  }
+  if (parsed.page === "interviews") {
+    const controller = mountInterviews(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "interviews",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
     };
   }
   if (parsed.page === "profile") {

@@ -1,0 +1,615 @@
+/* War Room Interviews page. Uses tokens.css variables only so all 6 accents hold >= 4.5:1 contrast. */
+
+.interviews-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.interviews-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.interviews-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.interviews-heading {
+  margin: 0;
+  font-size: var(--text-display);
+  line-height: 1.2;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.interviews-subtitle {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--muted);
+}
+
+.interviews-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.iv-action-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--gold);
+  background: var(--surface);
+  color: var(--gold);
+}
+
+.iv-action-error[hidden] {
+  display: none;
+}
+
+.iv-action-error-text {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Summary KPI tiles */
+.iv-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.iv-kpi {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.iv-kpi-accent {
+  border-color: var(--accent);
+}
+
+.iv-kpi-gold {
+  border-color: var(--gold);
+}
+
+.iv-kpi-label {
+  margin: 0;
+  font-size: var(--text-small);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.iv-kpi-value {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.iv-kpi-meta {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* Panels */
+.iv-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.iv-panel-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.iv-panel-title {
+  margin: 0;
+  font-size: var(--text-title);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.iv-panel-hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.iv-empty-copy {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--muted);
+}
+
+.iv-empty-hero {
+  align-items: flex-start;
+  padding: var(--space-6);
+}
+
+.iv-error-panel {
+  border-color: var(--gold);
+  align-items: flex-start;
+}
+
+/* Two-week calendar */
+.iv-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.iv-cal-day {
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  min-height: 96px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.iv-cal-day-today {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.iv-cal-day-head {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink);
+  font-family: inherit;
+}
+
+.iv-cal-day-head:hover .iv-cal-date {
+  color: var(--accent);
+}
+
+.iv-cal-weekday {
+  font-size: var(--text-small);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.iv-cal-date {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.iv-cal-events {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.iv-cal-chip {
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  padding: 4px 6px;
+  font-size: var(--text-small);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+
+.iv-cal-chip-interview {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.iv-cal-chip-followup {
+  background: var(--surface);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.iv-cal-empty {
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+
+/* Lists & cards */
+.iv-lists-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.iv-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.iv-card {
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.iv-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.iv-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1;
+}
+
+.iv-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.iv-card-company {
+  margin: 0;
+  font-size: var(--text-title);
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.iv-card-role {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.iv-card-meta {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.iv-card-followup-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--gold);
+}
+
+.iv-app-link {
+  align-self: flex-start;
+  font-size: 0.875rem;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.iv-card-notes {
+  margin: var(--space-1) 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.iv-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* Pills */
+.iv-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  padding: 2px 10px;
+  font-size: var(--text-small);
+  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.iv-pill-round {
+  color: var(--muted);
+}
+
+.iv-outcome-scheduled {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.iv-outcome-awaiting_outcome {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.iv-outcome-passed {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.iv-outcome-rejected,
+.iv-outcome-cancelled {
+  color: var(--muted);
+  border-color: var(--line-strong);
+}
+
+.iv-pill-overdue {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.iv-pill-followup {
+  border-color: var(--violet);
+  color: var(--violet);
+}
+
+/* Buttons */
+.iv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-sm);
+  padding: 10px 16px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-family: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+  line-height: 1.2;
+}
+
+.iv-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.iv-btn-sm {
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+}
+
+.iv-btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.iv-btn-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.iv-btn-ghost {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+.iv-btn-ghost:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.iv-btn-danger {
+  background: var(--surface);
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+/* Modal dialog */
+.iv-dialog {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--faint);
+  border-radius: var(--radius-xl);
+  padding: 0;
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  box-shadow: var(--shadow-raised);
+}
+
+.iv-dialog::backdrop {
+  background: rgb(4 8 10 / 78%);
+}
+
+.iv-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6);
+}
+
+.iv-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.iv-dialog-title {
+  margin: 0;
+  font-size: var(--text-title);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.iv-icon-close {
+  background: var(--surface-raised);
+  color: var(--muted);
+  border: 1px solid var(--faint);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.iv-icon-close:hover {
+  color: var(--ink);
+}
+
+.iv-form-error {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--gold);
+  background: var(--surface-raised);
+  color: var(--gold);
+  font-size: 0.875rem;
+}
+
+.iv-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.iv-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.iv-field-full {
+  grid-column: 1 / -1;
+}
+
+.iv-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.iv-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--ground);
+  color: var(--ink);
+  border: 1px solid var(--faint);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  font-size: var(--text-body);
+  font-family: inherit;
+}
+
+.iv-textarea {
+  resize: vertical;
+  min-height: 92px;
+}
+
+.iv-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+@media (max-width: 960px) {
+  .iv-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .iv-calendar-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .iv-summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .iv-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .iv-form {
+    padding: var(--space-4);
+  }
+}
