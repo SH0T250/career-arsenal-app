@@ -265,18 +265,17 @@ export function listInterviews(
       past.push(item);
     }
 
-    const isTerminal =
-      item.outcome === "passed" || item.outcome === "rejected" || item.outcome === "cancelled";
+    const isClosedWithoutFollowUp = item.outcome === "rejected" || item.outcome === "cancelled";
 
-    if (!isTerminal) {
-      if (item.followUpDate !== null) {
-        followUps.push({
-          interview: item,
-          dueDate: item.followUpDate,
-          overdue: item.followUpDate < today,
-          reason: "follow_up_date",
-        });
-      } else if (item.outcome === "awaiting_outcome") {
+    if (!isClosedWithoutFollowUp && item.followUpDate !== null) {
+      followUps.push({
+        interview: item,
+        dueDate: item.followUpDate,
+        overdue: item.followUpDate < today,
+        reason: "follow_up_date",
+      });
+    } else if (!isClosedWithoutFollowUp && item.outcome !== "passed") {
+      if (item.outcome === "awaiting_outcome") {
         followUps.push({
           interview: item,
           dueDate: item.interviewDate,

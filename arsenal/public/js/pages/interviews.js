@@ -491,13 +491,24 @@ export function mountInterviews(doc) {
     event.preventDefault();
     if (!isMutating) closeDialog(true);
   });
+  let pointerDownOnBackdrop = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerDownOnBackdrop = event.target === dialog;
+  });
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && !isMutating) closeDialog(true);
+    const startedOnBackdrop = pointerDownOnBackdrop;
+    pointerDownOnBackdrop = false;
+    if (startedOnBackdrop && event.target === dialog && !isMutating) closeDialog(true);
   });
 
   dialogForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (isMutating || destroyed) return;
+    if (durationInput.validity.badInput) {
+      setDialogError("Duration must be a whole number between 5 and 480 minutes.");
+      durationInput.focus();
+      return;
+    }
 
     const checked = validateInterviewForm({
       applicationId: appSelect.value,
@@ -549,7 +560,7 @@ export function mountInterviews(doc) {
       });
       if (!response.ok) {
         const err = await readApiError(response, "Could not save interview.");
-        if (response.status === 409 && target !== null) {
+        if ((response.status === 409 || response.status === 404) && target !== null) {
           await loadData({ background: true });
           const latest = currentPayload?.interviews.find((item) => item.id === target.id) ?? null;
           if (latest !== null) {
@@ -559,6 +570,7 @@ export function mountInterviews(doc) {
             );
           } else {
             editingRecord = null;
+            dialogTitle.textContent = "Add interview";
             saveBtn.textContent = "Add interview";
             setDialogError(
               "This interview was deleted in another tab. Click Add interview to save a new copy, or Cancel to close.",
@@ -809,6 +821,7 @@ export function mountInterviews(doc) {
     if (record.linkedApplication) {
       const appLink = doc.createElement("a");
       appLink.className = "iv-app-link";
+      appLink.dataset.focusId = `app-link:${cardKey}`;
       appLink.href = hashForApplication(record.linkedApplication.id);
       appLink.textContent = `Linked application #${record.linkedApplication.num} (${record.linkedApplication.status})`;
       main.append(appLink);
@@ -823,19 +836,24 @@ export function mountInterviews(doc) {
 
     const actions = el(doc, "div", "iv-card-actions");
     if (record.meetingUrl) {
-      actions.append(
-        externalLink(doc, record.meetingUrl, "Join meeting", "iv-btn iv-btn-primary iv-btn-sm"),
+      const meetLink = externalLink(
+        doc,
+        record.meetingUrl,
+        "Join meeting",
+        "iv-btn iv-btn-primary iv-btn-sm",
       );
+      meetLink.dataset.focusId = `meet-link:${cardKey}`;
+      actions.append(meetLink);
     }
     if (record.calendarUrl) {
-      actions.append(
-        externalLink(
-          doc,
-          record.calendarUrl,
-          "Open in Calendar",
-          "iv-btn iv-btn-secondary iv-btn-sm",
-        ),
+      const calLink = externalLink(
+        doc,
+        record.calendarUrl,
+        "Open in Calendar",
+        "iv-btn iv-btn-secondary iv-btn-sm",
       );
+      calLink.dataset.focusId = `cal-link:${cardKey}`;
+      actions.append(calLink);
     }
 
     const editBtn = doc.createElement("button");

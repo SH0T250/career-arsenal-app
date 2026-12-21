@@ -24,7 +24,7 @@ const demoDir = join(repoRoot, "demo");
 
 const LOCAL_URL = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//;
 
-async function startIsolatedInterviewsServer() {
+async function startIsolatedInterviewsServer(options: { now?: () => Date } = {}) {
   const base = mkdtempSync(join(tmpdir(), "arsenal-e2e-interviews-"));
   const dataRoot = join(base, "workspace");
   mkdirSync(join(dataRoot, "data"), { recursive: true });
@@ -42,7 +42,7 @@ async function startIsolatedInterviewsServer() {
     routes: appRoutes(repoRoot, {
       liveHub,
       applications: { db: wsDb.db },
-      interviews: { db: wsDb.db, liveHub },
+      interviews: { db: wsDb.db, liveHub, ...(options.now ? { now: options.now } : {}) },
       getStatus: () => ({
         ok: true,
         live: !liveHub.closed,
@@ -199,7 +199,8 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
 test("renders populated long-text cards at mobile 390x844 with zero horizontal overflow", async ({
   page,
 }) => {
-  const isolated = await startIsolatedInterviewsServer();
+  const fixedNow = () => new Date(2026, 11, 21, 10, 0, 0);
+  const isolated = await startIsolatedInterviewsServer({ now: fixedNow });
   try {
     createInterview(
       isolated.db,
@@ -207,10 +208,11 @@ test("renders populated long-text cards at mobile 390x844 with zero horizontal o
         company: "VeryLongUnbrokenCompanyNameWithoutSpacesForMobileWrappingCheckInc",
         role: "PrincipalImplementationAndOperationsProgramLeadWithoutSpaces",
         round: "TechnicalArchitectureDeepDivePanelRoundWithoutSpaces",
-        interviewDate: formatLocalDate(new Date()),
-        interviewTime: "23:50",
+        interviewDate: formatLocalDate(fixedNow()),
+        interviewTime: "15:00",
         location: "RemoteVideoConferenceRoomLinkWithoutSpacesAtAll",
       }),
+      { now: fixedNow },
     );
 
     await page.setViewportSize({ width: 390, height: 844 });
