@@ -11,15 +11,23 @@ import {
 } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: Overview, Applications, Interviews, Profile, and Settings", () => {
+  it("lists only the pages that exist: Overview, Applications, Interviews, Job leads, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "Overview"],
       ["applications", "Applications"],
       ["interviews", "Interviews"],
+      ["leads", "Job leads"],
       ["profile", "Profile"],
       ["settings", "Settings"],
     ]);
-    expect(pageIds()).toEqual(["overview", "applications", "interviews", "profile", "settings"]);
+    expect(pageIds()).toEqual([
+      "overview",
+      "applications",
+      "interviews",
+      "leads",
+      "profile",
+      "settings",
+    ]);
   });
 
   it("has unique ids, a default that is listed, and frozen entries", () => {
@@ -43,6 +51,8 @@ describe("hash router", () => {
     ["applications", "applications"],
     ["#interviews", "interviews"],
     ["interviews", "interviews"],
+    ["#leads", "leads"],
+    ["leads", "leads"],
     ["#profile", "profile"],
     ["profile", "profile"],
     ["#settings", "settings"],
@@ -115,6 +125,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications",
     });
     expect(parseRoute("#applications/", known, DEFAULT_PAGE)).toEqual({
@@ -122,6 +133,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications",
     });
     expect(parseRoute("#applications/3", known, DEFAULT_PAGE)).toEqual({
@@ -129,6 +141,7 @@ describe("hash router", () => {
       detailId: "3",
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications/3",
     });
     expect(parseRoute("#applications/3~abcdef012345", known, DEFAULT_PAGE)).toEqual({
@@ -136,6 +149,7 @@ describe("hash router", () => {
       detailId: "3~abcdef012345",
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications/3~abcdef012345",
     });
     expect(parseRoute("#applications/not-a-number", known, DEFAULT_PAGE)).toEqual({
@@ -143,6 +157,7 @@ describe("hash router", () => {
       detailId: "not-a-number",
       invalidDetail: true,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications/not-a-number",
     });
     expect(parseRoute("#applications/0", known, DEFAULT_PAGE)).toEqual({
@@ -150,6 +165,7 @@ describe("hash router", () => {
       detailId: "0",
       invalidDetail: true,
       profileTab: null,
+      leadsTab: null,
       hash: "#applications/0",
     });
     expect(parseRoute("#applications/1/nested", known, DEFAULT_PAGE)).toEqual({
@@ -157,6 +173,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#overview",
     });
     expect(parseRoute("#overview/3", known, DEFAULT_PAGE)).toEqual({
@@ -164,6 +181,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: null,
+      leadsTab: null,
       hash: "#overview",
     });
     expect(parseRoute(`#applications/${"1".repeat(MAX_HASH_LENGTH)}`, known, DEFAULT_PAGE)).toEqual(
@@ -172,6 +190,7 @@ describe("hash router", () => {
         detailId: null,
         invalidDetail: false,
         profileTab: null,
+        leadsTab: null,
         hash: "#overview",
       },
     );
@@ -183,6 +202,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "summary",
+      leadsTab: null,
       hash: "#profile",
     });
     expect(parseRoute("#profile/summary", known, DEFAULT_PAGE)).toEqual({
@@ -190,6 +210,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "summary",
+      leadsTab: null,
       hash: "#profile",
     });
     expect(parseRoute("#profile/cv", known, DEFAULT_PAGE)).toEqual({
@@ -197,6 +218,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "cv",
+      leadsTab: null,
       hash: "#profile/cv",
     });
     expect(parseRoute("#profile/narrative", known, DEFAULT_PAGE)).toEqual({
@@ -204,6 +226,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "narrative",
+      leadsTab: null,
       hash: "#profile/narrative",
     });
     expect(parseRoute("#profile/brief", known, DEFAULT_PAGE)).toEqual({
@@ -211,6 +234,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "brief",
+      leadsTab: null,
       hash: "#profile/brief",
     });
     expect(parseRoute("#profile/unknown", known, DEFAULT_PAGE)).toEqual({
@@ -218,6 +242,7 @@ describe("hash router", () => {
       detailId: null,
       invalidDetail: false,
       profileTab: "summary",
+      leadsTab: null,
       hash: "#profile",
     });
   });

@@ -161,7 +161,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. The Overview page, editing application status and notes from the Applications page, and the Profile tabs page have shipped, and the Interviews page has shipped. Next up come job leads, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+Career Arsenal is built one small pull request at a time. The Overview page, editing application status and notes from the Applications page, the Profile tabs page, the Interviews page, and the Job leads inbox have shipped. Next up come email sweep, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 
