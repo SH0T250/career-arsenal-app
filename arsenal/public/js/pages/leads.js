@@ -200,10 +200,6 @@ export function mountLeads(doc, options = {}) {
   }
 
   /**
-   * Attaches safe backdrop dismissal (both mousedown and click must target the dialog itself).
-   * @param {HTMLDialogElement} dialog
-   */
-  /**
    * @param {HTMLDialogElement} dialog
    * @param {MouseEvent} event
    * @returns {boolean}
@@ -220,6 +216,7 @@ export function mountLeads(doc, options = {}) {
   }
 
   /**
+   * Attaches safe backdrop dismissal: mousedown, mouseup, and click must all land outside the dialog bounds.
    * @param {HTMLDialogElement} dialog
    */
   function wireDialogDismissal(dialog) {
@@ -246,7 +243,7 @@ export function mountLeads(doc, options = {}) {
   }
 
   /**
-   * @param {{ background: boolean; preserveSearchFocus?: boolean; restoreFocusId?: string | null }} opts
+   * @param {{ background: boolean; preserveSearchFocus?: boolean; restoreFocusId?: string | null | undefined }} opts
    */
   async function loadData(opts) {
     if (destroyed) return;
@@ -695,9 +692,13 @@ export function mountLeads(doc, options = {}) {
           options.onNavigateHash?.(hashForLeadTab(activeTab));
         }
         const savedFocusId = existing ? `edit:${existing.id}` : dialogTriggerFocusId;
-        closeActiveDialog({ skipFocus: true });
+        const stillThisDialog = activeDialog === dialog;
+        if (stillThisDialog) closeActiveDialog({ skipFocus: true });
         announce(existing ? `Updated ${company} lead.` : `Added ${company} lead.`);
-        await loadData({ background: false, restoreFocusId: savedFocusId });
+        await loadData({
+          background: !stillThisDialog,
+          restoreFocusId: stillThisDialog ? savedFocusId : undefined,
+        });
       } catch {
         errorBanner.textContent = "Could not reach the local server to save this lead.";
         errorBanner.hidden = false;
@@ -845,9 +846,13 @@ export function mountLeads(doc, options = {}) {
         }
         isMutating = false;
         const savedRegionFocusId = dialogTriggerFocusId;
-        closeActiveDialog({ skipFocus: true });
+        const stillThisDialog = activeDialog === dialog;
+        if (stillThisDialog) closeActiveDialog({ skipFocus: true });
         announce("Updated on-site region filter.");
-        await loadData({ background: false, restoreFocusId: savedRegionFocusId });
+        await loadData({
+          background: !stillThisDialog,
+          restoreFocusId: stillThisDialog ? savedRegionFocusId : undefined,
+        });
       } catch {
         errorBanner.textContent = "Could not reach the local server to save the region.";
         errorBanner.hidden = false;
@@ -965,6 +970,7 @@ export function mountLeads(doc, options = {}) {
     if (safeUrl) {
       const link = doc.createElement("a");
       link.className = "ld-card-link";
+      link.dataset.focusId = `title:${lead.id}`;
       link.href = safeUrl;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -1024,6 +1030,7 @@ export function mountLeads(doc, options = {}) {
       const readBtn = doc.createElement("button");
       readBtn.type = "button";
       readBtn.className = "ld-btn ld-btn-sm";
+      readBtn.dataset.focusId = `read:${lead.id}`;
       readBtn.textContent = lead.unread ? "Mark read" : "Mark unread";
       readBtn.addEventListener("click", () =>
         runTriage(
@@ -1041,6 +1048,7 @@ export function mountLeads(doc, options = {}) {
       const saveBtn = doc.createElement("button");
       saveBtn.type = "button";
       saveBtn.className = "ld-btn ld-btn-sm ld-btn-accent";
+      saveBtn.dataset.focusId = `save:${lead.id}`;
       saveBtn.textContent = "Save";
       saveBtn.addEventListener("click", () =>
         runTriage(lead, { status: "saved" }, `Saved ${lead.company} lead.`),
@@ -1052,6 +1060,7 @@ export function mountLeads(doc, options = {}) {
       const appliedBtn = doc.createElement("button");
       appliedBtn.type = "button";
       appliedBtn.className = "ld-btn ld-btn-sm";
+      appliedBtn.dataset.focusId = `applied:${lead.id}`;
       appliedBtn.textContent = "Mark applied";
       appliedBtn.addEventListener("click", () =>
         runTriage(lead, { status: "applied" }, `Marked ${lead.company} lead as applied.`),
@@ -1062,6 +1071,7 @@ export function mountLeads(doc, options = {}) {
     const dismissBtn = doc.createElement("button");
     dismissBtn.type = "button";
     dismissBtn.className = "ld-btn ld-btn-sm";
+    dismissBtn.dataset.focusId = `dismiss:${lead.id}`;
     dismissBtn.textContent = isDismissed ? "Restore" : "Dismiss";
     dismissBtn.addEventListener("click", () =>
       runTriage(
@@ -1093,16 +1103,19 @@ export function mountLeads(doc, options = {}) {
       const cancelDelBtn = doc.createElement("button");
       cancelDelBtn.type = "button";
       cancelDelBtn.className = "ld-btn ld-btn-sm";
+      cancelDelBtn.dataset.focusId = `cancel-del:${lead.id}`;
       cancelDelBtn.textContent = "Cancel";
       cancelDelBtn.addEventListener("click", () => {
         pendingDelete = null;
         render();
+        restoreFocus(`del:${lead.id}`);
       });
       actions.append(confirmBtn, cancelDelBtn);
     } else {
       const delBtn = doc.createElement("button");
       delBtn.type = "button";
       delBtn.className = "ld-btn ld-btn-sm ld-btn-danger-ghost";
+      delBtn.dataset.focusId = `del:${lead.id}`;
       delBtn.textContent = "Delete";
       delBtn.addEventListener("click", () => {
         pendingDelete = { id: lead.id, version: lead.version, company: lead.company };
@@ -1115,6 +1128,7 @@ export function mountLeads(doc, options = {}) {
     if (safeUrl) {
       const extLink = doc.createElement("a");
       extLink.className = "ld-btn ld-btn-sm";
+      extLink.dataset.focusId = `link:${lead.id}`;
       extLink.href = safeUrl;
       extLink.target = "_blank";
       extLink.rel = "noopener noreferrer";
@@ -1188,6 +1202,7 @@ export function mountLeads(doc, options = {}) {
       const dismissErr = doc.createElement("button");
       dismissErr.type = "button";
       dismissErr.className = "ld-btn ld-btn-sm";
+      dismissErr.dataset.focusId = "error-dismiss";
       dismissErr.textContent = "Dismiss";
       dismissErr.addEventListener("click", () => setActionError(null));
       banner.append(dismissErr);
@@ -1215,6 +1230,7 @@ export function mountLeads(doc, options = {}) {
       const retryBtn = doc.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "ld-btn ld-btn-primary";
+      retryBtn.dataset.focusId = "retry";
       retryBtn.textContent = "Try again";
       retryBtn.addEventListener("click", () => void loadData({ background: false }));
       box.append(retryBtn);
@@ -1308,6 +1324,7 @@ export function mountLeads(doc, options = {}) {
     const dismissedBtn = doc.createElement("button");
     dismissedBtn.type = "button";
     dismissedBtn.className = "ld-fchip";
+    dismissedBtn.dataset.focusId = "chip-dismissed";
     dismissedBtn.setAttribute("aria-pressed", String(showDismissed));
     dismissedBtn.textContent = "Show dismissed";
     dismissedBtn.addEventListener("click", () => {
@@ -1364,6 +1381,7 @@ export function mountLeads(doc, options = {}) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "ld-fchip";
+        chip.dataset.focusId = `chip-lane:${laneKey}`;
         chip.setAttribute("aria-pressed", String(activeLanes.has(laneKey)));
         chip.append(
           el(doc, "span", "", label),
@@ -1380,6 +1398,7 @@ export function mountLeads(doc, options = {}) {
       const remoteBtn = doc.createElement("button");
       remoteBtn.type = "button";
       remoteBtn.className = "ld-fchip";
+      remoteBtn.dataset.focusId = "chip-remote";
       remoteBtn.setAttribute("aria-pressed", String(remoteOnly));
       remoteBtn.textContent = "Remote only";
       remoteBtn.addEventListener("click", () => {
@@ -1451,6 +1470,7 @@ export function mountLeads(doc, options = {}) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "ld-fchip";
+        chip.dataset.focusId = `chip-messages:${key}`;
         chip.setAttribute("aria-pressed", String(messagesFilter === key));
         chip.append(el(doc, "span", "", label), el(doc, "span", "ld-fchip-n", String(counts[key])));
         chip.addEventListener("click", () => {
@@ -1517,6 +1537,7 @@ export function mountLeads(doc, options = {}) {
         const regToggle = doc.createElement("button");
         regToggle.type = "button";
         regToggle.className = "ld-fchip";
+        regToggle.dataset.focusId = "chip-region-only";
         regToggle.setAttribute("aria-pressed", String(onsiteRegionOnly));
         regToggle.textContent = "Only matching region";
         regToggle.addEventListener("click", () => {
@@ -1562,6 +1583,7 @@ export function mountLeads(doc, options = {}) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "ld-fchip";
+        chip.dataset.focusId = `chip-source:${key}`;
         chip.setAttribute("aria-pressed", String(onsiteSourceFilter === key));
         chip.append(
           el(doc, "span", "", label),

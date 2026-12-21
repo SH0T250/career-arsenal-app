@@ -71,6 +71,38 @@ function escapeRegExp(value: string): string {
 }
 
 /**
+ * Work mode words. An uppercase two-letter code right after one of these, and followed by a
+ * lowercase word, reads as the English word "or" (for example "Remote OR hybrid"), not a state.
+ */
+const MODE_WORD_BEFORE_RE =
+  /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|fully|flexible|either)\s+$/i;
+
+/**
+ * Finds an uppercase two-letter state code in a location part.
+ * The code must be bounded by the start, whitespace, or , ( / - on the left and by the end,
+ * whitespace, or , ) . ! - / on the right. A code that follows a work mode word (or starts the
+ * part) and is followed by a lowercase word is skipped, so "Remote OR hybrid" does not match OR.
+ * @param {string} part
+ * @param {string} upper
+ * @returns {boolean}
+ */
+function upperStateCodeMatches(part: string, upper: string): boolean {
+  const re = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?=$|[\\s,).!\\-/])`, "g");
+  let match = re.exec(part);
+  while (match !== null) {
+    const start = match.index + match[0].length - upper.length;
+    const before = part.slice(0, start);
+    const after = part.slice(start + upper.length);
+    const spacedBefore = start === 0 || /\s$/.test(before);
+    const conjunction =
+      spacedBefore && /^\s+[a-z]/.test(after) && (start === 0 || MODE_WORD_BEFORE_RE.test(before));
+    if (!conjunction) return true;
+    match = re.exec(part);
+  }
+  return false;
+}
+
+/**
  * Matches a lead's location or region field against configured region terms.
  * Empty term list matches every lead. Two-letter state/region codes require
  * either uppercase word boundaries or a preceding comma so ordinary words like
@@ -101,12 +133,11 @@ export function matchesRegionTerms(
     }
     if (/^[a-z]{2}$/i.test(term)) {
       const upper = term.toUpperCase();
-      const upperRe = new RegExp(
-        `(?:^|[\\s,(/\\-])${escapeRegExp(upper)}(?=$|[\\s,).!\\-/](?!\\s*[a-z]))`,
-      );
       // After a comma, allow lowercase two-letter code only when it ends the segment or is followed by punctuation/digits (not words like "Remote, or hybrid").
       const afterCommaRe = new RegExp(`,\\s*${escaped}(?:$|\\s*(?:[0-9]{5}|[,).!\\-/]|$))`, "i");
-      if (locationParts.some((part) => upperRe.test(part) || afterCommaRe.test(part))) {
+      if (
+        locationParts.some((part) => upperStateCodeMatches(part, upper) || afterCommaRe.test(part))
+      ) {
         return true;
       }
       continue;

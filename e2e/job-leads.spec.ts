@@ -244,3 +244,53 @@ test("mobile 390px bottom dock and Job leads page render with zero horizontal ov
     await srv.close();
   }
 });
+
+test("keeps keyboard focus on lead controls and filter chips across a Refresh redraw", async ({
+  page,
+}) => {
+  const srv = await startIsolatedLeadsServer();
+  try {
+    createLead(
+      srv.db,
+      leadCreateSchema.parse({
+        kind: "posting",
+        company: "Northwind Grid",
+        role: "Implementation Manager",
+        location: "Remote (US)",
+        lane: "career_track",
+        remoteOk: true,
+      }),
+    );
+    await page.goto(`${srv.url}/#leads`);
+    const card = page.locator(".ld-card", { hasText: "Northwind Grid" });
+    await expect(card).toBeVisible();
+
+    const refreshAndWait = async () => {
+      const done = page.waitForResponse((res) => res.url().endsWith("/api/leads"));
+      await page.locator("#refresh-button").evaluate((btn) => (btn as HTMLButtonElement).click());
+      await done;
+      await page.waitForTimeout(150);
+    };
+
+    for (const name of ["Remote only", "Show dismissed"]) {
+      const chip = page.getByRole("button", { name, exact: true });
+      await chip.focus();
+      await refreshAndWait();
+      await expect(page.getByRole("button", { name, exact: true })).toBeFocused();
+    }
+
+    await card.getByRole("button", { name: "Delete", exact: true }).focus();
+    await refreshAndWait();
+    await expect(card.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
+
+    // Inline Delete moves focus to Confirm delete, and Cancel returns it to Delete.
+    await page.keyboard.press("Enter");
+    await expect(card.getByRole("button", { name: "Confirm delete" })).toBeFocused();
+    await card.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(card.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
+    expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
+  } finally {
+    await srv.close();
+  }
+});

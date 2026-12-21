@@ -84,6 +84,14 @@ describe("leads-model", () => {
       ["Bend, or 97701", "", ["OR"], true],
       ["Remote OR hybrid", "", ["OR"], false],
       ["Seattle, WA!", "", ["WA"], true],
+      // Round-3 review: valid state codes followed by lowercase words must keep matching.
+      ["Seattle, WA metro area", "", ["WA"], true],
+      ["Seattle WA, hybrid", "", ["WA"], true],
+      ["Salem OR, remote ok", "", ["OR"], true],
+      ["Seattle WA metro", "", ["WA"], true],
+      ["Bend, OR area", "", ["OR"], true],
+      ["Remote, OR hybrid", "", ["OR"], true],
+      ["Hybrid OR remote", "", ["OR"], false],
     ];
     for (const [loc, reg, terms, expected] of parityCases) {
       expect(matchesRegionTerms(loc, reg, terms), `client: ${loc} / ${reg}`).toBe(expected);
