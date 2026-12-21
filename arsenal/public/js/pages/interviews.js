@@ -2,7 +2,7 @@
 
 /**
  * War Room Interviews page: summary KPI tiles, two-week calendar,
- * Upcoming / Follow-ups / Past lists, and an accessible Add/Edit dialog.
+ * Upcoming / Follow-ups / Past and closed lists, and an accessible Add/Edit dialog.
  * Every element is built with DOM APIs and textContent (zero raw HTML strings, zero inline styles).
  */
 
@@ -104,6 +104,7 @@ export function mountInterviews(doc) {
   const titleWrap = el(doc, "div", "interviews-title-wrap");
   const heading = el(doc, "h1", "interviews-heading", "Interviews");
   heading.id = "interviews-heading";
+  heading.tabIndex = -1;
   const subtitle = el(
     doc,
     "p",
@@ -116,14 +117,29 @@ export function mountInterviews(doc) {
   addButton.type = "button";
   addButton.className = "iv-btn iv-btn-primary";
   addButton.textContent = "Add interview";
+  addButton.dataset.focusId = "header-add";
   header.append(titleWrap, addButton);
 
   const statusLive = el(doc, "p", "sr-only");
   statusLive.setAttribute("role", "status");
   statusLive.setAttribute("aria-live", "polite");
 
+  const actionErrorBanner = el(doc, "div", "iv-action-error");
+  actionErrorBanner.setAttribute("role", "alert");
+  actionErrorBanner.hidden = true;
+  const actionErrorText = el(doc, "p", "iv-action-error-text");
+  const actionErrorDismiss = doc.createElement("button");
+  actionErrorDismiss.type = "button";
+  actionErrorDismiss.className = "iv-btn iv-btn-secondary iv-btn-sm";
+  actionErrorDismiss.textContent = "Dismiss";
+  actionErrorDismiss.addEventListener("click", () => {
+    actionErrorBanner.hidden = true;
+    actionErrorText.textContent = "";
+  });
+  actionErrorBanner.append(actionErrorText, actionErrorDismiss);
+
   const bodyHost = el(doc, "div", "interviews-body");
-  root.append(header, statusLive, bodyHost);
+  root.append(header, statusLive, actionErrorBanner, bodyHost);
 
   // Accessible modal dialog for Add / Edit.
   const dialog = doc.createElement("dialog");
@@ -138,10 +154,10 @@ export function mountInterviews(doc) {
   let loadSeq = 0;
   let destroyed = false;
   let isMutating = false;
+  /** @type {{ cardKey: string; id: string; version: number } | null} */
+  let pendingDelete = null;
   /** @type {string | null} */
-  let pendingDeleteKey = null;
-  /** @type {HTMLElement | null} */
-  let dialogReturnFocus = null;
+  let dialogReturnFocusId = null;
   /** @type {InterviewRecord | null} */
   let editingRecord = null;
   /** @type {string} */
@@ -270,14 +286,14 @@ export function mountInterviews(doc) {
   calendarUrlInput.className = "iv-input";
   calendarUrlInput.name = "calendarUrl";
   calendarUrlInput.maxLength = 2048;
-  calendarUrlInput.placeholder = "calendar.google.com/...";
+  calendarUrlInput.placeholder = "Full https link to calendar event";
 
   const meetingUrlInput = doc.createElement("input");
   meetingUrlInput.type = "url";
   meetingUrlInput.className = "iv-input";
   meetingUrlInput.name = "meetingUrl";
   meetingUrlInput.maxLength = 2048;
-  meetingUrlInput.placeholder = "meet.google.com/...";
+  meetingUrlInput.placeholder = "Full https link to video meeting";
 
   const notesInput = doc.createElement("textarea");
   notesInput.className = "iv-input iv-textarea";
@@ -322,6 +338,17 @@ export function mountInterviews(doc) {
   }
 
   /** @param {string | null} message */
+  function setActionError(message) {
+    if (message) {
+      actionErrorText.textContent = message;
+      actionErrorBanner.hidden = false;
+    } else {
+      actionErrorText.textContent = "";
+      actionErrorBanner.hidden = true;
+    }
+  }
+
+  /** @param {string | null} message */
   function setDialogError(message) {
     if (message) {
       dialogError.textContent = message;
@@ -329,6 +356,27 @@ export function mountInterviews(doc) {
     } else {
       dialogError.textContent = "";
       dialogError.hidden = true;
+    }
+  }
+
+  /**
+   * Finds and focuses a control inside root by its stable data-focus-id,
+   * falling back to the page heading when requested.
+   * @param {string | null} focusId
+   * @param {boolean} [fallbackHeading]
+   */
+  function restoreFocusById(focusId, fallbackHeading = false) {
+    if (focusId) {
+      const candidates = root.querySelectorAll("[data-focus-id]");
+      for (const node of candidates) {
+        if (node instanceof HTMLElement && node.dataset.focusId === focusId) {
+          node.focus();
+          return;
+        }
+      }
+    }
+    if (fallbackHeading) {
+      heading.focus();
     }
   }
 
@@ -374,13 +422,14 @@ export function mountInterviews(doc) {
     }
   });
 
-  function closeDialog() {
+  /** @param {boolean} [restoreFocus] */
+  function closeDialog(restoreFocus = true) {
     if (dialog.open) dialog.close();
     editingRecord = null;
     setDialogError(null);
-    const target = dialogReturnFocus;
-    dialogReturnFocus = null;
-    if (target && target.isConnected) target.focus();
+    const focusId = dialogReturnFocusId;
+    dialogReturnFocusId = null;
+    if (restoreFocus) restoreFocusById(focusId, true);
   }
 
   /**
@@ -390,7 +439,7 @@ export function mountInterviews(doc) {
    */
   function openDialog(record, opener, prefillDate) {
     editingRecord = record;
-    dialogReturnFocus = opener;
+    dialogReturnFocusId = opener?.dataset.focusId ?? null;
     lastAutoFilledAppId = record?.applicationId ?? "";
     setDialogError(null);
 
@@ -436,14 +485,14 @@ export function mountInterviews(doc) {
   }
 
   addButton.addEventListener("click", () => openDialog(null, addButton));
-  dialogCloseBtn.addEventListener("click", () => closeDialog());
-  cancelBtn.addEventListener("click", () => closeDialog());
+  dialogCloseBtn.addEventListener("click", () => closeDialog(true));
+  cancelBtn.addEventListener("click", () => closeDialog(true));
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    if (!isMutating) closeDialog();
+    if (!isMutating) closeDialog(true);
   });
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && !isMutating) closeDialog();
+    if (event.target === dialog && !isMutating) closeDialog(true);
   });
 
   dialogForm.addEventListener("submit", async (event) => {
@@ -472,6 +521,7 @@ export function mountInterviews(doc) {
     }
 
     setDialogError(null);
+    setActionError(null);
     isMutating = true;
     saveBtn.disabled = true;
     cancelBtn.disabled = true;
@@ -484,7 +534,7 @@ export function mountInterviews(doc) {
         ? {
             ...checked.payload,
             id: target.id,
-            expectedUpdatedAt: target.updatedAt,
+            expectedVersion: target.version,
           }
         : checked.payload;
 
@@ -499,15 +549,30 @@ export function mountInterviews(doc) {
       });
       if (!response.ok) {
         const err = await readApiError(response, "Could not save interview.");
-        setDialogError(err.message);
-        if (response.status === 409) {
-          void loadData({ background: true });
+        if (response.status === 409 && target !== null) {
+          await loadData({ background: true });
+          const latest = currentPayload?.interviews.find((item) => item.id === target.id) ?? null;
+          if (latest !== null) {
+            editingRecord = latest;
+            setDialogError(
+              "This interview changed in another tab. Review your draft and click Save changes again to overwrite, or Cancel to discard.",
+            );
+          } else {
+            editingRecord = null;
+            saveBtn.textContent = "Add interview";
+            setDialogError(
+              "This interview was deleted in another tab. Click Add interview to save a new copy, or Cancel to close.",
+            );
+          }
+          return;
         }
+        setDialogError(err.message);
         return;
       }
+      const focusAfter = dialogReturnFocusId;
       announce(isEdit ? "Interview updated." : "Interview added.");
-      closeDialog();
-      await loadData({ background: false });
+      closeDialog(false);
+      await loadData({ background: false, focusId: focusAfter, fallbackHeading: true });
     } catch {
       setDialogError("Could not reach the local server. Try again.");
     } finally {
@@ -520,10 +585,12 @@ export function mountInterviews(doc) {
 
   /**
    * @param {InterviewRecord} record
+   * @param {number} expectedVersion
    */
-  async function confirmDelete(record) {
+  async function confirmDelete(record, expectedVersion) {
     if (isMutating || destroyed) return;
     isMutating = true;
+    setActionError(null);
     try {
       const response = await fetch("/api/interviews", {
         method: "DELETE",
@@ -533,20 +600,24 @@ export function mountInterviews(doc) {
         },
         body: JSON.stringify({
           id: record.id,
-          expectedUpdatedAt: record.updatedAt,
+          expectedVersion,
         }),
       });
       if (!response.ok) {
         const err = await readApiError(response, "Could not delete interview.");
+        pendingDelete = null;
+        setActionError(err.message);
         announce(err.message);
         await loadData({ background: false });
         return;
       }
-      pendingDeleteKey = null;
+      pendingDelete = null;
       announce(`Deleted ${record.company} interview.`);
-      await loadData({ background: false });
+      await loadData({ background: false, fallbackHeading: true });
     } catch {
-      announce("Could not reach the local server to delete the interview.");
+      const message = "Could not reach the local server to delete the interview.";
+      setActionError(message);
+      announce(message);
     } finally {
       isMutating = false;
     }
@@ -584,6 +655,13 @@ export function mountInterviews(doc) {
       ? `${next.round} on ${formatShortDate(next.interviewDate)}${next.interviewTime ? ` at ${formatTimeLabel(next.interviewTime)}` : ""}`
       : "No upcoming rounds scheduled";
 
+    const followUpMeta =
+      summary.followUpDueCount === 0
+        ? "No follow-ups due"
+        : summary.followUpDueCount === 1
+          ? "1 follow-up due"
+          : `${summary.followUpDueCount} follow-ups due`;
+
     grid.append(
       tile(
         "Upcoming",
@@ -596,9 +674,7 @@ export function mountInterviews(doc) {
       tile(
         "Awaiting outcome",
         String(summary.awaitingOutcomeCount),
-        summary.followUpDueCount > 0
-          ? `${summary.followUpDueCount} follow-up due`
-          : "No overdue follow-ups",
+        followUpMeta,
         summary.awaitingOutcomeCount > 0 ? "gold" : undefined,
       ),
     );
@@ -630,17 +706,16 @@ export function mountInterviews(doc) {
       cell.dataset.date = day.date;
 
       const info = formatCalendarHeader(day.date);
+      const visibleDateLabel = day.isToday
+        ? `${info.month} ${info.dayNum} (Today)`
+        : `${info.month} ${info.dayNum}`;
       const dayBtn = doc.createElement("button");
       dayBtn.type = "button";
       dayBtn.className = "iv-cal-day-head";
-      dayBtn.setAttribute("aria-label", `Add interview on ${formatShortDate(day.date)}`);
+      dayBtn.dataset.focusId = `cal-day:${day.date}`;
+      dayBtn.setAttribute("aria-label", `${info.weekday} ${visibleDateLabel}, add interview`);
       const wk = el(doc, "span", "iv-cal-weekday", info.weekday);
-      const num = el(
-        doc,
-        "span",
-        "iv-cal-date",
-        day.isToday ? `${info.month} ${info.dayNum} (Today)` : `${info.month} ${info.dayNum}`,
-      );
+      const num = el(doc, "span", "iv-cal-date", visibleDateLabel);
       dayBtn.append(wk, num);
       dayBtn.addEventListener("click", () => openDialog(null, dayBtn, day.date));
       cell.append(dayBtn);
@@ -650,6 +725,7 @@ export function mountInterviews(doc) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "iv-cal-chip iv-cal-chip-interview";
+        chip.dataset.focusId = `cal-iv:${day.date}:${item.id}`;
         const timePart = item.interviewTime ? `${formatTimeLabel(item.interviewTime)} ` : "";
         chip.textContent = `${timePart}${item.company}`;
         chip.title = `${item.company} - ${item.round}`;
@@ -660,6 +736,7 @@ export function mountInterviews(doc) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "iv-cal-chip iv-cal-chip-followup";
+        chip.dataset.focusId = `cal-fu:${day.date}:${followUp.interview.id}`;
         chip.textContent = `Follow-up: ${followUp.interview.company}`;
         chip.addEventListener("click", () => openDialog(followUp.interview, chip));
         events.append(chip);
@@ -764,26 +841,35 @@ export function mountInterviews(doc) {
     const editBtn = doc.createElement("button");
     editBtn.type = "button";
     editBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+    editBtn.dataset.focusId = `edit:${cardKey}`;
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => openDialog(record, editBtn));
     actions.append(editBtn);
 
-    if (pendingDeleteKey === cardKey) {
+    const isArmed =
+      pendingDelete !== null &&
+      pendingDelete.cardKey === cardKey &&
+      pendingDelete.version === record.version;
+
+    if (isArmed && pendingDelete !== null) {
+      const armedVersion = pendingDelete.version;
       const confirmBtn = doc.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "iv-btn iv-btn-danger iv-btn-sm";
+      confirmBtn.dataset.focusId = `confirm-del:${cardKey}`;
       confirmBtn.textContent = "Confirm delete";
       confirmBtn.addEventListener("click", () => {
-        void confirmDelete(record);
+        void confirmDelete(record, armedVersion);
       });
 
       const cancelDeleteBtn = doc.createElement("button");
       cancelDeleteBtn.type = "button";
       cancelDeleteBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+      cancelDeleteBtn.dataset.focusId = `cancel-del:${cardKey}`;
       cancelDeleteBtn.textContent = "Cancel";
       cancelDeleteBtn.addEventListener("click", () => {
-        pendingDeleteKey = null;
-        if (currentPayload) renderPayload(currentPayload);
+        pendingDelete = null;
+        if (currentPayload) renderPayload(currentPayload, `delete:${cardKey}`, false);
       });
 
       actions.append(confirmBtn, cancelDeleteBtn);
@@ -791,12 +877,11 @@ export function mountInterviews(doc) {
       const deleteBtn = doc.createElement("button");
       deleteBtn.type = "button";
       deleteBtn.className = "iv-btn iv-btn-ghost iv-btn-sm";
+      deleteBtn.dataset.focusId = `delete:${cardKey}`;
       deleteBtn.textContent = "Delete";
       deleteBtn.addEventListener("click", () => {
-        pendingDeleteKey = cardKey;
-        if (currentPayload) renderPayload(currentPayload);
-        const confirmTarget = bodyHost.querySelector(`[data-card-key="${cardKey}"] .iv-btn-danger`);
-        if (confirmTarget instanceof HTMLButtonElement) confirmTarget.focus();
+        pendingDelete = { cardKey, id: record.id, version: record.version };
+        if (currentPayload) renderPayload(currentPayload, `confirm-del:${cardKey}`, false);
       });
       actions.append(deleteBtn);
     }
@@ -833,8 +918,18 @@ export function mountInterviews(doc) {
     return section;
   }
 
-  /** @param {InterviewsPayload} payload */
-  function renderPayload(payload) {
+  /**
+   * @param {InterviewsPayload} payload
+   * @param {string | null} [explicitFocusId]
+   * @param {boolean} [fallbackHeading]
+   */
+  function renderPayload(payload, explicitFocusId = null, fallbackHeading = false) {
+    const active = doc.activeElement;
+    const focusInsideBody =
+      !dialog.open && active instanceof HTMLElement && bodyHost.contains(active);
+    const preservedFocusId =
+      explicitFocusId ?? (focusInsideBody ? (active.dataset.focusId ?? null) : null);
+
     const fragment = doc.createDocumentFragment();
     fragment.append(renderSummary(payload));
     fragment.append(renderCalendar(payload.calendarDays));
@@ -853,6 +948,7 @@ export function mountInterviews(doc) {
       const cta = doc.createElement("button");
       cta.type = "button";
       cta.className = "iv-btn iv-btn-primary";
+      cta.dataset.focusId = "empty-add";
       cta.textContent = "Add your first interview";
       cta.addEventListener("click", () => openDialog(null, cta));
       emptyPanel.append(cta);
@@ -878,16 +974,20 @@ export function mountInterviews(doc) {
         ),
         renderListSection(
           "iv-past-heading",
-          "Past",
+          "Past and closed",
           payload.past.length,
           payload.past.map((item) => renderInterviewCard(item, "past")),
-          "No past interviews recorded yet.",
+          "No past or closed interviews recorded yet.",
         ),
       );
       fragment.append(listsWrap);
     }
 
     bodyHost.replaceChildren(fragment);
+
+    if (!dialog.open && (explicitFocusId !== null || focusInsideBody || fallbackHeading)) {
+      restoreFocusById(preservedFocusId, fallbackHeading || focusInsideBody);
+    }
   }
 
   function renderLoading() {
@@ -915,7 +1015,7 @@ export function mountInterviews(doc) {
     bodyHost.replaceChildren(panel);
   }
 
-  /** @param {{ background: boolean }} options */
+  /** @param {{ background: boolean; focusId?: string | null; fallbackHeading?: boolean }} options */
   async function loadData(options) {
     if (destroyed) return;
     if (loadController) loadController.abort();
@@ -950,14 +1050,15 @@ export function mountInterviews(doc) {
         return;
       }
       currentPayload = parsed;
-      if (
-        pendingDeleteKey !== null &&
-        !parsed.interviews.some((i) => pendingDeleteKey?.endsWith(`:${i.id}`))
-      ) {
-        pendingDeleteKey = null;
+      // Clear any armed delete if the interview was removed or edited in another tab.
+      if (pendingDelete !== null) {
+        const match = parsed.interviews.find((item) => item.id === pendingDelete?.id) ?? null;
+        if (match === null || match.version !== pendingDelete.version) {
+          pendingDelete = null;
+          announce("Interview changed in another tab; delete confirmation cancelled.");
+        }
       }
-      renderPayload(parsed);
-      // Keep the linked-application dropdown fresh if the dialog is closed.
+      renderPayload(parsed, options.focusId ?? null, options.fallbackHeading ?? false);
       if (!dialog.open) {
         populateApplicationSelect(parsed.applications, "");
       }

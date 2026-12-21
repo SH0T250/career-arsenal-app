@@ -20,6 +20,7 @@
 /**
  * @typedef {object} InterviewRecord
  * @property {string} id
+ * @property {number} version
  * @property {string | null} applicationId
  * @property {LinkedApplicationSummary | null} linkedApplication
  * @property {string} company
@@ -115,6 +116,7 @@ const VALID_OUTCOMES = new Set(OUTCOME_OPTIONS.map((item) => item.id));
 const VALID_REASONS = new Set(["follow_up_date", "awaiting_outcome", "past_scheduled"]);
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const MAX_URL_LENGTH = 2048;
 const MONTH_NAMES = [
   "Jan",
   "Feb",
@@ -158,19 +160,22 @@ export function isValidCalendarDate(value) {
 
 /**
  * Returns a safe https URL string, or null when empty or invalid.
- * Avoids any protocol literal with slashes so static source checks remain clean.
+ * Checks length both before and after URL normalization so percent-encoded
+ * Unicode URLs match the server validator.
  * @param {unknown} raw
  * @returns {string | null}
  */
 export function safeHttpsUrl(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (trimmed === "" || trimmed.length > 2048) return null;
+  if (trimmed === "" || trimmed.length > MAX_URL_LENGTH) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return null;
     if (!parsed.hostname || parsed.username !== "" || parsed.password !== "") return null;
-    return parsed.toString();
+    const normalized = parsed.toString();
+    if (normalized.length > MAX_URL_LENGTH) return null;
+    return normalized;
   } catch {
     return null;
   }
@@ -208,6 +213,9 @@ export function parseInterviewRecord(raw) {
   if (!isRecord(raw)) return null;
   if (
     typeof raw.id !== "string" ||
+    typeof raw.version !== "number" ||
+    !Number.isInteger(raw.version) ||
+    raw.version < 1 ||
     typeof raw.company !== "string" ||
     typeof raw.role !== "string" ||
     typeof raw.round !== "string" ||
@@ -240,6 +248,7 @@ export function parseInterviewRecord(raw) {
       : null;
   return {
     id: raw.id,
+    version: raw.version,
     applicationId,
     linkedApplication,
     company: raw.company,
@@ -538,7 +547,10 @@ export function validateInterviewForm(form) {
   if (rawCalendarUrl !== "") {
     calendarUrl = safeHttpsUrl(rawCalendarUrl);
     if (calendarUrl === null) {
-      return { ok: false, message: "Calendar link must be a valid https URL with no credentials." };
+      return {
+        ok: false,
+        message: "Calendar link must be a valid https URL with no credentials (max 2048 chars).",
+      };
     }
   }
 
@@ -548,7 +560,10 @@ export function validateInterviewForm(form) {
   if (rawMeetingUrl !== "") {
     meetingUrl = safeHttpsUrl(rawMeetingUrl);
     if (meetingUrl === null) {
-      return { ok: false, message: "Meeting link must be a valid https URL with no credentials." };
+      return {
+        ok: false,
+        message: "Meeting link must be a valid https URL with no credentials (max 2048 chars).",
+      };
     }
   }
 

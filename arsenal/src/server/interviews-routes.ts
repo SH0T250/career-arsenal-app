@@ -16,8 +16,8 @@ import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import { parseQueryRecord } from "./applications-routes.ts";
 import type { LiveHub } from "./events.ts";
 
-/** Maximum JSON body size for interview writes (16 KB). */
-const MAX_INTERVIEW_BODY_BYTES = 16 * 1024;
+/** Maximum JSON body size for interview writes (32 KB, fits 4000 UTF-8 chars + URLs + metadata). */
+const MAX_INTERVIEW_BODY_BYTES = 32 * 1024;
 
 export interface InterviewsRoutesOptions {
   db: Database;
@@ -61,8 +61,9 @@ function rethrowStoreError(error: unknown): never {
 /**
  * Interviews API routes backed by the local SQLite database.
  * All writes require same-origin + X-Dashboard: 1 (enforced by app.ts) plus
- * Sec-Fetch-Site: same-origin and application/json, validate with Zod, and
- * broadcast an SSE refresh so other open tabs update immediately.
+ * Sec-Fetch-Site: same-origin and application/json, validate with Zod, enforce
+ * integer version optimistic concurrency on PATCH and DELETE, and broadcast an
+ * SSE refresh so other open tabs update immediately.
  */
 export function interviewsRoutes(options: InterviewsRoutesOptions): Route[] {
   const getHandler = (req: IncomingMessage, res: ServerResponse): void => {

@@ -57,7 +57,7 @@ function writeHeaders(origin: string): Record<string, string> {
 }
 
 describe("interviews HTTP API", () => {
-  it("supports GET, POST, PATCH, and DELETE with SSE refresh broadcasts", async () => {
+  it("supports GET, POST, PATCH, DELETE, version 409 conflicts, and SSE broadcasts", async () => {
     const { server, getBroadcasts } = await bootServer();
 
     const initial = await fetch(`${server.url}/api/interviews`);
@@ -74,7 +74,7 @@ describe("interviews HTTP API", () => {
     expect(initialBody.interviews).toEqual([]);
     expect(initialBody.calendarDays).toHaveLength(14);
 
-    // POST creates an interview.
+    // POST creates an interview at version 1.
     const createdRes = await fetch(`${server.url}/api/interviews`, {
       method: "POST",
       headers: writeHeaders(server.url),
@@ -90,19 +90,19 @@ describe("interviews HTTP API", () => {
     expect(createdRes.status).toBe(201);
     const createdBody = (await createdRes.json()) as {
       ok: boolean;
-      interview: { id: string; updatedAt: string; company: string };
+      interview: { id: string; version: number; company: string };
     };
     expect(createdBody.ok).toBe(true);
-    expect(createdBody.interview.company).toBe("Northwind Labs");
+    expect(createdBody.interview.version).toBe(1);
     expect(getBroadcasts()).toBe(1);
 
-    // PATCH updates the interview.
+    // PATCH updates to version 2.
     const patchRes = await fetch(`${server.url}/api/interviews`, {
       method: "PATCH",
       headers: writeHeaders(server.url),
       body: JSON.stringify({
         id: createdBody.interview.id,
-        expectedUpdatedAt: createdBody.interview.updatedAt,
+        expectedVersion: 1,
         company: "Northwind Labs",
         role: "Senior PM",
         round: "Final Panel",
@@ -114,18 +114,44 @@ describe("interviews HTTP API", () => {
     expect(patchRes.status).toBe(200);
     const patchBody = (await patchRes.json()) as {
       ok: boolean;
-      interview: { id: string; round: string; updatedAt: string };
+      interview: { id: string; round: string; version: number };
     };
-    expect(patchBody.interview.round).toBe("Final Panel");
+    expect(patchBody.interview.version).toBe(2);
     expect(getBroadcasts()).toBe(2);
 
-    // DELETE removes the interview.
+    // Stale PATCH with version 1 returns 409 Conflict.
+    const stalePatch = await fetch(`${server.url}/api/interviews`, {
+      method: "PATCH",
+      headers: writeHeaders(server.url),
+      body: JSON.stringify({
+        id: createdBody.interview.id,
+        expectedVersion: 1,
+        company: "Northwind Labs",
+        role: "Senior PM",
+        round: "Stale",
+        interviewDate: "2026-12-24",
+      }),
+    });
+    expect(stalePatch.status).toBe(409);
+
+    // Stale DELETE with version 1 returns 409 Conflict.
+    const staleDel = await fetch(`${server.url}/api/interviews`, {
+      method: "DELETE",
+      headers: writeHeaders(server.url),
+      body: JSON.stringify({
+        id: createdBody.interview.id,
+        expectedVersion: 1,
+      }),
+    });
+    expect(staleDel.status).toBe(409);
+
+    // DELETE with version 2 succeeds.
     const delRes = await fetch(`${server.url}/api/interviews`, {
       method: "DELETE",
       headers: writeHeaders(server.url),
       body: JSON.stringify({
         id: createdBody.interview.id,
-        expectedUpdatedAt: patchBody.interview.updatedAt,
+        expectedVersion: 2,
       }),
     });
     expect(delRes.status).toBe(200);
@@ -139,7 +165,6 @@ describe("interviews HTTP API", () => {
   it("enforces security headers, content-type, query refusal, and body validation", async () => {
     const { server } = await bootServer();
 
-    // Query params refused on GET.
     const badQuery = await fetch(`${server.url}/api/interviews?foo=1`);
     expect(badQuery.status).toBe(400);
 
@@ -159,6 +184,29 @@ describe("interviews HTTP API", () => {
       }),
     });
     expect(noFetchSite.status).toBe(403);
+
+    // Missing X-Dashboard refused on PATCH and DELETE.
+    const noDashPatch = await fetch(`${server.url}/api/interviews`, {
+      method: "PATCH",
+      headers: {
+        Origin: server.url,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(noDashPatch.status).toBe(403);
+
+    const noDashDel = await fetch(`${server.url}/api/interviews`, {
+      method: "DELETE",
+      headers: {
+        Origin: server.url,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(noDashDel.status).toBe(403);
 
     // Wrong Content-Type returns 415.
     const wrongType = await fetch(`${server.url}/api/interviews`, {
@@ -193,6 +241,7 @@ describe("interviews HTTP API", () => {
       headers: writeHeaders(server.url),
       body: JSON.stringify({
         id: "11111111-1111-4111-8111-111111111111",
+        expectedVersion: 1,
         company: "Acme",
         role: "PM",
         round: "Screen",

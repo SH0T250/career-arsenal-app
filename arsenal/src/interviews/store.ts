@@ -26,6 +26,7 @@ export class InterviewStoreError extends Error {
 
 interface RawInterviewRow {
   id: string;
+  version: number;
   application_id: string | null;
   company: string;
   role: string;
@@ -77,10 +78,46 @@ export function addCalendarDays(dateStr: string, days: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function loadApplicationIndex(db: Database): {
-  list: LinkedApplicationSummary[];
-  byKey: Map<string, LinkedApplicationSummary>;
-} {
+function parseTimeToMinutes(timeStr: string | null): number | null {
+  if (!timeStr) return null;
+  const parts = timeStr.split(":").map(Number);
+  const hours = parts[0];
+  const minutes = parts[1];
+  if (
+    hours === undefined ||
+    minutes === undefined ||
+    Number.isNaN(hours) ||
+    Number.isNaN(minutes)
+  ) {
+    return null;
+  }
+  return hours * 60 + minutes;
+}
+
+/**
+ * True when an interview on or before today has already ended based on server local time.
+ * Interviews on today with no time remain upcoming for the day.
+ */
+function hasInterviewPassed(item: InterviewRecord, today: string, nowMinutes: number): boolean {
+  if (item.interviewDate < today) return true;
+  if (item.interviewDate > today) return false;
+  const startMinutes = parseTimeToMinutes(item.interviewTime);
+  if (startMinutes === null) return false;
+  const endMinutes = startMinutes + (item.durationMinutes ?? 0);
+  return endMinutes <= nowMinutes;
+}
+
+function toAppSummary(row: RawApplicationRow): LinkedApplicationSummary {
+  return {
+    id: row.id,
+    num: Number(row.num),
+    company: row.company,
+    role: row.role,
+    status: row.status_raw,
+  };
+}
+
+function loadPickerApplications(db: Database): LinkedApplicationSummary[] {
   const rows = db
     .prepare(
       `SELECT id, alias, num, company, role, status_raw
@@ -89,24 +126,39 @@ function loadApplicationIndex(db: Database): {
        LIMIT ?`,
     )
     .all(MAX_APPLICATIONS_PICKER) as unknown as RawApplicationRow[];
+  return rows.map(toAppSummary);
+}
 
-  const list: LinkedApplicationSummary[] = [];
+/**
+ * Resolves linked applications by exact id or content alias across the entire
+ * applications table, independent of the 500-row picker limit.
+ */
+function resolveLinkedApplications(
+  db: Database,
+  ids: readonly string[],
+): Map<string, LinkedApplicationSummary> {
+  const unique = [...new Set(ids)];
   const byKey = new Map<string, LinkedApplicationSummary>();
-  for (const row of rows) {
-    const summary: LinkedApplicationSummary = {
-      id: row.id,
-      num: Number(row.num),
-      company: row.company,
-      role: row.role,
-      status: row.status_raw,
-    };
-    list.push(summary);
-    byKey.set(row.id, summary);
-    if (row.alias && !byKey.has(row.alias)) {
-      byKey.set(row.alias, summary);
+  if (unique.length === 0) return byKey;
+
+  const stmtById = db.prepare(
+    "SELECT id, alias, num, company, role, status_raw FROM applications WHERE id = ? LIMIT 1",
+  );
+  const stmtByAlias = db.prepare(
+    "SELECT id, alias, num, company, role, status_raw FROM applications WHERE alias = ? LIMIT 1",
+  );
+  for (const key of unique) {
+    const direct = stmtById.get(key) as unknown as RawApplicationRow | undefined;
+    if (direct) {
+      byKey.set(key, toAppSummary(direct));
+      continue;
+    }
+    const viaAlias = stmtByAlias.get(key) as unknown as RawApplicationRow | undefined;
+    if (viaAlias) {
+      byKey.set(key, toAppSummary(viaAlias));
     }
   }
-  return { list, byKey };
+  return byKey;
 }
 
 function toOutcome(value: string): InterviewOutcome {
@@ -121,6 +173,7 @@ function hydrateRow(
   const linkedApplication = applicationId !== null ? (appsByKey.get(applicationId) ?? null) : null;
   return {
     id: row.id,
+    version: Number(row.version),
     applicationId,
     linkedApplication,
     company: row.company,
@@ -177,13 +230,14 @@ export function listInterviews(
 ): InterviewsPayload {
   const now = options.now ? options.now() : new Date();
   const today = formatLocalDate(now);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const sevenDaysOut = addCalendarDays(today, 6);
 
-  const { list: applications, byKey: appsByKey } = loadApplicationIndex(db);
+  const applications = loadPickerApplications(db);
   const rawRows = db
     .prepare(
       `SELECT
-         id, application_id, company, role, round,
+         id, version, application_id, company, role, round,
          interview_date, interview_time, duration_minutes,
          location, calendar_url, meeting_url, outcome,
          follow_up_date, notes, created_at, updated_at
@@ -192,6 +246,10 @@ export function listInterviews(
     )
     .all() as unknown as RawInterviewRow[];
 
+  const referencedAppIds = rawRows
+    .map((r) => r.application_id)
+    .filter((id): id is string => id !== null);
+  const appsByKey = resolveLinkedApplications(db, referencedAppIds);
   const interviews = rawRows.map((row) => hydrateRow(row, appsByKey));
 
   const upcoming: InterviewRecord[] = [];
@@ -199,7 +257,8 @@ export function listInterviews(
   const followUps: FollowUpItem[] = [];
 
   for (const item of interviews) {
-    const isUpcoming = item.outcome === "scheduled" && item.interviewDate >= today;
+    const passed = hasInterviewPassed(item, today, nowMinutes);
+    const isUpcoming = item.outcome === "scheduled" && !passed;
     if (isUpcoming) {
       upcoming.push(item);
     } else {
@@ -224,11 +283,11 @@ export function listInterviews(
           overdue: item.interviewDate < today,
           reason: "awaiting_outcome",
         });
-      } else if (item.outcome === "scheduled" && item.interviewDate < today) {
+      } else if (item.outcome === "scheduled" && passed) {
         followUps.push({
           interview: item,
           dueDate: item.interviewDate,
-          overdue: true,
+          overdue: item.interviewDate < today,
           reason: "past_scheduled",
         });
       }
@@ -267,7 +326,7 @@ export function listInterviews(
   const awaitingOutcomeCount = interviews.filter(
     (item) =>
       item.outcome === "awaiting_outcome" ||
-      (item.outcome === "scheduled" && item.interviewDate < today),
+      (item.outcome === "scheduled" && hasInterviewPassed(item, today, nowMinutes)),
   ).length;
   const followUpDueCount = followUps.filter((item) => item.dueDate <= today).length;
 
@@ -294,7 +353,7 @@ function getRawInterview(db: Database, id: string): RawInterviewRow | null {
   const row = db
     .prepare(
       `SELECT
-         id, application_id, company, role, round,
+         id, version, application_id, company, role, round,
          interview_date, interview_time, duration_minutes,
          location, calendar_url, meeting_url, outcome,
          follow_up_date, notes, created_at, updated_at
@@ -315,11 +374,11 @@ export function createInterview(
 
   db.prepare(
     `INSERT INTO interviews (
-       id, application_id, company, role, round,
+       id, version, application_id, company, role, round,
        interview_date, interview_time, duration_minutes,
        location, calendar_url, meeting_url, outcome,
        follow_up_date, notes, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.applicationId,
@@ -343,7 +402,10 @@ export function createInterview(
   if (!created) {
     throw new InterviewStoreError(500, "write_failed", "Could not read back the saved interview.");
   }
-  const { byKey } = loadApplicationIndex(db);
+  const byKey =
+    created.application_id !== null
+      ? resolveLinkedApplications(db, [created.application_id])
+      : new Map<string, LinkedApplicationSummary>();
   return hydrateRow(created, byKey);
 }
 
@@ -356,7 +418,7 @@ export function updateInterview(
   if (!existing) {
     throw new InterviewStoreError(404, "not_found", "Interview not found.");
   }
-  if (input.expectedUpdatedAt !== undefined && existing.updated_at !== input.expectedUpdatedAt) {
+  if (Number(existing.version) !== input.expectedVersion) {
     throw new InterviewStoreError(
       409,
       "conflict",
@@ -368,6 +430,7 @@ export function updateInterview(
   const result = db
     .prepare(
       `UPDATE interviews SET
+         version = version + 1,
          application_id = ?,
          company = ?,
          role = ?,
@@ -382,7 +445,7 @@ export function updateInterview(
          follow_up_date = ?,
          notes = ?,
          updated_at = ?
-       WHERE id = ? AND updated_at = ?`,
+       WHERE id = ? AND version = ?`,
     )
     .run(
       input.applicationId,
@@ -400,7 +463,7 @@ export function updateInterview(
       input.notes,
       timestamp,
       input.id,
-      existing.updated_at,
+      input.expectedVersion,
     );
 
   if (Number(result.changes) !== 1) {
@@ -415,7 +478,10 @@ export function updateInterview(
   if (!updated) {
     throw new InterviewStoreError(404, "not_found", "Interview not found.");
   }
-  const { byKey } = loadApplicationIndex(db);
+  const byKey =
+    updated.application_id !== null
+      ? resolveLinkedApplications(db, [updated.application_id])
+      : new Map<string, LinkedApplicationSummary>();
   return hydrateRow(updated, byKey);
 }
 
@@ -424,7 +490,7 @@ export function deleteInterview(db: Database, input: InterviewDeleteInput): { de
   if (!existing) {
     throw new InterviewStoreError(404, "not_found", "Interview not found.");
   }
-  if (input.expectedUpdatedAt !== undefined && existing.updated_at !== input.expectedUpdatedAt) {
+  if (Number(existing.version) !== input.expectedVersion) {
     throw new InterviewStoreError(
       409,
       "conflict",
@@ -432,8 +498,8 @@ export function deleteInterview(db: Database, input: InterviewDeleteInput): { de
     );
   }
   const result = db
-    .prepare("DELETE FROM interviews WHERE id = ? AND updated_at = ?")
-    .run(input.id, existing.updated_at);
+    .prepare("DELETE FROM interviews WHERE id = ? AND version = ?")
+    .run(input.id, input.expectedVersion);
   if (Number(result.changes) !== 1) {
     throw new InterviewStoreError(
       409,

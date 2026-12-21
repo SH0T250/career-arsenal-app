@@ -2,6 +2,7 @@
 
 CREATE TABLE main.interviews (
   id TEXT PRIMARY KEY NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   application_id TEXT,
   company TEXT NOT NULL,
   role TEXT NOT NULL,

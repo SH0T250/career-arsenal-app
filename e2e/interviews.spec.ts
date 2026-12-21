@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
+import { interviewCreateSchema } from "../arsenal/src/interviews/schema.ts";
+import { createInterview, formatLocalDate } from "../arsenal/src/interviews/store.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
 import { startServer } from "../arsenal/src/server/app.ts";
 import { createLiveHub } from "../arsenal/src/server/events.ts";
@@ -59,6 +61,7 @@ async function startIsolatedInterviewsServer() {
 
   return {
     url: server.url,
+    db: wsDb.db,
     close: async () => {
       await server.close();
       rmSync(base, { recursive: true, force: true });
@@ -97,13 +100,20 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
       "interviews",
     );
 
-    // Two-week calendar renders 14 day cells.
     await expect(page.locator(".iv-cal-day")).toHaveCount(14);
     await expect(page.locator(".iv-cal-day-today")).toHaveCount(1);
 
-    // Open Add dialog, select a linked demo application, and verify auto-fill + https validation.
-    await page.getByRole("button", { name: "Add interview" }).first().click();
+    // Open Add dialog, verify Escape closes and returns focus to opener.
+    const headerAdd = page.getByRole("button", { name: "Add interview" }).first();
+    await headerAdd.click();
     const dialog = page.locator("dialog.iv-dialog");
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(headerAdd).toBeFocused();
+
+    // Reopen Add dialog, pick linked demo application, and verify https validation.
+    await headerAdd.click();
     await expect(dialog).toBeVisible();
 
     await page.getByLabel("Linked application (optional)").selectOption({ index: 1 });
@@ -113,7 +123,7 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
     await page.getByLabel("Company").fill("Northwind Labs");
     await page.getByLabel("Role").fill("Senior Project Manager");
     await page.getByLabel("Round").fill("Hiring Manager");
-    await page.getByLabel("Time (optional)").fill("14:30");
+    await page.getByLabel("Time (optional)").fill("23:55");
     await page.getByLabel("Duration in minutes (optional)").fill("45");
     await page.getByLabel("Location (optional)").fill("Remote (Zoom)");
     await page
@@ -149,7 +159,7 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
 
     await expect(page.locator(".iv-cal-chip-interview").first()).toContainText("Northwind Labs");
 
-    // Edit via calendar chip, change outcome to awaiting_outcome so it moves to Follow-ups & Past.
+    // Edit via calendar chip, change outcome to awaiting_outcome so it moves to Follow-ups & Past and closed.
     await page.locator(".iv-cal-chip-interview").first().click();
     await expect(dialog).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: "Edit interview" })).toBeVisible();
@@ -158,19 +168,23 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
     await expect(dialog).toBeHidden();
 
     await expect(page.getByRole("heading", { level: 2, name: /Follow-ups \(1\)/ })).toBeVisible();
-    await expect(page.getByRole("heading", { level: 2, name: /Past \(1\)/ })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: /Past and closed \(1\)/ }),
+    ).toBeVisible();
 
-    // Delete with two-step confirmation (cancel first, then confirm).
+    // Delete with two-step confirmation (cancel restores focus to Delete, then confirm removes record).
     await page.locator(".iv-card").first().getByRole("button", { name: "Delete" }).click();
     await expect(page.getByRole("button", { name: "Confirm delete" })).toBeVisible();
     await page.locator(".iv-card").first().getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByRole("button", { name: "Confirm delete" })).toHaveCount(0);
+    await expect(
+      page.locator(".iv-card").first().getByRole("button", { name: "Delete" }),
+    ).toBeFocused();
 
     await page.locator(".iv-card").first().getByRole("button", { name: "Delete" }).click();
     await page.getByRole("button", { name: "Confirm delete" }).click();
     await expect(page.getByText("No interviews tracked yet")).toBeVisible();
 
-    // Zero CSP violations, zero console/page errors, zero external requests.
     expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -182,13 +196,33 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
   }
 });
 
-test("renders cleanly at mobile 390x844 with zero horizontal overflow", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/#interviews");
-  await expect(page.getByRole("heading", { level: 1, name: "Interviews" })).toBeVisible();
-  await expect(page.locator(".iv-cal-day")).toHaveCount(14);
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
+test("renders populated long-text cards at mobile 390x844 with zero horizontal overflow", async ({
+  page,
+}) => {
+  const isolated = await startIsolatedInterviewsServer();
+  try {
+    createInterview(
+      isolated.db,
+      interviewCreateSchema.parse({
+        company: "VeryLongUnbrokenCompanyNameWithoutSpacesForMobileWrappingCheckInc",
+        role: "PrincipalImplementationAndOperationsProgramLeadWithoutSpaces",
+        round: "TechnicalArchitectureDeepDivePanelRoundWithoutSpaces",
+        interviewDate: formatLocalDate(new Date()),
+        interviewTime: "23:50",
+        location: "RemoteVideoConferenceRoomLinkWithoutSpacesAtAll",
+      }),
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${isolated.url}/#interviews`);
+    await expect(page.getByRole("heading", { level: 1, name: "Interviews" })).toBeVisible();
+    await expect(page.locator(".iv-card")).toHaveCount(1);
+    await expect(page.locator(".iv-cal-day")).toHaveCount(14);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  } finally {
+    await isolated.close();
+  }
 });

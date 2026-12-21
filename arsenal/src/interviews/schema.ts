@@ -12,7 +12,8 @@ export type InterviewOutcome = (typeof INTERVIEW_OUTCOMES)[number];
 
 export const INTERVIEW_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const APPLICATION_ID_RE = /^[1-9]\d{0,15}(?:~[a-f0-9]{12}(?:~[2-9]\d*)?)?$/;
+// Matches arsenal/src/applications/query.ts and arsenal/public/js/router.js.
+export const APPLICATION_ID_RE = /^[1-9]\d{0,15}(?:~[0-9a-f]{12}(?:~[1-9]\d{0,5})?)?$/;
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -46,7 +47,11 @@ export function isValidCalendarDate(value: string): boolean {
   );
 }
 
-/** Validates an optional HTTPS-only URL with no embedded credentials or control characters. */
+/**
+ * Validates an optional HTTPS-only URL with no embedded credentials or control characters.
+ * Enforces MAX_URL_LENGTH both before and after URL normalization so percent-encoded
+ * Unicode URLs cannot pass on write and fail on read.
+ */
 export function validateHttpsUrl(
   value: string,
 ): { ok: true; value: string | null } | { ok: false; message: string } {
@@ -73,7 +78,11 @@ export function validateHttpsUrl(
   if (parsed.username !== "" || parsed.password !== "") {
     return { ok: false, message: "Link must not include embedded credentials." };
   }
-  return { ok: true, value: parsed.toString() };
+  const normalized = parsed.toString();
+  if (normalized.length > MAX_URL_LENGTH) {
+    return { ok: false, message: `Link must be at most ${MAX_URL_LENGTH} characters.` };
+  }
+  return { ok: true, value: normalized };
 }
 
 const singleLineText = (label: string, max: number, required: boolean) =>
@@ -159,7 +168,7 @@ const optionalApplicationId = z
     if (raw === undefined || raw === null) return null;
     const trimmed = raw.trim();
     if (trimmed === "") return null;
-    if (!APPLICATION_ID_RE.test(trimmed)) {
+    if (trimmed.length > 40 || !APPLICATION_ID_RE.test(trimmed)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Linked application id is not valid.",
@@ -202,7 +211,7 @@ export type InterviewCreateInput = z.infer<typeof interviewCreateSchema>;
 export const interviewUpdateSchema = interviewCreateSchema
   .extend({
     id: z.string().regex(INTERVIEW_ID_RE, "Interview id is not valid."),
-    expectedUpdatedAt: z.string().min(1).max(64).optional(),
+    expectedVersion: z.number().int().positive("Expected version must be a positive integer."),
   })
   .strict();
 
@@ -211,7 +220,7 @@ export type InterviewUpdateInput = z.infer<typeof interviewUpdateSchema>;
 export const interviewDeleteSchema = z
   .object({
     id: z.string().regex(INTERVIEW_ID_RE, "Interview id is not valid."),
-    expectedUpdatedAt: z.string().min(1).max(64).optional(),
+    expectedVersion: z.number().int().positive("Expected version must be a positive integer."),
   })
   .strict();
 
@@ -227,6 +236,7 @@ export interface LinkedApplicationSummary {
 
 export interface InterviewRecord {
   id: string;
+  version: number;
   applicationId: string | null;
   linkedApplication: LinkedApplicationSummary | null;
   company: string;

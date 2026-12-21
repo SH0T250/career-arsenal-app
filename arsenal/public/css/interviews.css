@@ -43,6 +43,28 @@
   gap: var(--space-6);
 }
 
+.iv-action-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--gold);
+  background: var(--surface);
+  color: var(--gold);
+}
+
+.iv-action-error[hidden] {
+  display: none;
+}
+
+.iv-action-error-text {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -115,6 +137,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
 }
 
 .iv-panel-header {
@@ -269,12 +292,14 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .iv-card-top {
   display: flex;
   justify-content: space-between;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .iv-card-main {
@@ -290,6 +315,7 @@
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .iv-card-company {
@@ -297,12 +323,16 @@
   font-size: var(--text-title);
   color: var(--ink);
   font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .iv-card-role {
   margin: 0;
   font-size: var(--text-body);
   color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .iv-card-meta {
@@ -310,6 +340,8 @@
   font-size: 0.875rem;
   color: var(--muted);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .iv-card-followup-note {
@@ -324,6 +356,7 @@
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
+  overflow-wrap: anywhere;
 }
 
 .iv-card-notes {
@@ -352,6 +385,9 @@
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .iv-pill-round {
@@ -449,7 +485,7 @@
 .iv-dialog {
   background: var(--surface);
   color: var(--ink);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--faint);
   border-radius: var(--radius-xl);
   padding: 0;
   width: min(640px, calc(100vw - 32px));
@@ -485,7 +521,7 @@
 .iv-icon-close {
   background: var(--surface-raised);
   color: var(--muted);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--faint);
   border-radius: var(--radius-sm);
   padding: 6px 12px;
   font-size: 0.8125rem;
@@ -535,7 +571,7 @@
   box-sizing: border-box;
   background: var(--ground);
   color: var(--ink);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--faint);
   border-radius: var(--radius-sm);
   padding: 9px 12px;
   font-size: var(--text-body);
