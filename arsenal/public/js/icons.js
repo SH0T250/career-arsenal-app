@@ -7,7 +7,7 @@
  */
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @typedef {"overview" | "applications" | "profile" | "settings"} IconName */
+/** @typedef {"overview" | "applications" | "interviews" | "profile" | "settings"} IconName */
 
 /** @type {Readonly<Record<IconName, readonly string[]>>} */
 const ICON_PATHS = Object.freeze({
@@ -18,6 +18,13 @@ const ICON_PATHS = Object.freeze({
     "M4 17a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
   ],
   applications: ["M8 6h12", "M8 12h12", "M8 18h12", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
+  interviews: [
+    "M7 3v3",
+    "M17 3v3",
+    "M4 8h16",
+    "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
+    "M8 13h3v3H8z",
+  ],
   profile: ["M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M5 20a7 7 0 0 1 14 0"],
   settings: ["M4 7h6", "M14 7h6", "M10 5h4v4h-4z", "M4 17h10", "M18 17h2", "M14 15h4v4h-4z"],
 });

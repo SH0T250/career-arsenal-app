@@ -359,6 +359,10 @@ const server = await startServer({
         liveHub,
       },
     },
+    interviews: {
+      db: workspaceDb.db,
+      liveHub,
+    },
     profile: {
       dataRoot: config.dataRoot,
     },

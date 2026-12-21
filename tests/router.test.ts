@@ -11,14 +11,15 @@ import {
 } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: Overview, Applications, Profile, and Settings", () => {
+  it("lists only the pages that exist: Overview, Applications, Interviews, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "Overview"],
       ["applications", "Applications"],
+      ["interviews", "Interviews"],
       ["profile", "Profile"],
       ["settings", "Settings"],
     ]);
-    expect(pageIds()).toEqual(["overview", "applications", "profile", "settings"]);
+    expect(pageIds()).toEqual(["overview", "applications", "interviews", "profile", "settings"]);
   });
 
   it("has unique ids, a default that is listed, and frozen entries", () => {
@@ -40,6 +41,8 @@ describe("hash router", () => {
     ["overview", "overview"],
     ["#applications", "applications"],
     ["applications", "applications"],
+    ["#interviews", "interviews"],
+    ["interviews", "interviews"],
     ["#profile", "profile"],
     ["profile", "profile"],
     ["#settings", "settings"],
@@ -88,6 +91,7 @@ describe("hash router", () => {
   it("builds hashes for pages and applications", () => {
     expect(hashFor("overview")).toBe("#overview");
     expect(hashFor("applications")).toBe("#applications");
+    expect(hashFor("interviews")).toBe("#interviews");
     expect(hashFor("profile")).toBe("#profile");
     expect(hashFor("settings")).toBe("#settings");
     expect(hashForApplication("3")).toBe("#applications/3");
