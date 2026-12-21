@@ -11,13 +11,14 @@ import {
 } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: Overview, Applications, and Settings", () => {
+  it("lists only the pages that exist: Overview, Applications, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "Overview"],
       ["applications", "Applications"],
+      ["profile", "Profile"],
       ["settings", "Settings"],
     ]);
-    expect(pageIds()).toEqual(["overview", "applications", "settings"]);
+    expect(pageIds()).toEqual(["overview", "applications", "profile", "settings"]);
   });
 
   it("has unique ids, a default that is listed, and frozen entries", () => {
@@ -39,6 +40,8 @@ describe("hash router", () => {
     ["overview", "overview"],
     ["#applications", "applications"],
     ["applications", "applications"],
+    ["#profile", "profile"],
+    ["profile", "profile"],
     ["#settings", "settings"],
     ["settings", "settings"],
     ["", "overview"],
@@ -85,6 +88,7 @@ describe("hash router", () => {
   it("builds hashes for pages and applications", () => {
     expect(hashFor("overview")).toBe("#overview");
     expect(hashFor("applications")).toBe("#applications");
+    expect(hashFor("profile")).toBe("#profile");
     expect(hashFor("settings")).toBe("#settings");
     expect(hashForApplication("3")).toBe("#applications/3");
   });
@@ -106,48 +110,56 @@ describe("hash router", () => {
       page: "applications",
       detailId: null,
       invalidDetail: false,
+      profileTab: null,
       hash: "#applications",
     });
     expect(parseRoute("#applications/", known, DEFAULT_PAGE)).toEqual({
       page: "applications",
       detailId: null,
       invalidDetail: false,
+      profileTab: null,
       hash: "#applications",
     });
     expect(parseRoute("#applications/3", known, DEFAULT_PAGE)).toEqual({
       page: "applications",
       detailId: "3",
       invalidDetail: false,
+      profileTab: null,
       hash: "#applications/3",
     });
     expect(parseRoute("#applications/3~abcdef012345", known, DEFAULT_PAGE)).toEqual({
       page: "applications",
       detailId: "3~abcdef012345",
       invalidDetail: false,
+      profileTab: null,
       hash: "#applications/3~abcdef012345",
     });
     expect(parseRoute("#applications/not-a-number", known, DEFAULT_PAGE)).toEqual({
       page: "applications",
       detailId: "not-a-number",
       invalidDetail: true,
+      profileTab: null,
       hash: "#applications/not-a-number",
     });
     expect(parseRoute("#applications/0", known, DEFAULT_PAGE)).toEqual({
       page: "applications",
       detailId: "0",
       invalidDetail: true,
+      profileTab: null,
       hash: "#applications/0",
     });
     expect(parseRoute("#applications/1/nested", known, DEFAULT_PAGE)).toEqual({
       page: "overview",
       detailId: null,
       invalidDetail: false,
+      profileTab: null,
       hash: "#overview",
     });
     expect(parseRoute("#overview/3", known, DEFAULT_PAGE)).toEqual({
       page: "overview",
       detailId: null,
       invalidDetail: false,
+      profileTab: null,
       hash: "#overview",
     });
     expect(parseRoute(`#applications/${"1".repeat(MAX_HASH_LENGTH)}`, known, DEFAULT_PAGE)).toEqual(
@@ -155,9 +167,55 @@ describe("hash router", () => {
         page: "overview",
         detailId: null,
         invalidDetail: false,
+        profileTab: null,
         hash: "#overview",
       },
     );
+  });
+
+  it("parses #profile and #profile/<tab> routes cleanly", () => {
+    expect(parseRoute("#profile", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "summary",
+      hash: "#profile",
+    });
+    expect(parseRoute("#profile/summary", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "summary",
+      hash: "#profile",
+    });
+    expect(parseRoute("#profile/cv", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "cv",
+      hash: "#profile/cv",
+    });
+    expect(parseRoute("#profile/narrative", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "narrative",
+      hash: "#profile/narrative",
+    });
+    expect(parseRoute("#profile/brief", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "brief",
+      hash: "#profile/brief",
+    });
+    expect(parseRoute("#profile/unknown", known, DEFAULT_PAGE)).toEqual({
+      page: "profile",
+      detailId: null,
+      invalidDetail: false,
+      profileTab: "summary",
+      hash: "#profile",
+    });
   });
 
   it("marks exactly one menu entry as current", () => {

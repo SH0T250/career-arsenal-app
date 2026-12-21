@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
+import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 
@@ -18,6 +19,7 @@ export interface AppRoutesOptions {
   liveHub?: LiveHub;
   getStatus?: () => StatusResponse;
   applications?: ApplicationsRoutesOptions;
+  profile?: ProfileRoutesOptions;
 }
 
 /** The folder that holds the logo, under the repository root. */
@@ -98,6 +100,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.applications) {
     routes.push(...applicationsRoutes(options.applications));
+  }
+  if (options.profile) {
+    routes.push(...profileRoutes(options.profile));
   }
   return routes;
 }

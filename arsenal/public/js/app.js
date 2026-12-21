@@ -12,6 +12,7 @@ import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
 import { mountOverview } from "./pages/overview.js";
+import { mountProfile } from "./pages/profile.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
@@ -205,6 +206,21 @@ function mountPage(parsed) {
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
       canLeave: () => (controller.canLeave ? controller.canLeave() : true),
+    };
+  }
+  if (parsed.page === "profile") {
+    const controller = mountProfile(document, {
+      initialTab: parsed.profileTab ?? "summary",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "profile",
+      onRoute: (next) => controller.onRoute(next.profileTab),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
     };
   }
   if (parsed.page === "settings") {
