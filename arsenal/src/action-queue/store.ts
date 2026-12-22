@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "../db/database.ts";
 import {
-  MAIL_SWEEP_MAX_DAYS,
+  MAIL_SWEEP_MAX_HOURS,
   MAX_ACTION_QUEUE_DONE_ITEMS,
   MAX_ACTION_QUEUE_OPEN_ITEMS,
   normalizeAutoRule,
@@ -14,12 +14,12 @@ import {
   type ActionQueueListResponse,
   type ActionQueueOpenItem,
   type ActionQueueUpdateInput,
-  type RawActionQueueFile,
-  type SourceHealthContext,
 } from "./schema.ts";
 
-const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const MAIL_SWEEP_MAX_MS = MAIL_SWEEP_MAX_HOURS * HOUR_MS;
 const CLOSED_STATUSES = new Set(["done", "dismissed", "closed"]);
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export class ActionQueueStoreError extends Error {
   readonly status: number;
@@ -66,127 +66,52 @@ function formatUtcIsoDate(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-export interface ResolveActionQueueContext {
-  now?: Date | number;
-  mailScannedAt?: string;
-  sourceHealth?: SourceHealthContext | null;
-}
-
-function nowMs(now: Date | number | undefined): number {
-  if (typeof now === "number") return now;
-  if (now instanceof Date) return now.getTime();
-  return Date.now();
+/**
+ * Parses a stored mail sweep timestamp into epoch milliseconds.
+ * Full ISO timestamps are parsed directly; date-only YYYY-MM-DD values
+ * are anchored at 00:00:00Z so they never silently extend past 72 hours.
+ */
+function parseMailScanTimestamp(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  if (ISO_DATE_ONLY_RE.test(trimmed)) {
+    return Date.parse(`${trimmed}T00:00:00Z`);
+  }
+  return Date.parse(trimmed);
 }
 
 /**
- * Evaluates auto-close rules for a single open item.
- * Returns { visible: false } when the item closes itself, or { visible: true, detail }
- * with any auto-appended context (such as the last mail sweep date).
+ * Evaluates read-time auto-close rules for a single open item.
+ * For "mail-sweep": hides the item only while 0 <= (now - scannedAt) <= 72 hours.
+ * Future timestamps (age < 0) or invalid/missing timestamps never hide the reminder.
  */
 function evaluateAutoRule(
   autoRule: ActionQueueAutoRule,
   detail: string,
-  ctx: { now: number; mailScannedAt: string; sourceHealth: SourceHealthContext | null },
+  ctx: { now: number; mailScannedAtRaw: string },
 ): { visible: boolean; detail: string } {
   if (autoRule === "mail-sweep") {
-    const scanDay = isoDay(ctx.mailScannedAt);
-    if (scanDay) {
-      const at = Date.parse(`${scanDay}T23:59:59Z`);
-      const age = (ctx.now - at) / DAY_MS;
-      if (Number.isFinite(age) && age <= MAIL_SWEEP_MAX_DAYS) {
+    const at = parseMailScanTimestamp(ctx.mailScannedAtRaw);
+    const scanDay = isoDay(ctx.mailScannedAtRaw);
+    if (Number.isFinite(at)) {
+      const ageMs = ctx.now - at;
+      if (ageMs >= 0 && ageMs <= MAIL_SWEEP_MAX_MS) {
         return { visible: false, detail };
       }
-      return { visible: true, detail: cap(`${detail} Last run ${scanDay}.`, 400) };
+      if (scanDay && ageMs > MAIL_SWEEP_MAX_MS) {
+        return { visible: true, detail: cap(`${detail} Last run ${scanDay}.`, 400) };
+      }
     }
     return { visible: true, detail };
-  }
-  if (autoRule === "source-health" && ctx.sourceHealth && ctx.sourceHealth.boards.length > 0) {
-    const failing = ctx.sourceHealth.boards.filter(
-      (b) => String(b.state).toLowerCase() === "failing",
-    );
-    if (failing.length === 0) {
-      return { visible: false, detail };
-    }
   }
   return { visible: true, detail };
 }
 
-/**
- * Pure resolver for an agent-written action-queue.json payload.
- * Mirrors the live Action Queue contract: caps open items at 20, completed items
- * checked off from the dashboard at 50 (most recent first), sanitizes links, and
- * applies auto-close rules.
- */
-export function resolveActionQueue(
-  raw: RawActionQueueFile | null | undefined,
-  ctx: ResolveActionQueueContext = {},
-): Omit<ActionQueueListResponse, "ok"> {
-  const items: ActionQueueOpenItem[] = [];
-  const done: ActionQueueDoneItem[] = [];
-  let autoHidden = 0;
-  const now = nowMs(ctx.now);
-  const mailScannedAt = isoDay(ctx.mailScannedAt);
-  const sourceHealth = ctx.sourceHealth ?? null;
-
-  const rawItems = Array.isArray(raw?.items) ? raw.items : [];
-  for (const entry of rawItems) {
-    if (!entry || typeof entry !== "object") continue;
-    const x = entry as Record<string, unknown>;
-    if (typeof x.title !== "string" || !x.title.trim()) continue;
-    const status = String(x.status ?? "open").toLowerCase();
-    if (CLOSED_STATUSES.has(status)) {
-      if (x.checked_by === "dashboard" && done.length < MAX_ACTION_QUEUE_DONE_ITEMS) {
-        done.push({
-          id: cap(x.id || x.title, 60),
-          version: 1,
-          title: cap(x.title, 120),
-          doneAt: cap(x.done_at, 30),
-        });
-      }
-      continue;
-    }
-    const autoRule = normalizeAutoRule(x.auto);
-    const evaluated = evaluateAutoRule(autoRule, cap(x.detail, 400), {
-      now,
-      mailScannedAt,
-      sourceHealth,
-    });
-    if (!evaluated.visible) {
-      autoHidden += 1;
-      continue;
-    }
-    if (items.length < MAX_ACTION_QUEUE_OPEN_ITEMS) {
-      items.push({
-        id: cap(x.id || x.title, 60),
-        version: 1,
-        title: cap(x.title, 120),
-        detail: evaluated.detail,
-        added: isoDay(x.added),
-        by: cap(x.by, 40),
-        link: sanitizeActionLink(x.link),
-        autoRule,
-      });
-    }
-  }
-
-  return {
-    updated: cap(raw?.updated, 30),
-    mailScannedAt,
-    items,
-    done: done.reverse(),
-    counts: {
-      open: items.length,
-      done: done.length,
-      autoHidden,
-    },
-  };
-}
-
-function readLatestMailScanDay(db: Database): string {
+function readLatestMailScanRaw(db: Database): string {
   try {
     const row = db.prepare("SELECT scanned_at FROM email_sweep_meta WHERE id = 1").get() as
       { scanned_at?: string | null } | undefined;
-    return isoDay(row?.scanned_at);
+    return typeof row?.scanned_at === "string" ? row.scanned_at.trim() : "";
   } catch {
     return "";
   }
@@ -205,10 +130,11 @@ function selectRowById(db: Database, id: string): RawActionQueueRow | undefined 
 
 export function listActionQueue(
   db: Database,
-  options: { now?: () => Date; sourceHealth?: SourceHealthContext | null } = {},
+  options: { now?: () => Date } = {},
 ): ActionQueueListResponse {
   const nowDate = options.now ? options.now() : new Date();
-  const mailScannedAt = readLatestMailScanDay(db);
+  const mailScannedAtRaw = readLatestMailScanRaw(db);
+  const mailScannedAt = isoDay(mailScannedAtRaw);
   const rows = db
     .prepare(
       `SELECT id, version, title, detail, added_date, by_label, link, auto_rule,
@@ -220,6 +146,7 @@ export function listActionQueue(
 
   const items: ActionQueueOpenItem[] = [];
   const done: ActionQueueDoneItem[] = [];
+  let totalOpen = 0;
   let autoHidden = 0;
   let latestUpdated = "";
 
@@ -242,14 +169,14 @@ export function listActionQueue(
     const autoRule = normalizeAutoRule(row.auto_rule);
     const evaluated = evaluateAutoRule(autoRule, row.detail, {
       now: nowDate.getTime(),
-      mailScannedAt,
-      sourceHealth: options.sourceHealth ?? null,
+      mailScannedAtRaw,
     });
     if (!evaluated.visible) {
       autoHidden += 1;
       continue;
     }
 
+    totalOpen += 1;
     if (items.length < MAX_ACTION_QUEUE_OPEN_ITEMS) {
       items.push({
         id: row.id,
@@ -275,8 +202,10 @@ export function listActionQueue(
     done: cappedDone,
     counts: {
       open: items.length,
+      totalOpen,
       done: cappedDone.length,
       autoHidden,
+      capped: totalOpen > items.length,
     },
   };
 }
@@ -329,8 +258,15 @@ export function updateActionQueueItem(
   }
   const nowDate = options.now ? options.now() : new Date();
   const nowIso = nowDate.toISOString();
-  const addedDate = input.addedDate || existing.added_date;
-  const link = sanitizeActionLink(input.link);
+  const nextTitle = input.title ?? existing.title;
+  const nextDetail = input.detail ?? existing.detail;
+  const nextAddedDate =
+    input.addedDate !== undefined ? input.addedDate || existing.added_date : existing.added_date;
+  const nextBy = input.by ?? existing.by_label;
+  const nextLink =
+    input.link !== undefined ? sanitizeActionLink(input.link) : sanitizeActionLink(existing.link);
+  const nextAutoRule =
+    input.autoRule !== undefined ? input.autoRule : normalizeAutoRule(existing.auto_rule);
   const nextVersion = existing.version + 1;
 
   const result = db
@@ -342,12 +278,12 @@ export function updateActionQueueItem(
     )
     .run(
       nextVersion,
-      input.title,
-      input.detail,
-      addedDate,
-      input.by,
-      link,
-      input.autoRule,
+      nextTitle,
+      nextDetail,
+      nextAddedDate,
+      nextBy,
+      nextLink,
+      nextAutoRule,
       nowIso,
       input.id,
       input.version,
@@ -364,12 +300,12 @@ export function updateActionQueueItem(
   return {
     id: input.id,
     version: nextVersion,
-    title: input.title,
-    detail: input.detail,
-    added: addedDate,
-    by: input.by,
-    link,
-    autoRule: input.autoRule,
+    title: nextTitle,
+    detail: nextDetail,
+    added: nextAddedDate,
+    by: nextBy,
+    link: nextLink,
+    autoRule: nextAutoRule,
   };
 }
 
@@ -382,7 +318,8 @@ export interface ActionQueueCheckResult {
 
 /**
  * Checks off or restores an Action Queue item. Never deletes the row.
- * Restore is only allowed for items checked off from the dashboard.
+ * Requires the caller's optimistic version. Restore is only allowed for items
+ * checked off from the dashboard.
  */
 export function setActionQueueItemDone(
   db: Database,
@@ -397,7 +334,7 @@ export function setActionQueueItemDone(
       "That item is not on the list any more. Reload and try again.",
     );
   }
-  if (input.version !== undefined && existing.version !== input.version) {
+  if (existing.version !== input.version) {
     throw new ActionQueueStoreError(
       409,
       "version_conflict",
@@ -410,9 +347,12 @@ export function setActionQueueItemDone(
   const nextVersion = existing.version + 1;
 
   if (input.done) {
+    const alreadyDoneByDashboard =
+      existing.status.toLowerCase() === "done" && existing.checked_by === "dashboard";
     const prevStatus = CLOSED_STATUSES.has(existing.status.toLowerCase())
       ? existing.prev_status || "open"
       : existing.status || "open";
+    const doneAt = alreadyDoneByDashboard && existing.done_at ? existing.done_at : nowIso;
     const result = db
       .prepare(
         `UPDATE action_queue_items
@@ -420,7 +360,7 @@ export function setActionQueueItemDone(
              checked_by = 'dashboard', updated_at = ?
          WHERE id = ? AND version = ?`,
       )
-      .run(nextVersion, prevStatus, nowIso, nowIso, existing.id, existing.version);
+      .run(nextVersion, prevStatus, doneAt, nowIso, existing.id, input.version);
     if (result.changes !== 1) {
       throw new ActionQueueStoreError(
         409,
@@ -453,7 +393,7 @@ export function setActionQueueItemDone(
            checked_by = '', updated_at = ?
        WHERE id = ? AND version = ?`,
     )
-    .run(nextVersion, restoredStatus, nowIso, existing.id, existing.version);
+    .run(nextVersion, restoredStatus, nowIso, existing.id, input.version);
 
   if (result.changes !== 1) {
     throw new ActionQueueStoreError(

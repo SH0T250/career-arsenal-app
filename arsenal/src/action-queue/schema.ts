@@ -3,12 +3,12 @@ import { z } from "zod";
 export const ACTION_QUEUE_STATUSES = ["open", "done", "dismissed", "closed"] as const;
 export type ActionQueueStatus = (typeof ACTION_QUEUE_STATUSES)[number];
 
-export const ACTION_QUEUE_AUTO_RULES = ["", "mail-sweep", "source-health"] as const;
+export const ACTION_QUEUE_AUTO_RULES = ["", "mail-sweep"] as const;
 export type ActionQueueAutoRule = (typeof ACTION_QUEUE_AUTO_RULES)[number];
 
 export const MAX_ACTION_QUEUE_OPEN_ITEMS = 20;
 export const MAX_ACTION_QUEUE_DONE_ITEMS = 50;
-export const MAIL_SWEEP_MAX_DAYS = 3;
+export const MAIL_SWEEP_MAX_HOURS = 72;
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HASH_LINK_RE = /^#[\w/-]{1,40}$/;
@@ -28,8 +28,9 @@ function isValidIsoDate(value: string): boolean {
 }
 
 /**
- * Only in-page hash links (#page or #page/sub) or https URLs survive.
- * Everything else (javascript:, http:, data:, protocol-relative //, spaces) is dropped.
+ * Only in-page hash links (#page or #page/sub) or credential-free https URLs survive.
+ * Rejects javascript:, http:, data:, protocol-relative //, spaces, and embedded URL credentials.
+ * Returns the normalized URL string when valid, or "" otherwise.
  */
 export function sanitizeActionLink(raw: unknown): string {
   const s = typeof raw === "string" ? raw.trim() : "";
@@ -37,7 +38,9 @@ export function sanitizeActionLink(raw: unknown): string {
   if (HASH_LINK_RE.test(s)) return s;
   try {
     const parsed = new URL(s);
-    return parsed.protocol === "https:" ? s : "";
+    if (parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    return parsed.href;
   } catch {
     return "";
   }
@@ -45,9 +48,7 @@ export function sanitizeActionLink(raw: unknown): string {
 
 export function normalizeAutoRule(raw: unknown): ActionQueueAutoRule {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (s === "mail-sweep") return "mail-sweep";
-  if (s === "source-health" || s === "firecrawl") return "source-health";
-  return "";
+  return s === "mail-sweep" ? "mail-sweep" : "";
 }
 
 const isoDateField = z
@@ -61,7 +62,7 @@ const linkField = z
   .max(500, "Link must be 500 characters or fewer.")
   .refine(
     (v) => v === "" || sanitizeActionLink(v) !== "",
-    "Link must be a #page hash or an https URL.",
+    "Link must be a #page hash or an https URL without embedded credentials.",
   );
 
 const autoRuleField = z.enum(ACTION_QUEUE_AUTO_RULES);
@@ -99,30 +100,31 @@ export const actionQueueUpdateSchema = z
       .string()
       .trim()
       .min(1, "Title is required.")
-      .max(120, "Title must be 120 characters or fewer."),
-    detail: z
-      .string()
-      .trim()
-      .max(400, "Detail must be 400 characters or fewer.")
-      .optional()
-      .default(""),
-    addedDate: isoDateField.optional().default(""),
-    by: z
-      .string()
-      .trim()
-      .max(40, "Added by must be 40 characters or fewer.")
-      .optional()
-      .default(""),
-    link: linkField.optional().default(""),
-    autoRule: autoRuleField.optional().default(""),
+      .max(120, "Title must be 120 characters or fewer.")
+      .optional(),
+    detail: z.string().trim().max(400, "Detail must be 400 characters or fewer.").optional(),
+    addedDate: isoDateField.optional(),
+    by: z.string().trim().max(40, "Added by must be 40 characters or fewer.").optional(),
+    link: linkField.optional(),
+    autoRule: autoRuleField.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (data) =>
+      data.title !== undefined ||
+      data.detail !== undefined ||
+      data.addedDate !== undefined ||
+      data.by !== undefined ||
+      data.link !== undefined ||
+      data.autoRule !== undefined,
+    "At least one field must be provided to update.",
+  );
 
 export const actionQueueCheckSchema = z
   .object({
     id: z.string().trim().min(1, "Item id is required.").max(60),
     done: z.boolean(),
-    version: z.number().int().min(1, "Version must be a positive integer.").optional(),
+    version: z.number().int().min(1, "Version must be a positive integer."),
   })
   .strict();
 
@@ -158,8 +160,10 @@ export interface ActionQueueDoneItem {
 
 export interface ActionQueueCounts {
   open: number;
+  totalOpen: number;
   done: number;
   autoHidden: number;
+  capped: boolean;
 }
 
 export interface ActionQueueListResponse {
@@ -169,31 +173,4 @@ export interface ActionQueueListResponse {
   items: ActionQueueOpenItem[];
   done: ActionQueueDoneItem[];
   counts: ActionQueueCounts;
-}
-
-export interface SourceHealthBoardRef {
-  name: string;
-  state: string;
-}
-
-export interface SourceHealthContext {
-  boards: readonly SourceHealthBoardRef[];
-}
-
-export interface RawActionQueueFileItem {
-  id?: unknown;
-  title?: unknown;
-  detail?: unknown;
-  added?: unknown;
-  by?: unknown;
-  link?: unknown;
-  status?: unknown;
-  auto?: unknown;
-  checked_by?: unknown;
-  done_at?: unknown;
-}
-
-export interface RawActionQueueFile {
-  updated?: unknown;
-  items?: unknown;
 }

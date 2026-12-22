@@ -11,11 +11,14 @@ import {
 } from "../arsenal/public/js/action-queue-model.js";
 
 describe("action-queue-model", () => {
-  it("keeps only safe in-page hashes and https URLs", () => {
+  it("keeps only safe in-page hashes and credential-free https URLs", () => {
     const cases = [
       ["#mail", "#mail"],
       ["#applications/42", "#applications/42"],
       ["https://example.com/setup", "https://example.com/setup"],
+      ["https://EXAMPLE.COM/path", "https://example.com/path"],
+      ["https://user:pass@example.com/secret", ""],
+      ["https://user@example.com/secret", ""],
       ["javascript:alert(1)", ""],
       ["http://example.com/insecure", ""],
       ["//evil.example/path", ""],

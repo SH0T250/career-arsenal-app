@@ -6,7 +6,7 @@
  */
 
 /**
- * @typedef {"" | "mail-sweep" | "source-health"} ActionQueueAutoRule
+ * @typedef {"" | "mail-sweep"} ActionQueueAutoRule
  */
 
 /**
@@ -36,15 +36,14 @@
  * @property {string} mailScannedAt
  * @property {ActionQueueOpenItem[]} items
  * @property {ActionQueueDoneItem[]} done
- * @property {{ open: number; done: number; autoHidden: number }} counts
+ * @property {{ open: number; totalOpen: number; done: number; autoHidden: number; capped: boolean }} counts
  */
 
 export const ACTION_DETAIL_CLAMP_CHARS = 160;
 
 /** @type {Readonly<Record<Exclude<ActionQueueAutoRule, "">, string>>} */
 export const AUTO_RULE_LABELS = Object.freeze({
-  "mail-sweep": "Auto: mail sweep > 3d",
-  "source-health": "Auto: source check",
+  "mail-sweep": "Auto: mail sweep > 72h",
 });
 
 const HASH_LINK_RE = /^#[\w/-]{1,40}$/;
@@ -52,7 +51,8 @@ const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
- * Allows only safe in-page hash links (#page) or https URLs.
+ * Allows only safe in-page hash links (#page) or credential-free https URLs.
+ * Returns normalized URL string when valid, or "" otherwise.
  * @param {unknown} raw
  * @returns {string}
  */
@@ -62,7 +62,9 @@ export function safeActionLink(raw) {
   if (HASH_LINK_RE.test(s)) return s;
   try {
     const parsed = new URL(s);
-    return parsed.protocol === "https:" ? s : "";
+    if (parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    return parsed.href;
   } catch {
     return "";
   }

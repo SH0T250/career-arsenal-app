@@ -5,7 +5,6 @@ import {
   actionQueueCreateSchema,
   actionQueueDeleteSchema,
   actionQueueUpdateSchema,
-  type SourceHealthContext,
 } from "../action-queue/schema.ts";
 import {
   ActionQueueStoreError,
@@ -25,7 +24,6 @@ export interface ActionQueueRoutesOptions {
   db: Database;
   liveHub?: LiveHub;
   now?: () => Date;
-  getSourceHealth?: () => SourceHealthContext | null;
 }
 
 function ensureOpen(db: Database): void {
@@ -66,14 +64,11 @@ function rethrowStoreError(error: unknown): never {
  * - GET    /api/action-queue        list open items, completed items, and auto-close counts
  * - POST   /api/action-queue        create an action queue item
  * - POST   /api/action-queue/check  check off or restore an item (never deletes)
- * - PATCH  /api/action-queue        update an action queue item with optimistic version check
+ * - PATCH  /api/action-queue        partial update with optimistic version check
  * - DELETE /api/action-queue        delete an action queue item with optimistic version check
  */
 export function actionQueueRoutes(options: ActionQueueRoutesOptions): Route[] {
-  const storeOptions = () => ({
-    ...(options.now ? { now: options.now } : {}),
-    ...(options.getSourceHealth ? { sourceHealth: options.getSourceHealth() } : {}),
-  });
+  const storeOptions = () => (options.now ? { now: options.now } : {});
 
   const getHandler = (req: IncomingMessage, res: ServerResponse): void => {
     res.setHeader("Cache-Control", "no-store");
@@ -97,11 +92,7 @@ export function actionQueueRoutes(options: ActionQueueRoutesOptions): Route[] {
     }
     ensureOpen(options.db);
     try {
-      const item = createActionQueueItem(
-        options.db,
-        parsed.data,
-        options.now ? { now: options.now } : {},
-      );
+      const item = createActionQueueItem(options.db, parsed.data, storeOptions());
       options.liveHub?.broadcastRefresh();
       sendJson(res, 201, { ok: true, item });
     } catch (error) {
@@ -123,11 +114,7 @@ export function actionQueueRoutes(options: ActionQueueRoutesOptions): Route[] {
     }
     ensureOpen(options.db);
     try {
-      const result = setActionQueueItemDone(
-        options.db,
-        parsed.data,
-        options.now ? { now: options.now } : {},
-      );
+      const result = setActionQueueItemDone(options.db, parsed.data, storeOptions());
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, { ok: true, ...result });
     } catch (error) {
@@ -149,11 +136,7 @@ export function actionQueueRoutes(options: ActionQueueRoutesOptions): Route[] {
     }
     ensureOpen(options.db);
     try {
-      const item = updateActionQueueItem(
-        options.db,
-        parsed.data,
-        options.now ? { now: options.now } : {},
-      );
+      const item = updateActionQueueItem(options.db, parsed.data, storeOptions());
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, { ok: true, item });
     } catch (error) {

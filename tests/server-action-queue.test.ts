@@ -71,6 +71,13 @@ describe("action queue HTTP routes", () => {
     expect(body.ok).toBe(true);
     expect(body.items).toEqual([]);
     expect(body.done).toEqual([]);
+    expect(body.counts).toEqual({
+      open: 0,
+      totalOpen: 0,
+      done: 0,
+      autoHidden: 0,
+      capped: false,
+    });
 
     const badQuery = await rawRequest(port, { path: "/api/action-queue?foo=1" });
     expect(badQuery.status).toBe(400);
@@ -103,11 +110,11 @@ describe("action queue HTTP routes", () => {
     expect(badOrigin.status).toBe(403);
   });
 
-  it("supports create, check off, restore, update, conflict handling, and delete", async () => {
+  it("supports create, check off, restore, partial update, version checks, credential rejection, and delete", async () => {
     const harness = await startActionQueueServer();
     const { port } = harness;
 
-    // Rejects unsafe link
+    // Rejects unsafe link and credentialed URL
     const badLink = await rawRequest(port, {
       method: "POST",
       path: "/api/action-queue",
@@ -115,6 +122,14 @@ describe("action queue HTTP routes", () => {
       body: JSON.stringify({ title: "Bad link", link: "javascript:alert(1)" }),
     });
     expect(badLink.status).toBe(400);
+
+    const credLink = await rawRequest(port, {
+      method: "POST",
+      path: "/api/action-queue",
+      headers: writeHeaders(port),
+      body: JSON.stringify({ title: "Cred link", link: "https://user:pass@example.com/x" }),
+    });
+    expect(credLink.status).toBe(400);
 
     // Create
     const createRes = await rawRequest(port, {
@@ -132,6 +147,15 @@ describe("action queue HTTP routes", () => {
     const created = JSON.parse(createRes.body).item;
     expect(created.version).toBe(1);
     expect(harness.refreshes).toBe(1);
+
+    // Check off requires version
+    const missingVersion = await rawRequest(port, {
+      method: "POST",
+      path: "/api/action-queue/check",
+      headers: writeHeaders(port),
+      body: JSON.stringify({ id: created.id, done: true }),
+    });
+    expect(missingVersion.status).toBe(400);
 
     // Check off
     const checkRes = await rawRequest(port, {
@@ -164,7 +188,7 @@ describe("action queue HTTP routes", () => {
     expect(restoreRes.status).toBe(200);
     expect(JSON.parse(restoreRes.body).version).toBe(3);
 
-    // Update
+    // Partial PATCH preserves detail, by, and link
     const patchRes = await rawRequest(port, {
       method: "PATCH",
       path: "/api/action-queue",
@@ -172,15 +196,15 @@ describe("action queue HTTP routes", () => {
       body: JSON.stringify({
         id: created.id,
         version: 3,
-        title: "Verify API key (done soon)",
-        detail: "Updated detail.",
-        by: "Ops",
-        link: "#settings",
-        autoRule: "",
+        title: "Verify API key (updated)",
       }),
     });
     expect(patchRes.status).toBe(200);
-    expect(JSON.parse(patchRes.body).item.version).toBe(4);
+    const patched = JSON.parse(patchRes.body).item;
+    expect(patched.version).toBe(4);
+    expect(patched.detail).toBe("Needed for local connector.");
+    expect(patched.by).toBe("Ops");
+    expect(patched.link).toBe("#settings");
 
     // Delete
     const delRes = await fetch(`${harness.server.url}/api/action-queue`, {

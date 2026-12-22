@@ -74,7 +74,33 @@ async function startIsolatedActionQueueServer() {
 }
 
 test.describe("War Room Action Queue strip", () => {
-  test("renders expanded on War Room desktop, collapses to peek on other pages, and supports check off, restore, Show more, and Add item with zero CSP violations", async ({
+  test("keeps + Add reachable on a fresh empty database and creates the first item from the UI", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedActionQueueServer();
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${harness.baseUrl}/#overview`, { waitUntil: "networkidle" });
+
+      await expect(page.locator("#action-queue")).toBeVisible();
+      await expect(page.locator("#aq-count")).toHaveText("0");
+      await expect(page.locator("#aq-rows")).toContainText("Nothing open. Nice.");
+
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("First unblocked item");
+      await page.locator("#aq-in-detail").fill("Created straight from an empty database.");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+
+      await expect(page.locator("#aq-count")).toHaveText("1");
+      await expect(page.locator("#aq-rows")).toContainText("First unblocked item");
+      // Focus returns to + Add after form submission
+      await expect(page.locator("#aq-add-toggle")).toBeFocused();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("renders expanded on War Room desktop, preserves keyboard focus, collapses on other pages, and supports Show more, Check off, Restore, and mail-sweep auto-close with zero CSP violations", async ({
     page,
   }) => {
     const harness = await startIsolatedActionQueueServer();
@@ -86,7 +112,7 @@ test.describe("War Room Action Queue strip", () => {
       actionQueueCreateSchema.parse({
         title: "Confirm demo portfolio link",
         detail:
-          "Review the public demo portfolio URL and confirm the summary text matches the latest build before sending it out to any external recruiter or hiring manager.",
+          "Review the public demo portfolio URL and confirm the summary text matches the latest build before sharing it with any external recruiter or hiring manager during active outreach this week.",
         addedDate: "2026-12-18",
         by: "Ops",
         link: "#profile",
@@ -129,11 +155,19 @@ test.describe("War Room Action Queue strip", () => {
       await expect(page.locator("#aq-toggle")).toHaveText("Hide");
       await expect(page.locator("#aq-rows")).toBeVisible();
 
-      // Long detail is clamped with Show more / Show less toggle
+      // Long detail (> 160 chars) toggles in place and preserves keyboard focus
       const moreBtn = page.locator(".aq-more-btn").first();
       await expect(moreBtn).toHaveText("Show more");
-      await moreBtn.click();
+      await moreBtn.focus();
+      await page.keyboard.press("Enter");
       await expect(moreBtn).toHaveText("Show less");
+      await expect(moreBtn).toBeFocused();
+
+      // Focus on Check off survives a live refresh
+      const firstCheck = page.locator("[data-aq-done]").first();
+      await firstCheck.focus();
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await expect(firstCheck).toBeFocused();
 
       // Navigating to another page collapses the strip to one-line peek by default
       await page.locator('a[data-page="mail"]').click();
@@ -145,7 +179,7 @@ test.describe("War Room Action Queue strip", () => {
       await page.locator("#aq-toggle").click();
       await expect(page.locator("#aq-rows")).toBeVisible();
 
-      // Check off moves item to Completed (never deletes)
+      // Check off moves item to Completed (never deletes) and keeps focus inside strip
       await page.locator("[data-aq-done]").first().click();
       await expect(page.locator("#aq-count")).toHaveText("1");
       await expect(page.locator("#aq-done")).toBeVisible();
@@ -155,16 +189,6 @@ test.describe("War Room Action Queue strip", () => {
       await page.locator("#aq-done summary").click();
       await page.locator("[data-aq-restore]").first().click();
       await expect(page.locator("#aq-count")).toHaveText("2");
-
-      // Add item via inline form
-      await page.locator("#aq-add-toggle").click();
-      await page.locator("#aq-in-title").fill("Approve new interview template");
-      await page.locator("#aq-in-by").fill("Prep");
-      await page.locator("#aq-in-link").fill("#interviews");
-      await page.locator("#aq-in-detail").fill("Quick review of the demo prep notes.");
-      await page.locator('#aq-add-form button[type="submit"]').click();
-      await expect(page.locator("#aq-count")).toHaveText("3");
-      await expect(page.locator("#aq-rows")).toContainText("Approve new interview template");
 
       // Logging a fresh email sweep auto-closes the mail-sweep item
       updateMailMeta(
@@ -177,7 +201,7 @@ test.describe("War Room Action Queue strip", () => {
         }),
       );
       await page.locator("#refresh-button").click();
-      await expect(page.locator("#aq-count")).toHaveText("2");
+      await expect(page.locator("#aq-count")).toHaveText("1");
 
       expect(externalRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
@@ -188,15 +212,17 @@ test.describe("War Room Action Queue strip", () => {
     }
   });
 
-  test("collapses by default on mobile 390x844 with zero horizontal overflow", async ({ page }) => {
+  test("collapses by default on mobile 390x844 and never clips Check off with a long Added by label", async ({
+    page,
+  }) => {
     const harness = await startIsolatedActionQueueServer();
     createActionQueueItem(
       harness.wsDb.db,
       actionQueueCreateSchema.parse({
-        title: "Review demo job leads filters",
+        title: "Review demo job leads filters and verify remote-only defaults across profiles",
         detail: "Confirm remote-only filter defaults.",
         addedDate: "2026-12-18",
-        by: "Ops",
+        by: "Operations Automation Coordinator Team 4",
         link: "#leads",
       }),
     );
@@ -208,15 +234,29 @@ test.describe("War Room Action Queue strip", () => {
       await expect(page.locator("#action-queue")).toBeVisible();
       await expect(page.locator("#aq-toggle")).toHaveText("Show all");
       await expect(page.locator("#aq-peek")).toBeVisible();
+      await expect(page.locator("#aq-rows")).toBeHidden();
 
-      // Expand on mobile and verify zero horizontal overflow
+      // Expand on mobile and verify zero horizontal overflow AND Check off button fits inside card
       await page.locator("#aq-toggle").click();
       await expect(page.locator("#aq-rows")).toBeVisible();
 
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-      );
-      expect(overflow).toBe(false);
+      const layout = await page.evaluate(() => {
+        const card = document.querySelector(".aq-card");
+        const btn = document.querySelector("[data-aq-done]");
+        if (!card || !btn) return null;
+        const cardRect = card.getBoundingClientRect();
+        const btnRect = btn.getBoundingClientRect();
+        return {
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          btnInsideCard: btnRect.right <= cardRect.right + 1 && btnRect.left >= cardRect.left - 1,
+          btnInsideViewport: btnRect.right <= window.innerWidth,
+        };
+      });
+      expect(layout).toEqual({
+        docOverflow: false,
+        btnInsideCard: true,
+        btnInsideViewport: true,
+      });
     } finally {
       await harness.close();
     }

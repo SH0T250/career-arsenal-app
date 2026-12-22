@@ -155,6 +155,12 @@
   font-size: 0.8125rem;
 }
 
+.aq-cap-note {
+  margin: 0 16px 10px;
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
+
 .aq-feedback.is-error {
   border-color: rgb(255 107 129 / 35%);
   background: rgb(255 107 129 / 10%);
@@ -410,8 +416,15 @@
   .aq-side {
     width: 100%;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 6px 8px;
+  }
+
+  .aq-chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .aq-done {

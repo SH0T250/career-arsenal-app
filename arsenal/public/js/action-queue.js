@@ -32,6 +32,10 @@ import {
  */
 
 /**
+ * @typedef {{ kind: "done" | "restore" | "more" | "link"; id: string; index: number }} FocusAnchor
+ */
+
+/**
  * @param {Document} doc
  * @param {{ initialPage?: string; fetchImpl?: typeof fetch; windowRef?: Window }} [options]
  * @returns {ActionQueueController}
@@ -45,6 +49,7 @@ export function mountActionQueue(doc, options = {}) {
   let userOpen = null;
   let addFormOpen = false;
   let busy = false;
+  let loaded = false;
   let routeUnavailable = false;
   let destroyed = false;
   let requestSeq = 0;
@@ -108,7 +113,7 @@ export function mountActionQueue(doc, options = {}) {
   toggleButton.id = "aq-toggle";
   toggleButton.textContent = "Hide";
   toggleButton.setAttribute("aria-expanded", "true");
-  toggleButton.setAttribute("aria-controls", "aq-rows");
+  toggleButton.setAttribute("aria-controls", "aq-rows aq-done");
 
   headActions.append(addButton, toggleButton);
   header.append(headMain, headActions);
@@ -120,6 +125,12 @@ export function mountActionQueue(doc, options = {}) {
   feedback.setAttribute("role", "status");
   feedback.setAttribute("aria-live", "polite");
   feedback.hidden = true;
+
+  // Cap notice when more than 20 open items exist
+  const capNote = doc.createElement("p");
+  capNote.className = "aq-cap-note";
+  capNote.id = "aq-cap-note";
+  capNote.hidden = true;
 
   // Inline Add Form (collapsed by default)
   const addForm = doc.createElement("form");
@@ -176,8 +187,7 @@ export function mountActionQueue(doc, options = {}) {
   /** @type {readonly [ActionQueueAutoRule, string][]} */
   const ruleOptions = [
     ["", "Manual check-off"],
-    ["mail-sweep", "Auto-close when mail sweep <= 3 days old"],
-    ["source-health", "Auto-close when sources are healthy"],
+    ["mail-sweep", "Auto-close while Email Sweep is <= 72 hours old"],
   ];
   for (const [val, text] of ruleOptions) {
     const opt = doc.createElement("option");
@@ -239,7 +249,7 @@ export function mountActionQueue(doc, options = {}) {
   doneList.className = "aq-list";
   doneBox.append(doneSummary, doneList);
 
-  section.append(header, feedback, addForm, openList, doneBox);
+  section.append(header, feedback, addForm, capNote, openList, doneBox);
 
   /**
    * @param {string} message
@@ -257,6 +267,70 @@ export function mountActionQueue(doc, options = {}) {
     return defaultActionQueueOpen(currentPage, win.innerWidth);
   }
 
+  /**
+   * Captures which list item control currently holds keyboard focus so a DOM
+   * redraw can put focus right back on the same item or its nearest neighbor.
+   * @returns {FocusAnchor | null}
+   */
+  function captureListFocus() {
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLElement)) return null;
+    if (!openList.contains(active) && !doneList.contains(active)) return null;
+
+    const doneId = active.getAttribute("data-aq-done");
+    if (doneId) {
+      const list = [...openList.querySelectorAll("[data-aq-done]")];
+      return { kind: "done", id: doneId, index: list.indexOf(active) };
+    }
+    const restoreId = active.getAttribute("data-aq-restore");
+    if (restoreId) {
+      const list = [...doneList.querySelectorAll("[data-aq-restore]")];
+      return { kind: "restore", id: restoreId, index: list.indexOf(active) };
+    }
+    const moreId = active.getAttribute("data-aq-more");
+    if (moreId) {
+      const list = [...openList.querySelectorAll("[data-aq-more]")];
+      return { kind: "more", id: moreId, index: list.indexOf(active) };
+    }
+    const linkId = active.getAttribute("data-aq-link");
+    if (linkId) {
+      const list = [...openList.querySelectorAll("[data-aq-link]")];
+      return { kind: "link", id: linkId, index: list.indexOf(active) };
+    }
+    return null;
+  }
+
+  /**
+   * @param {FocusAnchor | null} anchor
+   */
+  function restoreListFocus(anchor) {
+    if (!anchor) return;
+    const attr = `data-aq-${anchor.kind}`;
+    const container = anchor.kind === "restore" ? doneList : openList;
+    const candidates = [...container.querySelectorAll(`[${attr}]`)].filter(
+      (el) => el instanceof HTMLElement,
+    );
+    const exact = candidates.find((el) => el.getAttribute(attr) === anchor.id);
+    if (exact instanceof HTMLElement && !exact.hidden) {
+      exact.focus({ preventScroll: true });
+      return;
+    }
+    // Item moved or was removed: focus the next item at the same index or previous one.
+    if (candidates.length > 0) {
+      const clampedIdx = Math.min(Math.max(0, anchor.index), candidates.length - 1);
+      const fallback = candidates[clampedIdx];
+      if (fallback instanceof HTMLElement) {
+        fallback.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (anchor.kind === "restore" && !doneBox.hidden) {
+      doneSummary.focus({ preventScroll: true });
+      return;
+    }
+    toggleButton.focus({ preventScroll: true });
+  }
+
   /** @param {ActionQueueOpenItem} item */
   function buildOpenItem(item) {
     const li = doc.createElement("li");
@@ -272,6 +346,7 @@ export function mountActionQueue(doc, options = {}) {
       const link = doc.createElement("a");
       link.href = safeHref;
       link.textContent = item.title;
+      link.setAttribute("data-aq-link", item.id);
       if (!safeHref.startsWith("#")) {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
@@ -283,8 +358,10 @@ export function mountActionQueue(doc, options = {}) {
     mainCol.append(titleEl);
 
     if (item.detail) {
+      const detailId = `aq-detail-${item.id}`;
       const detailEl = doc.createElement("small");
       detailEl.className = "aq-card-detail";
+      detailEl.id = detailId;
       const clampable = shouldClampDetail(item.detail);
       const isDetailOpen = expandedDetails.has(item.id);
       detailEl.textContent = clampable && !isDetailOpen ? clampDetail(item.detail) : item.detail;
@@ -296,10 +373,16 @@ export function mountActionQueue(doc, options = {}) {
         moreBtn.className = "aq-more-btn";
         moreBtn.textContent = isDetailOpen ? "Show less" : "Show more";
         moreBtn.setAttribute("aria-expanded", String(isDetailOpen));
+        moreBtn.setAttribute("aria-controls", detailId);
+        moreBtn.setAttribute("data-aq-more", item.id);
         moreBtn.addEventListener("click", () => {
-          if (expandedDetails.has(item.id)) expandedDetails.delete(item.id);
-          else expandedDetails.add(item.id);
-          render();
+          // Update in place so keyboard focus stays right on this button.
+          const nextOpen = !expandedDetails.has(item.id);
+          if (nextOpen) expandedDetails.add(item.id);
+          else expandedDetails.delete(item.id);
+          detailEl.textContent = nextOpen ? item.detail : clampDetail(item.detail);
+          moreBtn.textContent = nextOpen ? "Show less" : "Show more";
+          moreBtn.setAttribute("aria-expanded", String(nextOpen));
         });
         mainCol.append(moreBtn);
       }
@@ -328,6 +411,7 @@ export function mountActionQueue(doc, options = {}) {
     checkBtn.className = "aq-btn aq-check";
     checkBtn.textContent = "Check off";
     checkBtn.title = "Check this off. You can restore it from Completed.";
+    checkBtn.setAttribute("aria-label", `Check off ${item.title}`);
     checkBtn.disabled = busy;
     checkBtn.setAttribute("data-aq-done", item.id);
     checkBtn.addEventListener("click", () => {
@@ -367,6 +451,7 @@ export function mountActionQueue(doc, options = {}) {
     restoreBtn.type = "button";
     restoreBtn.className = "aq-btn aq-check";
     restoreBtn.textContent = "Restore";
+    restoreBtn.setAttribute("aria-label", `Restore ${item.title}`);
     restoreBtn.disabled = busy;
     restoreBtn.setAttribute("data-aq-restore", item.id);
     restoreBtn.addEventListener("click", () => {
@@ -378,19 +463,20 @@ export function mountActionQueue(doc, options = {}) {
     return li;
   }
 
-  function render() {
+  /** @param {FocusAnchor | null} [explicitFocus] */
+  function render(explicitFocus = null) {
     if (destroyed) return;
-    const items = payload?.items ?? [];
-    const doneItems = payload?.done ?? [];
-    const hasAnything = items.length > 0 || doneItems.length > 0 || addFormOpen;
-
-    section.hidden = routeUnavailable || !hasAnything;
+    section.hidden = routeUnavailable || !loaded;
     if (section.hidden) return;
 
+    const focusAnchor = explicitFocus ?? captureListFocus();
+    const items = payload?.items ?? [];
+    const doneItems = payload?.done ?? [];
     const open = isExpanded() || addFormOpen;
+
     section.classList.toggle("is-closed", !open);
 
-    countBadge.textContent = String(items.length);
+    countBadge.textContent = String(payload?.counts.totalOpen ?? items.length);
     desc.hidden = !open;
     peek.hidden = open;
     peek.textContent = formatPeekSummary(items, doneItems.length);
@@ -398,9 +484,16 @@ export function mountActionQueue(doc, options = {}) {
     toggleButton.textContent = open ? "Hide" : "Show all";
     toggleButton.setAttribute("aria-expanded", String(open));
 
+    // Keep + Add reachable in all states (including empty queue or collapsed strip).
+    addButton.hidden = false;
     addButton.setAttribute("aria-expanded", String(addFormOpen));
     addForm.hidden = !addFormOpen;
-    addButton.hidden = !open && !addFormOpen;
+
+    const isCapped = Boolean(payload?.counts.capped);
+    capNote.hidden = !open || !isCapped;
+    if (isCapped && payload) {
+      capNote.textContent = `Showing ${items.length} of ${payload.counts.totalOpen} open items.`;
+    }
 
     openList.hidden = !open;
     openList.replaceChildren();
@@ -423,9 +516,12 @@ export function mountActionQueue(doc, options = {}) {
       doneList.append(buildDoneItem(item));
     }
     doneBox.open = wasDoneOpen;
+
+    restoreListFocus(focusAnchor);
   }
 
-  async function load() {
+  /** @param {FocusAnchor | null} [focusAfter] */
+  async function load(focusAfter = null) {
     const seq = ++requestSeq;
     try {
       const res = await fetchFn("/api/action-queue", {
@@ -435,6 +531,7 @@ export function mountActionQueue(doc, options = {}) {
       if (destroyed || seq !== requestSeq) return;
       if (res.status === 404) {
         routeUnavailable = true;
+        loaded = false;
         payload = null;
         render();
         return;
@@ -447,8 +544,9 @@ export function mountActionQueue(doc, options = {}) {
       const data = await res.json();
       if (destroyed || seq !== requestSeq) return;
       routeUnavailable = false;
+      loaded = true;
       payload = data;
-      render();
+      render(focusAfter);
     } catch {
       if (destroyed || seq !== requestSeq) return;
       if (payload !== null) showFeedback("The local server did not answer.", true);
@@ -462,8 +560,11 @@ export function mountActionQueue(doc, options = {}) {
    */
   async function toggleItemDone(id, done, version) {
     if (busy || destroyed) return;
+    const focusBefore = captureListFocus();
     busy = true;
-    render();
+    for (const btn of section.querySelectorAll(".aq-check")) {
+      if (btn instanceof HTMLButtonElement) btn.disabled = true;
+    }
     try {
       const res = await fetchFn("/api/action-queue/check", {
         method: "POST",
@@ -479,15 +580,18 @@ export function mountActionQueue(doc, options = {}) {
       if (destroyed) return;
       if (res.ok && out.ok) {
         showFeedback(out.label ? `${out.label}.` : done ? "Checked off." : "Restored.", false);
-        await load();
-      } else {
-        showFeedback(out.message ? `Not saved: ${out.message}` : "Could not update item.", true);
+        busy = false;
+        await load(focusBefore);
+        return;
       }
+      showFeedback(out.message ? `Not saved: ${out.message}` : "Could not update item.", true);
     } catch {
       if (!destroyed) showFeedback("The local server did not answer.", true);
     } finally {
-      busy = false;
-      render();
+      if (busy) {
+        busy = false;
+        render(focusBefore);
+      }
     }
   }
 
@@ -534,7 +638,7 @@ export function mountActionQueue(doc, options = {}) {
       return;
     }
     if (link && !safeActionLink(link)) {
-      formError.textContent = "Link must be a #page hash or an https URL.";
+      formError.textContent = "Link must be a #page hash or an https URL without credentials.";
       formError.hidden = false;
       linkInput.focus();
       return;
@@ -555,28 +659,34 @@ export function mountActionQueue(doc, options = {}) {
           },
           body: JSON.stringify({ title, detail, by, link, autoRule }),
         });
-        const out = /** @type {{ ok?: boolean; item?: { title?: string }; message?: string }} */ (
-          await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }))
-        );
+        const out =
+          /** @type {{ ok?: boolean; item?: { id?: string; title?: string }; message?: string }} */ (
+            await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }))
+          );
         if (destroyed) return;
         if (res.ok && out.ok) {
           addForm.reset();
           addFormOpen = false;
           showFeedback(`Added: ${out.item?.title ?? title}.`, false);
+          busy = false;
+          saveBtn.disabled = false;
           await load();
-        } else {
-          formError.textContent = out.message ?? "Could not add item.";
-          formError.hidden = false;
+          addButton.focus({ preventScroll: true });
+          return;
         }
+        formError.textContent = out.message ?? "Could not add item.";
+        formError.hidden = false;
       } catch {
         if (!destroyed) {
           formError.textContent = "The local server did not answer.";
           formError.hidden = false;
         }
       } finally {
-        busy = false;
-        saveBtn.disabled = false;
-        render();
+        if (busy) {
+          busy = false;
+          saveBtn.disabled = false;
+          render();
+        }
       }
     })();
   });

@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { closeDatabase, openDatabase, type Database } from "../arsenal/src/db/database.ts";
 import { loadMigrations, migrate } from "../arsenal/src/db/migrate.ts";
-import { actionQueueCreateSchema, sanitizeActionLink } from "../arsenal/src/action-queue/schema.ts";
+import {
+  actionQueueCreateSchema,
+  actionQueueUpdateSchema,
+  sanitizeActionLink,
+} from "../arsenal/src/action-queue/schema.ts";
 import {
   ActionQueueStoreError,
   createActionQueueItem,
   deleteActionQueueItem,
   listActionQueue,
-  resolveActionQueue,
   setActionQueueItemDone,
   updateActionQueueItem,
 } from "../arsenal/src/action-queue/store.ts";
@@ -30,109 +33,25 @@ function memoryDb(): Database {
   return db;
 }
 
-const NOW = Date.parse("2026-12-08T12:00:00Z");
-
-describe("resolveActionQueue (JSON contract parity)", () => {
-  const item = (overrides: Record<string, unknown> = {}) => ({
-    id: "i1",
-    title: "Approve key",
-    detail: "Needed for local connector.",
-    added: "2026-12-07",
-    by: "Ops",
-    status: "open",
-    ...overrides,
-  });
-
-  it("filters closed items, preserves dashboard-checked done items, and carries updated date", () => {
-    const resolved = resolveActionQueue(
-      {
-        updated: "2026-12-07",
-        items: [
-          item({ id: "open-1", title: "Open one" }),
-          item({ id: "closed-ext", title: "Closed externally", status: "done" }),
-          item({
-            id: "done-dash",
-            title: "Checked off in app",
-            status: "done",
-            checked_by: "dashboard",
-            done_at: "2026-12-07T15:00:00Z",
-          }),
-        ],
-      },
-      { now: NOW },
-    );
-
-    expect(resolved.updated).toBe("2026-12-07");
-    expect(resolved.items.map((x) => x.id)).toEqual(["open-1"]);
-    expect(resolved.done.map((x) => x.id)).toEqual(["done-dash"]);
-  });
-
-  it("only allows in-page hashes or https links", () => {
-    const links = [
-      "#mail",
-      "https://example.com/x",
-      "javascript:alert(1)",
-      "http://example.com",
-      "//evil.example",
-      "#a b",
-    ];
-    const out = resolveActionQueue(
-      { items: links.map((link, idx) => item({ id: `l${idx}`, link })) },
-      { now: NOW },
-    ).items.map((i) => i.link);
-    expect(out).toEqual(["#mail", "https://example.com/x", "", "", "", ""]);
+describe("sanitizeActionLink", () => {
+  it("allows hashes and credential-free https URLs and rejects unsafe or credentialed links", () => {
+    expect(sanitizeActionLink("#mail")).toBe("#mail");
+    expect(sanitizeActionLink("https://EXAMPLE.COM/setup")).toBe("https://example.com/setup");
+    expect(sanitizeActionLink("https://user:pass@example.com/x")).toBe("");
+    expect(sanitizeActionLink("https://user@example.com/x")).toBe("");
+    expect(sanitizeActionLink("javascript:alert(1)")).toBe("");
+    expect(sanitizeActionLink("http://example.com")).toBe("");
     expect(sanitizeActionLink("data:text/html,hi")).toBe("");
-  });
-
-  it("auto-closes mail-sweep items when the sweep is <= 3 days old and appends date when stale", () => {
-    const raw = { items: [item({ id: "mail", auto: "mail-sweep", detail: "Sweep inbox." })] };
-    const stale = resolveActionQueue(raw, { now: NOW, mailScannedAt: "2026-11-17" });
-    expect(stale.items).toHaveLength(1);
-    expect(stale.items[0]?.detail).toMatch(/Last run 2026-11-17\./);
-
-    const fresh = resolveActionQueue(raw, { now: NOW, mailScannedAt: "2026-12-06" });
-    expect(fresh.items).toHaveLength(0);
-    expect(fresh.counts.autoHidden).toBe(1);
-
-    const neverSwept = resolveActionQueue(raw, { now: NOW });
-    expect(neverSwept.items).toHaveLength(1);
-  });
-
-  it("auto-closes source-health items once no board is failing", () => {
-    const raw = { items: [item({ id: "src", auto: "source-health" })] };
-    const failing = resolveActionQueue(raw, {
-      now: NOW,
-      sourceHealth: {
-        boards: [
-          { name: "Board A", state: "failing" },
-          { name: "Board B", state: "ok" },
-        ],
-      },
-    });
-    expect(failing.items).toHaveLength(1);
-
-    const healthy = resolveActionQueue(raw, {
-      now: NOW,
-      sourceHealth: { boards: [{ name: "Board A", state: "ok" }] },
-    });
-    expect(healthy.items).toHaveLength(0);
-
-    const unknown = resolveActionQueue(raw, { now: NOW, sourceHealth: null });
-    expect(unknown.items).toHaveLength(1);
-  });
-
-  it("handles missing/broken input safely and caps open items at 20", () => {
-    expect(resolveActionQueue(null, { now: NOW }).items).toEqual([]);
-    expect(resolveActionQueue({ items: "nope" }, { now: NOW }).items).toEqual([]);
-    const many = Array.from({ length: 50 }, (_, n) => item({ id: `i${n}`, title: `T${n}` }));
-    expect(resolveActionQueue({ items: many }, { now: NOW }).items).toHaveLength(20);
+    expect(sanitizeActionLink("//evil.example")).toBe("");
+    expect(sanitizeActionLink("#a b")).toBe("");
   });
 });
 
 describe("SQLite action queue store", () => {
-  it("creates, updates, checks off, restores, and deletes with optimistic concurrency", () => {
+  it("creates, partially updates, checks off, preserves done_at, restores, and deletes with optimistic concurrency", () => {
     const db = memoryDb();
-    const fixedNow = () => new Date("2026-12-18T14:00:00.000Z");
+    const t1 = () => new Date("2026-12-18T14:00:00.000Z");
+    const t2 = () => new Date("2026-12-18T16:00:00.000Z");
 
     const created = createActionQueueItem(
       db,
@@ -142,72 +61,79 @@ describe("SQLite action queue store", () => {
         by: "Ops",
         link: "#profile",
       }),
-      { now: fixedNow },
+      { now: t1 },
     );
     expect(created.version).toBe(1);
     expect(created.added).toBe("2026-12-18");
 
+    // Partial PATCH preserves omitted detail, by, link, and autoRule
     const updated = updateActionQueueItem(
       db,
-      {
+      actionQueueUpdateSchema.parse({
         id: created.id,
         version: 1,
         title: "Confirm portfolio link (updated)",
-        detail: "Verify demo URL and bio.",
-        addedDate: "2026-12-18",
-        by: "Ops",
-        link: "#profile",
-        autoRule: "",
-      },
-      { now: fixedNow },
+      }),
+      { now: t1 },
     );
     expect(updated.version).toBe(2);
+    expect(updated.title).toBe("Confirm portfolio link (updated)");
+    expect(updated.detail).toBe("Verify demo URL before sharing.");
+    expect(updated.by).toBe("Ops");
+    expect(updated.link).toBe("#profile");
 
     // Stale version fails with 409
     expect(() =>
-      updateActionQueueItem(db, {
-        id: created.id,
-        version: 1,
-        title: "Stale",
-        detail: "",
-        addedDate: "",
-        by: "",
-        link: "",
-        autoRule: "",
-      }),
+      updateActionQueueItem(
+        db,
+        actionQueueUpdateSchema.parse({
+          id: created.id,
+          version: 1,
+          title: "Stale",
+        }),
+      ),
     ).toThrow(ActionQueueStoreError);
 
     // Check off moves to done (never deletes)
     const checked = setActionQueueItemDone(
       db,
       { id: created.id, done: true, version: 2 },
-      { now: fixedNow },
+      { now: t1 },
     );
     expect(checked.done).toBe(true);
     expect(checked.version).toBe(3);
 
-    let list = listActionQueue(db, { now: fixedNow });
+    let list = listActionQueue(db, { now: t1 });
     expect(list.items).toHaveLength(0);
     expect(list.done).toHaveLength(1);
-    expect(list.done[0]?.title).toBe("Confirm portfolio link (updated)");
+    expect(list.done[0]?.doneAt).toBe("2026-12-18T14:00:00.000Z");
+
+    // Re-checking off an already-done dashboard item preserves its original done_at
+    const rechecked = setActionQueueItemDone(
+      db,
+      { id: created.id, done: true, version: 3 },
+      { now: t2 },
+    );
+    expect(rechecked.version).toBe(4);
+    expect(listActionQueue(db, { now: t2 }).done[0]?.doneAt).toBe("2026-12-18T14:00:00.000Z");
 
     // Restore brings it back to open
     const restored = setActionQueueItemDone(
       db,
-      { id: created.id, done: false, version: 3 },
-      { now: fixedNow },
+      { id: created.id, done: false, version: 4 },
+      { now: t2 },
     );
     expect(restored.done).toBe(false);
-    expect(restored.version).toBe(4);
+    expect(restored.version).toBe(5);
 
-    list = listActionQueue(db, { now: fixedNow });
+    list = listActionQueue(db, { now: t2 });
     expect(list.items).toHaveLength(1);
     expect(list.done).toHaveLength(0);
 
     // Delete with current version succeeds
-    const deleted = deleteActionQueueItem(db, { id: created.id, version: 4 });
+    const deleted = deleteActionQueueItem(db, { id: created.id, version: 5 });
     expect(deleted.id).toBe(created.id);
-    expect(listActionQueue(db, { now: fixedNow }).items).toHaveLength(0);
+    expect(listActionQueue(db, { now: t2 }).items).toHaveLength(0);
   });
 
   it("refuses to restore an item closed externally (not checked_by dashboard)", () => {
@@ -219,12 +145,12 @@ describe("SQLite action queue store", () => {
       ) VALUES ('ext-1', 1, 'Closed by agent', '', '2026-12-18', 'Agent', '', '', 'done', 'open', '2026-12-18T12:00:00Z', 'agent', '2026-12-18T10:00:00Z', '2026-12-18T12:00:00Z')`,
     ).run();
 
-    expect(() => setActionQueueItemDone(db, { id: "ext-1", done: false })).toThrow(
+    expect(() => setActionQueueItemDone(db, { id: "ext-1", done: false, version: 1 })).toThrow(
       /closed externally/i,
     );
   });
 
-  it("integrates mail-sweep auto-close with email_sweep_meta.scanned_at", () => {
+  it("enforces a strict 0 to 72 hour mail-sweep auto-close window and never hides for future scans", () => {
     const db = memoryDb();
     const fixedNow = () => new Date("2026-12-18T12:00:00.000Z");
 
@@ -242,27 +168,12 @@ describe("SQLite action queue store", () => {
     // Never swept -> visible
     expect(listActionQueue(db, { now: fixedNow }).items).toHaveLength(1);
 
-    // Old sweep (10 days ago) -> visible with Last run date appended
+    // 71 hours old -> hidden
     updateMailMeta(
       db,
       mailMetaUpdateSchema.parse({
         expectedVersion: 1,
-        scannedAt: "2026-12-08T09:00:00.000Z",
-        labels: {},
-        notes: "",
-      }),
-      { now: fixedNow },
-    );
-    const staleList = listActionQueue(db, { now: fixedNow });
-    expect(staleList.items).toHaveLength(1);
-    expect(staleList.items[0]?.detail).toContain("Last run 2026-12-08.");
-
-    // Fresh sweep (1 day ago) -> auto-closed!
-    updateMailMeta(
-      db,
-      mailMetaUpdateSchema.parse({
-        expectedVersion: 2,
-        scannedAt: "2026-12-17T09:00:00.000Z",
+        scannedAt: "2026-12-15T13:00:00.000Z",
         labels: {},
         notes: "",
       }),
@@ -271,5 +182,51 @@ describe("SQLite action queue store", () => {
     const freshList = listActionQueue(db, { now: fixedNow });
     expect(freshList.items).toHaveLength(0);
     expect(freshList.counts.autoHidden).toBe(1);
+
+    // 73 hours old -> visible with Last run date appended
+    updateMailMeta(
+      db,
+      mailMetaUpdateSchema.parse({
+        expectedVersion: 2,
+        scannedAt: "2026-12-15T11:00:00.000Z",
+        labels: {},
+        notes: "",
+      }),
+      { now: fixedNow },
+    );
+    const staleList = listActionQueue(db, { now: fixedNow });
+    expect(staleList.items).toHaveLength(1);
+    expect(staleList.items[0]?.detail).toContain("Last run 2026-12-15.");
+
+    // Future scan timestamp -> never hides reminder
+    updateMailMeta(
+      db,
+      mailMetaUpdateSchema.parse({
+        expectedVersion: 3,
+        scannedAt: "2026-12-19T12:00:00.000Z",
+        labels: {},
+        notes: "",
+      }),
+      { now: fixedNow },
+    );
+    const futureList = listActionQueue(db, { now: fixedNow });
+    expect(futureList.items).toHaveLength(1);
+  });
+
+  it("caps open display at 20 items while reporting totalOpen and capped flag", () => {
+    const db = memoryDb();
+    const fixedNow = () => new Date("2026-12-18T12:00:00.000Z");
+
+    for (let i = 0; i < 23; i += 1) {
+      createActionQueueItem(db, actionQueueCreateSchema.parse({ title: `Item ${i + 1}` }), {
+        now: fixedNow,
+      });
+    }
+
+    const list = listActionQueue(db, { now: fixedNow });
+    expect(list.items).toHaveLength(20);
+    expect(list.counts.open).toBe(20);
+    expect(list.counts.totalOpen).toBe(23);
+    expect(list.counts.capped).toBe(true);
   });
 });
