@@ -340,11 +340,22 @@ img {
   }
 
   .rail-list > li {
-    flex: 0 1 96px;
+    flex: 1 1 0;
+    max-width: 96px;
+    min-width: 0;
   }
 
   .rail-link {
+    min-width: 0;
     min-height: 52px;
+    padding: var(--space-1) 2px;
+  }
+
+  .rail-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .content {

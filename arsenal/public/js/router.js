@@ -6,8 +6,10 @@
  * fixed list and never used as HTML, a path or a selector.
  */
 
+import { DEFAULT_LEAD_TAB, hashForLeadTab, isValidLeadTab } from "./leads-model.js";
 import { DEFAULT_PROFILE_TAB, hashForProfileTab, isValidProfileTab } from "./profile-model.js";
 
+/** @typedef {import("./leads-model.js").LeadTabId} LeadTabId */
 /** @typedef {import("./profile-model.js").ProfileTabId} ProfileTabId */
 
 /** Longer than any page id or application route. Anything over this is refused before matching. */
@@ -51,6 +53,7 @@ export function pageFromHash(hash, known, fallback) {
  * @property {string | null} detailId Selected application id, or null.
  * @property {boolean} invalidDetail True when an applications/<segment> hash is not a valid id.
  * @property {ProfileTabId | null} profileTab Selected profile tab when page is "profile", or null.
+ * @property {LeadTabId | null} leadsTab Selected job leads tab when page is "leads", or null.
  * @property {string} hash Canonical hash to reflect in the address bar.
  */
 
@@ -74,6 +77,7 @@ export function parseRoute(hash, known, fallback) {
       detailId: null,
       invalidDetail: false,
       profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
+      leadsTab: fallback === "leads" ? DEFAULT_LEAD_TAB : null,
       hash: hashFor(fallback),
     };
   }
@@ -85,6 +89,7 @@ export function parseRoute(hash, known, fallback) {
       detailId: null,
       invalidDetail: false,
       profileTab: exact === "profile" ? DEFAULT_PROFILE_TAB : null,
+      leadsTab: exact === "leads" ? DEFAULT_LEAD_TAB : null,
       hash: hashFor(exact),
     };
   }
@@ -97,6 +102,7 @@ export function parseRoute(hash, known, fallback) {
         detailId: null,
         invalidDetail: false,
         profileTab: null,
+        leadsTab: null,
         hash: hashFor(appsPage),
       };
     }
@@ -106,6 +112,7 @@ export function parseRoute(hash, known, fallback) {
         detailId: rest,
         invalidDetail: false,
         profileTab: null,
+        leadsTab: null,
         hash: hashForApplication(rest),
       };
     }
@@ -116,6 +123,7 @@ export function parseRoute(hash, known, fallback) {
         detailId: rest,
         invalidDetail: true,
         profileTab: null,
+        leadsTab: null,
         hash: `#applications/${rest}`,
       };
     }
@@ -129,6 +137,7 @@ export function parseRoute(hash, known, fallback) {
         detailId: null,
         invalidDetail: false,
         profileTab: rest,
+        leadsTab: null,
         hash: hashForProfileTab(rest),
       };
     }
@@ -137,7 +146,30 @@ export function parseRoute(hash, known, fallback) {
       detailId: null,
       invalidDetail: false,
       profileTab: DEFAULT_PROFILE_TAB,
+      leadsTab: null,
       hash: hashFor(profilePage),
+    };
+  }
+  const leadsPage = known.find((page) => page === "leads");
+  if (leadsPage !== undefined && raw.startsWith("leads/")) {
+    const rest = raw.slice("leads/".length);
+    if (isValidLeadTab(rest)) {
+      return {
+        page: leadsPage,
+        detailId: null,
+        invalidDetail: false,
+        profileTab: null,
+        leadsTab: rest,
+        hash: hashForLeadTab(rest),
+      };
+    }
+    return {
+      page: leadsPage,
+      detailId: null,
+      invalidDetail: false,
+      profileTab: null,
+      leadsTab: DEFAULT_LEAD_TAB,
+      hash: hashFor(leadsPage),
     };
   }
   return {
@@ -145,6 +177,7 @@ export function parseRoute(hash, known, fallback) {
     detailId: null,
     invalidDetail: false,
     profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
+    leadsTab: fallback === "leads" ? DEFAULT_LEAD_TAB : null,
     hash: hashFor(fallback),
   };
 }

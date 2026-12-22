@@ -926,7 +926,33 @@ This pull request adds the **Interviews** page (`#interviews`) to the War Room s
 
 ## PR 9. Job leads
 
-Not started. This section will be written when that pull request is built.
+### What was built
+
+This pull request adds the **Job leads** inbox (`#leads`) to the War Room shell, backed by local SQLite tables, Zod-validated API routes, and a three-tab inbox UI with a configurable on-site region filter:
+
+1. **SQLite migration (`arsenal/src/db/migrations/005_job_leads.sql`):** Adds `STRICT` `main.job_leads` and `main.job_leads_settings` tables in `.arsenal/arsenal.db`. Each lead stores kind (`posting`, `linkedin_message`, or `onsite`), company, role, location, region, source, optional `https:`-only link, status (`new`, `reviewing`, `saved`, `applied`, `dismissed`), lane (`career_track`, `off_target`, `unsorted`), remote flag, LinkedIn unread/InMail flags, sender name, local-only message preview, posted date, notes, integer version, and timestamps. `job_leads_settings` stores the user's configurable on-site region label and comma-separated match terms.
+2. **Validation and store (`arsenal/src/leads/schema.ts`, `arsenal/src/leads/store.ts`):** Uses strict Zod schemas (`.strict()`) at every boundary, validates real calendar dates and `https:`-only links without embedded credentials, enforces required integer-version optimistic concurrency (`expectedVersion`) on lead updates, quick triage, deletes, and on-site region settings, and implements configurable region matching that avoids false positives on two-letter state codes (requiring uppercase or comma-preceded tokens for two-letter codes).
+3. **API routes (`arsenal/src/server/leads-routes.ts`):** Adds `GET`, `POST`, `PATCH`, and `DELETE` on `/api/leads` plus `PUT` on `/api/leads/region`. Every write route enforces loopback `Host`, same-origin `Origin`, `X-Dashboard: 1`, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, zero query parameters, and strict body size limits, and broadcasts an SSE refresh to open tabs after each write.
+4. **War Room Job leads UI (`arsenal/public/js/leads-model.js`, `arsenal/public/js/pages/leads.js`, `arsenal/public/css/leads.css`):**
+   - **Summary KPI tiles:** Postings, LinkedIn messages (unread count), On-site (matching configured region), and Saved to apply.
+   - **Three inbox tabs with hash routes:** Postings (`#leads`), LinkedIn messages (`#leads/messages`), and configurable On-site (`#leads/onsite`).
+   - **Search, filters, and quick triage:** Live search across eight text fields (company, role, location, region, source, sender, message preview, and notes), lane chips and remote-only toggle on Postings, All/Unread/InMail chips and local privacy notice on LinkedIn messages, configurable region filter and source chips on On-site, plus one-click Save, Mark applied, Dismiss/Restore, Mark read/unread, Edit, and two-step Delete.
+   - **Accessible dialogs:** Native `<dialog>` modals for Add/Edit lead and Configure on-site region, with safe backdrop dismissal (requiring mousedown, mouseup, and click outside the dialog bounds) and focus restoration on close. A save response only closes the dialog that started that save, so it never closes a newer dialog or discards its draft.
+   - **Keyboard focus on redraw:** Every lead action, link, and filter chip carries a stable `data-focus-id`, so a background live refresh or the Refresh button keeps keyboard focus on the same control. Inline Delete moves focus to Confirm delete, and Cancel returns focus to that lead's Delete button.
+   - **Region matching:** Two-letter state codes match when uppercase, including when followed by lowercase words such as "Seattle, WA metro area" or "Seattle WA, hybrid". An uppercase code right after a work mode word and followed by a lowercase word, such as "Remote OR hybrid" or "Remote, OR hybrid", is treated as the English word "or" and does not match, while place names such as "Sweet Home, OR area" still match. A late save response never changes the tab or address after its dialog was dismissed or the page was left.
+   - **Backup note:** Like `interviews`, the `job_leads` and `job_leads_settings` tables are owned by the local SQLite database (`.arsenal/arsenal.db`) rather than rebuilt from markdown files. Stop War Room cleanly before copying `.arsenal/arsenal.db` into your backup folder (and include `.arsenal/arsenal.db-wal` and `.arsenal/arsenal.db-shm` if they exist after an unclean exit).
+
+### Why this choice over the alternatives
+
+- **Configurable on-site region in SQLite instead of a hardcoded state:** Any user can set their own city, state, or region keywords from the War Room UI without editing code or YAML files, and leaving the region blank shows all on-site roles.
+- **Local-only message storage:** LinkedIn message previews live strictly in local SQLite and are never sent in any outbound network request.
+- **Strict optimistic concurrency on quick triage and edits:** Even rapid clicks across two open tabs cannot silently overwrite a lead's status or notes; stale writes return `409 Conflict` and prompt a fresh read.
+
+### How to explain it in an interview
+
+- "We built Job leads as a three-tab local inbox backed by `STRICT` SQLite tables and Zod `.strict()` boundary validation, supporting postings, local-only recruiter messages, and a user-configurable on-site region filter."
+- "Our region matcher handles two-letter state codes carefully by requiring uppercase or comma-preceded tokens, preventing false matches on ordinary words like 'or' and 'in'."
+- "All write endpoints require loopback host binding, same-origin headers, `Sec-Fetch-Site: same-origin`, `X-Dashboard: 1`, JSON content type, body size caps, and integer-version optimistic concurrency, then push an SSE refresh to keep every open tab synchronized."
 
 ## PR 10. Email sweep
 

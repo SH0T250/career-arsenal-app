@@ -7,7 +7,7 @@
  */
 
 /** @typedef {import("./icons.js").IconName} IconName */
-/** @typedef {"overview" | "applications" | "interviews" | "profile" | "settings"} PageId */
+/** @typedef {"overview" | "applications" | "interviews" | "leads" | "profile" | "settings"} PageId */
 /**
  * @typedef {object} NavItem
  * @property {PageId} id Also the hash: #overview.
@@ -20,6 +20,7 @@ export const NAV_ITEMS = Object.freeze([
   Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
   Object.freeze({ id: "applications", label: "Applications", icon: "applications" }),
   Object.freeze({ id: "interviews", label: "Interviews", icon: "interviews" }),
+  Object.freeze({ id: "leads", label: "Job leads", icon: "leads" }),
   Object.freeze({ id: "profile", label: "Profile", icon: "profile" }),
   Object.freeze({ id: "settings", label: "Settings", icon: "settings" }),
 ]);
