@@ -171,7 +171,8 @@ const MODE_WORD_BEFORE_RE =
   /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|from home|wfh)\s+$/i;
 const MODE_WORD_BEFORE_COMMA_RE =
   /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|from home|wfh)\s*,\s*$/i;
-const MODE_WORD_AFTER_RE = /^\s+(?:remote|hybrid|onsite|on-site|office|in-person|wfh)(?![A-Za-z])/i;
+const MODE_WORD_AFTER_RE =
+  /^\s+(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|wfh)(?![A-Za-z])/i;
 
 /**
  * Finds an uppercase two-letter state code in a location part.
@@ -179,7 +180,8 @@ const MODE_WORD_AFTER_RE = /^\s+(?:remote|hybrid|onsite|on-site|office|in-person
  * whitespace, or , ) . ! - / on the right. A code that follows a work mode word (or starts the
  * part, or a work mode word followed by a comma) and is followed by a lowercase word is skipped,
  * so "Remote OR hybrid" and "Remote, OR hybrid" do not match OR. After a comma, the code is only
- * skipped when a work mode word also follows it, so "Sweet Home, OR area" still matches OR.
+ * skipped when a work mode word also follows it, so "Sweet Home, OR area" still matches OR. The
+ * code is only read as "or" when a work mode word follows it, so "WA residents only" matches WA.
  * @param {string} part
  * @param {string} upper
  * @returns {boolean}
@@ -194,10 +196,10 @@ function upperStateCodeMatches(part, upper) {
     const spacedBefore = start === 0 || /\s$/.test(before);
     const conjunction =
       spacedBefore &&
-      /^\s+[a-z]/.test(after) &&
-      (start === 0 ||
-        MODE_WORD_BEFORE_RE.test(before) ||
-        (MODE_WORD_BEFORE_COMMA_RE.test(before) && MODE_WORD_AFTER_RE.test(after)));
+      MODE_WORD_AFTER_RE.test(after) &&
+      ((start === 0 && upper === "OR") ||
+        (start !== 0 &&
+          (MODE_WORD_BEFORE_RE.test(before) || MODE_WORD_BEFORE_COMMA_RE.test(before))));
     if (!conjunction) return true;
     match = re.exec(part);
   }

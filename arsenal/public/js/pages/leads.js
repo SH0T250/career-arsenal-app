@@ -316,8 +316,10 @@ export function mountLeads(doc, options = {}) {
           ...patch,
         }),
       });
+      if (destroyed) return;
       if (!response.ok) {
         const err = await readApiError(response, "Could not update job lead.");
+        if (destroyed) return;
         setActionError(err.message);
         announce(err.message);
         await loadData({ background: false });
@@ -326,6 +328,7 @@ export function mountLeads(doc, options = {}) {
       announce(successLabel);
       await loadData({ background: false, restoreFocusId: `edit:${lead.id}` });
     } catch {
+      if (destroyed) return;
       const message = "Could not reach the local server to update the lead.";
       setActionError(message);
       announce(message);
@@ -353,8 +356,10 @@ export function mountLeads(doc, options = {}) {
           expectedVersion: target.version,
         }),
       });
+      if (destroyed) return;
       if (!response.ok) {
         const err = await readApiError(response, "Could not delete job lead.");
+        if (destroyed) return;
         pendingDelete = null;
         setActionError(err.message);
         announce(err.message);
@@ -365,6 +370,7 @@ export function mountLeads(doc, options = {}) {
       announce(`Deleted ${target.company} lead.`);
       await loadData({ background: false, restoreFocusId: "header-add" });
     } catch {
+      if (destroyed) return;
       const message = "Could not reach the local server to delete the lead.";
       setActionError(message);
       announce(message);
@@ -680,6 +686,7 @@ export function mountLeads(doc, options = {}) {
         }
         if (!response.ok) {
           const err = await readApiError(response, "Could not save job lead.");
+          if (destroyed) return;
           errorBanner.textContent = err.message;
           errorBanner.hidden = false;
           submitBtn.disabled = false;
@@ -849,6 +856,7 @@ export function mountLeads(doc, options = {}) {
         }
         if (!response.ok) {
           const err = await readApiError(response, "Could not save region filter.");
+          if (destroyed) return;
           errorBanner.textContent = err.message;
           errorBanner.hidden = false;
           saveBtn.disabled = false;

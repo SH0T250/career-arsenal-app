@@ -99,6 +99,11 @@ describe("leads-model", () => {
       ["Mountain Home ID metro", "", ["ID"], true],
       ["Remote, WA only", "", ["WA"], true],
       ["Remote, OR area", "", ["OR"], true],
+      ["WA residents only", "", ["WA"], true],
+      ["Hybrid WA only", "", ["WA"], true],
+      ["WA hybrid", "", ["WA"], true],
+      ["Remote, OR in office", "", ["OR"], false],
+      ["Hybrid, OR fully remote", "", ["OR"], false],
       ["Hybrid OR remote", "", ["OR"], false],
     ];
     for (const [loc, reg, terms, expected] of parityCases) {
