@@ -375,6 +375,9 @@ function revealCurrentDockLink() {
   const rail = navList.parentElement;
   if (!(currentLink instanceof HTMLElement) || !rail) return;
   if (rail.scrollWidth <= rail.clientWidth) return;
+  // Never scroll a link the keyboard user is on out of view during a refresh.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && rail.contains(focused) && focused !== currentLink) return;
   const linkBox = currentLink.getBoundingClientRect();
   const railBox = rail.getBoundingClientRect();
   if (linkBox.left < railBox.left || linkBox.right > railBox.right) {
