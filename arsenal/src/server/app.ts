@@ -40,6 +40,7 @@ export const MAX_HEADER_BYTES = 16 * 1024;
 export interface Route {
   method: string;
   path: string;
+  prefix?: boolean;
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void;
 }
 
@@ -124,7 +125,9 @@ export function checkRequest(req: IncomingMessage, port: number): void {
 
 function findRoute(req: IncomingMessage, options: ServerOptions): Route | undefined {
   const rawPath = (req.url ?? "").split(/[?#]/, 1)[0] ?? "";
-  return options.routes?.find((r) => r.method === req.method && r.path === rawPath);
+  return options.routes?.find(
+    (r) => r.method === req.method && (r.prefix ? rawPath.startsWith(r.path) : r.path === rawPath),
+  );
 }
 
 async function handle(

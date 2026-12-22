@@ -602,14 +602,14 @@ export function approveAllReady(
   options: ReadyStoreOptions = {},
 ): { ok: true; approved: number[]; count: number; canUndo: boolean; at?: string } {
   const at = (options.now ? options.now() : new Date()).toISOString();
-  const payload = getReadyPayload(db, options);
-  const targets = payload.ready.filter((c) => c.decision !== "approve");
-  if (targets.length === 0) {
-    return { ok: true, approved: [], count: 0, canUndo: false };
-  }
-
   db.exec("BEGIN IMMEDIATE");
   try {
+    const payload = getReadyPayload(db, options);
+    const targets = payload.ready.filter((c) => c.decision !== "approve");
+    if (targets.length === 0) {
+      db.exec("COMMIT");
+      return { ok: true, approved: [], count: 0, canUndo: false };
+    }
     const decisions = loadDecisionsMap(db);
     const changed: UndoChangeEntry[] = [];
     const upsert = db.prepare(
@@ -720,50 +720,68 @@ export function createReadyPacket(
   options: ReadyStoreOptions = {},
 ): ReadyPacketCard {
   const now = (options.now ? options.now() : new Date()).toISOString();
-  const nextRowQuery = db
-    .prepare(
-      "SELECT COALESCE(MAX(row_num), 0) AS max_row, COALESCE(MAX(sort_order), 0) AS max_ord FROM main.ready_packets",
-    )
-    .get() as unknown as { max_row: number; max_ord: number };
-  const rowNum = input.row ?? nextRowQuery.max_row + 1;
-  const sortOrder = nextRowQuery.max_ord + 1;
-
-  const existing = db
-    .prepare("SELECT row_num FROM main.ready_packets WHERE row_num = ?")
-    .get(rowNum);
-  if (existing) {
-    throw new ReadyStoreError(409, "duplicate_row", `A packet for row ${rowNum} already exists.`);
-  }
-
   const notes = input.notes
     .map((n) => capText(n, 400))
     .filter(Boolean)
     .slice(0, 8);
-  db.prepare(
-    `INSERT INTO main.ready_packets (
-       row_num, version, company, role, location, pay, fit, reason,
-       apply_url, apply_label, resume_file, cover_file, no_cover_note,
-       notes_json, default_decision, sort_order, created_at, updated_at
-     ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    rowNum,
-    input.company,
-    input.role,
-    input.location,
-    input.pay,
-    input.fit,
-    input.reason,
-    input.applyUrl,
-    input.applyLabel || "Open apply page",
-    input.resume,
-    input.cover,
-    input.noCoverNote,
-    JSON.stringify(notes),
-    input.defaultDecision,
-    sortOrder,
-    now,
-    now,
-  );
+
+  let rowNum = 1;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const nextRowQuery = db
+      .prepare(
+        `SELECT
+           MAX(max_row) AS max_row,
+           COALESCE((SELECT MAX(sort_order) FROM main.ready_packets), 0) AS max_ord
+         FROM (
+           SELECT COALESCE(MAX(row_num), 0) AS max_row FROM main.ready_packets
+           UNION ALL
+           SELECT COALESCE(MAX(row_num), 0) AS max_row FROM main.ready_decisions
+         )`,
+      )
+      .get() as unknown as { max_row: number; max_ord: number };
+    rowNum = input.row ?? (nextRowQuery.max_row ?? 0) + 1;
+    const sortOrder = (nextRowQuery.max_ord ?? 0) + 1;
+
+    const existing = db
+      .prepare("SELECT row_num FROM main.ready_packets WHERE row_num = ?")
+      .get(rowNum);
+    if (existing) {
+      throw new ReadyStoreError(409, "duplicate_row", `A packet for row ${rowNum} already exists.`);
+    }
+
+    // Clear any stale decision for this row so a newly created packet never inherits an old status.
+    db.prepare("DELETE FROM main.ready_decisions WHERE row_num = ?").run(rowNum);
+    db.prepare(
+      `INSERT INTO main.ready_packets (
+         row_num, version, company, role, location, pay, fit, reason,
+         apply_url, apply_label, resume_file, cover_file, no_cover_note,
+         notes_json, default_decision, sort_order, created_at, updated_at
+       ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      rowNum,
+      input.company,
+      input.role,
+      input.location,
+      input.pay,
+      input.fit,
+      input.reason,
+      input.applyUrl,
+      input.applyLabel || "Open apply page",
+      input.resume,
+      input.cover,
+      input.noCoverNote,
+      JSON.stringify(notes),
+      input.defaultDecision,
+      sortOrder,
+      now,
+      now,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 
   const payload = getReadyPayload(db, options);
   const found = [...payload.ready, ...payload.held].find((c) => c.row === rowNum);

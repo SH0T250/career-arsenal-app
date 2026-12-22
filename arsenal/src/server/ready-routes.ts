@@ -1,9 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolve } from "node:path";
 import type { Database } from "../db/database.ts";
 import {
   readyCostCreateSchema,
   readyCostDeleteSchema,
   readyDecisionSchema,
+  readyEmptyBodySchema,
+  safeReadyFileName,
   readyPacketCreateSchema,
   readyPacketDeleteSchema,
 } from "../ready/schema.ts";
@@ -20,6 +23,7 @@ import {
   undoApproveAll,
 } from "../ready/store.ts";
 import { HttpError, readJson, sendJson, type Route } from "./app.ts";
+import { streamConfinedFile } from "./files.ts";
 import type { LiveHub } from "./events.ts";
 import { DASHBOARD_HEADER, isSameOrigin } from "./security.ts";
 
@@ -117,13 +121,13 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
   const approveAllHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     assertWriteRequest(req);
-    // Allow an empty {} body (and still cap size if anything is sent).
     const rawBody = await readJson(req, MAX_READY_BODY_BYTES).catch((err: unknown) => {
       if (err instanceof HttpError && err.code === "empty_body") return {};
       throw err;
     });
-    if (rawBody !== null && typeof rawBody !== "object") {
-      throw new HttpError(400, "bad_body", "Approve All body must be a JSON object.");
+    const parsed = readyEmptyBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(400, "bad_body", "Approve All body must be an empty JSON object.");
     }
     ensureOpen(options.db);
     try {
@@ -145,8 +149,9 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
       if (err instanceof HttpError && err.code === "empty_body") return {};
       throw err;
     });
-    if (rawBody !== null && typeof rawBody !== "object") {
-      throw new HttpError(400, "bad_body", "Undo body must be a JSON object.");
+    const parsed = readyEmptyBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(400, "bad_body", "Undo body must be an empty JSON object.");
     }
     ensureOpen(options.db);
     try {
@@ -253,7 +258,46 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
     }
   };
 
+  const makeOutputHandler = (prefix: "/pdf/" | "/doc/", ext: ".pdf" | ".docx") => {
+    return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+      res.setHeader("Cache-Control", "no-store");
+      assertNoQuery(req);
+      if (!options.dataRoot) {
+        throw new HttpError(404, "not_found", "File not found.");
+      }
+      const rawPath = (req.url ?? "").split(/[?#]/, 1)[0] ?? "";
+      const encodedName = rawPath.slice(prefix.length);
+      if (!encodedName || encodedName.includes("/")) {
+        throw new HttpError(400, "bad_path", "File name is not allowed.");
+      }
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(encodedName);
+      } catch {
+        throw new HttpError(400, "bad_path", "File name is not valid.");
+      }
+      const safe = safeReadyFileName(decoded);
+      if (!safe || !safe.toLowerCase().endsWith(ext)) {
+        throw new HttpError(400, "bad_path", "File name is not allowed.");
+      }
+      if (ext === ".docx") {
+        res.setHeader("Content-Disposition", `attachment; filename="${safe.replace(/"/g, "")}"`);
+      }
+      const outDir = resolve(options.dataRoot, "output");
+      if (!(await streamConfinedFile(res, outDir, safe, { strict: true }))) {
+        throw new HttpError(404, "not_found", "File not found.");
+      }
+    };
+  };
+
+  const pdfHandler = makeOutputHandler("/pdf/", ".pdf");
+  const docHandler = makeOutputHandler("/doc/", ".docx");
+
   return [
+    { method: "GET", path: "/pdf/", prefix: true, handler: pdfHandler },
+    { method: "HEAD", path: "/pdf/", prefix: true, handler: pdfHandler },
+    { method: "GET", path: "/doc/", prefix: true, handler: docHandler },
+    { method: "HEAD", path: "/doc/", prefix: true, handler: docHandler },
     { method: "GET", path: "/api/ready", handler: getHandler },
     { method: "POST", path: "/api/ready/decision", handler: decisionHandler },
     { method: "POST", path: "/api/ready/approve-all", handler: approveAllHandler },

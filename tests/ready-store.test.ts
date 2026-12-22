@@ -72,6 +72,55 @@ describe("ready schema helpers", () => {
     expect(safeHttpsUrl("https://user:pass@example.com/apply")).toBe("");
   });
 
+  it("treats unsafe cover names as missing and enforces the cover letter rule", () => {
+    expect(resolvePacketCover("../evil.pdf", "Recruiter outreach")).toEqual({
+      cover: "",
+      coverNote: "Cover letter still needed. Recruiter-sourced roles get one too.",
+      needsCover: true,
+    });
+  });
+
+  it("never picks an undated Career Cost item as soonest renewal", () => {
+    const summary = resolveCareerCosts([
+      {
+        id: "u1",
+        source: "db",
+        service: "Undated Tool",
+        plan: "Basic",
+        amount: 10,
+        tax: 0,
+        lastCharge: "",
+        nextCharge: "",
+        nextChargeKind: "estimate",
+        nextAmount: 10,
+        nextAmountKind: "estimate",
+        cycle: "monthly",
+        category: "tools",
+        notes: "",
+        sourceDate: "",
+        soonest: false,
+      },
+    ]);
+    expect(summary.soonest).toBeNull();
+    expect(summary.items[0]?.soonest).toBe(false);
+  });
+
+  it("never inherits a stale decision when creating a new packet", () => {
+    const db = openMemDb();
+    saveReadyDecision(db, { row: 1, decision: "approve" });
+    const created = createReadyPacket(
+      db,
+      readyPacketCreateSchema.parse({ company: "Fresh Co", role: "Engineer" }),
+    );
+    expect(created.row).toBe(2);
+    expect(created.decision).toBe("");
+    const explicit = createReadyPacket(
+      db,
+      readyPacketCreateSchema.parse({ row: 1, company: "Explicit Co", role: "Analyst" }),
+    );
+    expect(explicit.decision).toBe("");
+  });
+
   it("enforces the cover letter rule including recruiter-sourced roles", () => {
     expect(resolvePacketCover("northwind-cover.pdf", "")).toEqual({
       cover: "northwind-cover.pdf",

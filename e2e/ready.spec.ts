@@ -117,8 +117,10 @@ test.describe("Ready to Send page", () => {
 
       // Approve, then click again to clear
       const approveBtn = page.locator('.ready-seg button[data-decision="approve"]');
+      await approveBtn.focus();
       await approveBtn.click();
       await expect(approveBtn).toHaveAttribute("aria-pressed", "true");
+      await expect(approveBtn).toBeFocused();
       await expect(page.locator("#ready-kpi-approved")).toHaveText("1");
 
       await approveBtn.click();

@@ -102,6 +102,10 @@ import {
  * @property {{ canUndo: boolean; count: number }} undoState
  */
 
+/**
+ * @typedef {{ kind: "decision"; row: number; decision: ReadyDecision } | { kind: "remove"; row: number } | { kind: "approve-all" }} FocusTarget
+ */
+
 /** @type {Record<ReadyDecision, string>} */
 const DECISION_LABELS = {
   approve: "Approve",
@@ -111,6 +115,24 @@ const DECISION_LABELS = {
 
 /** @type {readonly ReadyDecision[]} */
 const DECISION_ORDER = ["approve", "skip", "hold"];
+
+/**
+ * @param {unknown} body
+ * @param {string} fallback
+ * @returns {string}
+ */
+function extractErrorMessage(body, fallback) {
+  if (body && typeof body === "object") {
+    const rec = /** @type {Record<string, unknown>} */ (body);
+    if (typeof rec.error === "string" && rec.error.trim()) return rec.error.trim();
+    if (rec.error && typeof rec.error === "object") {
+      const errObj = /** @type {Record<string, unknown>} */ (rec.error);
+      if (typeof errObj.message === "string" && errObj.message.trim()) return errObj.message.trim();
+    }
+    if (typeof rec.message === "string" && rec.message.trim()) return rec.message.trim();
+  }
+  return fallback;
+}
 
 /**
  * @param {Document} doc
@@ -194,7 +216,22 @@ export function mountReady(doc) {
     role: "status",
     "aria-live": "polite",
   });
-  const approveWrap = el(doc, "span", { class: "ready-approve-wrap" }, approveAllBtn, approveNote);
+  const undoBtn = /** @type {HTMLButtonElement} */ (
+    el(
+      doc,
+      "button",
+      { type: "button", class: "ready-undo-link", id: "ready-undo-btn", hidden: true },
+      "Undo",
+    )
+  );
+  const approveWrap = el(
+    doc,
+    "span",
+    { class: "ready-approve-wrap" },
+    approveAllBtn,
+    approveNote,
+    undoBtn,
+  );
   const headerActions = el(
     doc,
     "div",
@@ -475,25 +512,34 @@ export function mountReady(doc) {
   let noteTimer = null;
   /** @type {number | null} */
   let pendingDeleteRow = null;
+  /** @type {FocusTarget | null} */
+  let restoreFocusTarget = null;
   let destroyed = false;
   let loadSeq = 0;
 
   /**
    * @param {string} text
-   * @param {boolean} [withUndo]
+   * @param {boolean} [showUndo]
    */
-  function setApproveNote(text, withUndo = false) {
+  function setApproveNote(text, showUndo = false) {
     if (noteTimer !== null) {
       window.clearTimeout(noteTimer);
       noteTimer = null;
     }
-    approveNote.replaceChildren(doc.createTextNode(text));
-    if (withUndo) {
-      const undoBtn = el(doc, "button", { type: "button", class: "ready-undo-link" }, "Undo");
-      undoBtn.addEventListener("click", () => {
-        void handleUndoApproveAll();
-      });
-      approveNote.append(undoBtn);
+    approveNote.textContent = text;
+    undoBtn.hidden = !showUndo;
+  }
+
+  function syncUndoBanner() {
+    if (!lastPayload || confirmingApproveAll) return;
+    if (lastPayload.undoState.canUndo) {
+      if (!approveNote.textContent || undoBtn.hidden === false) {
+        approveNote.textContent = `Approve All changed ${lastPayload.undoState.count}.`;
+      }
+      undoBtn.hidden = false;
+    } else if (!undoBtn.hidden) {
+      undoBtn.hidden = true;
+      approveNote.textContent = "";
     }
   }
 
@@ -514,8 +560,38 @@ export function mountReady(doc) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
     }
-    setApproveNote("");
+    if (lastPayload?.undoState.canUndo) {
+      setApproveNote(`Approve All changed ${lastPayload.undoState.count}.`, true);
+    } else {
+      setApproveNote("");
+    }
     syncApproveAll();
+  }
+
+  /**
+   * @param {FocusTarget | null} target
+   */
+  function applyFocusTarget(target) {
+    if (!target || destroyed) return;
+    if (target.kind === "approve-all" && !approveAllBtn.hidden && !approveAllBtn.disabled) {
+      approveAllBtn.focus();
+      return;
+    }
+    if (target.kind === "decision") {
+      const btn = root.querySelector(
+        `.ready-card[data-row="${target.row}"] button[data-decision="${target.decision}"]`,
+      );
+      if (btn instanceof HTMLElement) {
+        btn.focus();
+        return;
+      }
+    }
+    if (target.kind === "remove") {
+      const btn = root.querySelector(
+        `.ready-card[data-row="${target.row}"] button[data-remove="1"]`,
+      );
+      if (btn instanceof HTMLElement) btn.focus();
+    }
   }
 
   /**
@@ -525,8 +601,14 @@ export function mountReady(doc) {
    */
   async function handleDecide(row, current, clicked) {
     const next = nextDecisionValue(current, clicked);
+    restoreFocusTarget = { kind: "decision", row, decision: clicked };
     try {
-      await apiWrite("/api/ready/decision", "POST", { row, decision: next });
+      const res = await apiWrite("/api/ready/decision", "POST", { row, decision: next });
+      const body = /** @type {unknown} */ (await res.json().catch(() => null));
+      if (!res.ok) {
+        setApproveNote(extractErrorMessage(body, "Could not save decision."));
+        return;
+      }
       await load();
     } catch {
       setApproveNote("Could not save decision. Check that the server is running.");
@@ -540,12 +622,18 @@ export function mountReady(doc) {
   async function handleDeletePacket(row, version) {
     if (pendingDeleteRow !== row) {
       pendingDeleteRow = row;
+      restoreFocusTarget = { kind: "remove", row };
       if (lastPayload) render(lastPayload);
       return;
     }
     pendingDeleteRow = null;
     try {
-      await apiWrite("/api/ready/packet", "DELETE", { row, version });
+      const res = await apiWrite("/api/ready/packet", "DELETE", { row, version });
+      const body = /** @type {unknown} */ (await res.json().catch(() => null));
+      if (!res.ok) {
+        setApproveNote(extractErrorMessage(body, "Could not remove packet."));
+        return;
+      }
       await load();
     } catch {
       setApproveNote("Could not remove packet.");
@@ -558,10 +646,12 @@ export function mountReady(doc) {
     if (pending <= 0) return;
     if (!confirmingApproveAll) {
       confirmingApproveAll = true;
-      setApproveNote("Skip and Hold stay as they are.");
+      setApproveNote("Skip and Hold stay as they are.", false);
       syncApproveAll();
       if (confirmTimer !== null) window.clearTimeout(confirmTimer);
-      confirmTimer = window.setTimeout(cancelApproveConfirm, 6000);
+      confirmTimer = window.setTimeout(() => {
+        if (!destroyed) cancelApproveConfirm();
+      }, 6000);
       return;
     }
     confirmingApproveAll = false;
@@ -573,11 +663,11 @@ export function mountReady(doc) {
     try {
       const res = await apiWrite("/api/ready/approve-all", "POST", {});
       const out =
-        /** @type {{ ok?: boolean; count?: number; canUndo?: boolean; error?: string }} */ (
-          await res.json()
+        /** @type {{ ok?: boolean; count?: number; canUndo?: boolean; error?: unknown }} */ (
+          await res.json().catch(() => ({}))
         );
-      if (!out.ok) {
-        setApproveNote(`Could not approve: ${out.error ?? "error"}`);
+      if (!res.ok || !out.ok) {
+        setApproveNote(`Could not approve: ${extractErrorMessage(out, "error")}`);
         await load();
         return;
       }
@@ -596,18 +686,21 @@ export function mountReady(doc) {
   async function handleUndoApproveAll() {
     try {
       const res = await apiWrite("/api/ready/approve-all/undo", "POST", {});
-      const out = /** @type {{ ok?: boolean; restored?: number[]; kept?: number[] }} */ (
-        await res.json()
-      );
+      const out =
+        /** @type {{ ok?: boolean; restored?: number[]; kept?: number[]; error?: unknown }} */ (
+          await res.json().catch(() => ({}))
+        );
       await load();
-      if (!out.ok) {
-        setApproveNote("Nothing to undo.");
+      if (!res.ok || !out.ok) {
+        setApproveNote(extractErrorMessage(out, "Nothing to undo."));
         return;
       }
       const restored = Array.isArray(out.restored) ? out.restored.length : 0;
       const kept = Array.isArray(out.kept) ? out.kept.length : 0;
-      setApproveNote(formatUndoResult(restored, kept));
-      noteTimer = window.setTimeout(() => setApproveNote(""), 6000);
+      setApproveNote(formatUndoResult(restored, kept), false);
+      noteTimer = window.setTimeout(() => {
+        if (!destroyed) setApproveNote("");
+      }, 6000);
     } catch {
       setApproveNote("Could not undo Approve All.");
     }
@@ -719,7 +812,7 @@ export function mountReady(doc) {
             const b = el(
               doc,
               "button",
-              { type: "button", class: "ready-btn is-ghost" },
+              { type: "button", class: "ready-btn is-ghost", "data-remove": "1" },
               pendingDeleteRow === c.row ? "Confirm remove" : "Remove",
             );
             b.addEventListener("click", () => {
@@ -788,13 +881,14 @@ export function mountReady(doc) {
       if (!navigator.clipboard) return;
       void navigator.clipboard.writeText(fullText).then(
         () => {
+          if (destroyed) return;
           copyBtn.textContent = "Copied";
           window.setTimeout(() => {
-            copyBtn.textContent = "Copy draft";
+            if (!destroyed) copyBtn.textContent = "Copy draft";
           }, 1500);
         },
         () => {
-          copyBtn.textContent = "Copy failed";
+          if (!destroyed) copyBtn.textContent = "Copy failed";
         },
       );
     });
@@ -1069,9 +1163,11 @@ export function mountReady(doc) {
       : "";
     stampFoot.textContent = d.updated ? `Queue updated ${d.updated}.` : "";
 
-    if (d.undoState.canUndo && !confirmingApproveAll && !approveNote.textContent) {
-      setApproveNote(`Approve All changed ${d.undoState.count}.`, true);
-    }
+    syncUndoBanner();
+
+    const target = restoreFocusTarget;
+    restoreFocusTarget = null;
+    applyFocusTarget(target);
   }
 
   async function load() {
@@ -1139,11 +1235,11 @@ export function mountReady(doc) {
       reason: inputReason.value.trim(),
     })
       .then(async (res) => {
-        const body = /** @type {{ ok?: boolean; error?: string; message?: string }} */ (
-          await res.json()
+        const body = /** @type {{ ok?: boolean; error?: unknown; message?: unknown }} */ (
+          await res.json().catch(() => ({}))
         );
         if (!res.ok || !body.ok) {
-          composerError.textContent = body.message ?? body.error ?? "Could not save packet.";
+          composerError.textContent = extractErrorMessage(body, "Could not save packet.");
           return;
         }
         composerForm.reset();
@@ -1161,6 +1257,10 @@ export function mountReady(doc) {
 
   approveAllBtn.addEventListener("click", () => {
     void handleApproveAll();
+  });
+
+  undoBtn.addEventListener("click", () => {
+    void handleUndoApproveAll();
   });
 
   /** @param {KeyboardEvent} e */

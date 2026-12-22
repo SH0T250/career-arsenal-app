@@ -80,7 +80,7 @@ export function resolvePacketCover(
   coverRaw: unknown,
   noCoverNoteRaw: unknown,
 ): { cover: string; coverNote: string; needsCover: boolean } {
-  const cover = capText(coverRaw, 200);
+  const cover = safeReadyFileName(coverRaw);
   if (cover) return { cover, coverNote: "", needsCover: false };
   const rawNote = capText(noCoverNoteRaw, 120);
   if (RECRUITER_COVER_SKIP_RE.test(rawNote)) {
@@ -286,6 +286,8 @@ const safeFileField = z
     "File name must be a plain PDF or DOCX file name with no folders.",
   );
 
+export const readyEmptyBodySchema = z.object({}).strict();
+
 export const readyDecisionSchema = z
   .object({
     row: z.number().int().min(1, "Row must be a positive integer."),
@@ -375,13 +377,17 @@ export function resolveCareerCosts(
         ].join("-");
 
   const items: ReadyCareerCostItem[] = rawItems.map((it) => ({ ...it, soonest: false }));
-  items.sort(
-    (a, b) =>
-      String(a.nextCharge).localeCompare(String(b.nextCharge)) ||
-      a.service.localeCompare(b.service),
-  );
-  const upcoming = items.filter((i) => i.nextCharge && i.nextCharge >= todayStr);
-  const soonest = (upcoming.length ? upcoming : items)[0] ?? null;
+  items.sort((a, b) => {
+    const aHas = Boolean(a.nextCharge);
+    const bHas = Boolean(b.nextCharge);
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    return (
+      String(a.nextCharge).localeCompare(String(b.nextCharge)) || a.service.localeCompare(b.service)
+    );
+  });
+  const dated = items.filter((i) => Boolean(i.nextCharge));
+  const upcoming = dated.filter((i) => i.nextCharge >= todayStr);
+  const soonest = (upcoming.length ? upcoming : dated)[0] ?? null;
   if (soonest) {
     for (const item of items) {
       if (

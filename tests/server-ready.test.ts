@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeDatabase, openDatabase, type Database } from "../arsenal/src/db/database.ts";
 import { loadMigrations, migrate } from "../arsenal/src/db/migrate.ts";
@@ -131,6 +134,48 @@ describe("Ready to Send HTTP routes", () => {
       }),
     });
     expect(badUrl.status).toBe(400);
+  });
+
+  it("serves confined /pdf/ and /doc/ files from output/ and rejects traversal or wrong extensions", async () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), "arsenal-ready-files-"));
+    mkdirSync(join(dataRoot, "output"), { recursive: true });
+    writeFileSync(join(dataRoot, "output", "resume.pdf"), "%PDF-1.4 test");
+    writeFileSync(join(dataRoot, "output", "cover.docx"), "PKdocx");
+    const db = openDatabase(":memory:");
+    migrate(db, loadMigrations());
+    const liveHub = createLiveHub();
+    const server = await startServer({
+      port: 0,
+      staticDir: publicDir,
+      routes: appRoutes(repoRoot, { liveHub, ready: { db, dataRoot, liveHub } }),
+    });
+    active.push({ server, port: server.port, db, liveHub, refreshes: 0 });
+    try {
+      const pdfRes = await rawRequest(server.port, { path: "/pdf/resume.pdf" });
+      expect(pdfRes.status).toBe(200);
+      expect(pdfRes.headers["content-type"]).toBe("application/pdf");
+
+      const docRes = await rawRequest(server.port, { path: "/doc/cover.docx" });
+      expect(docRes.status).toBe(200);
+      expect(docRes.headers["content-type"]).toBe(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
+
+      expect((await rawRequest(server.port, { path: "/pdf/missing.pdf" })).status).toBe(404);
+      expect((await rawRequest(server.port, { path: "/pdf/..%2Fsecret.pdf" })).status).toBe(400);
+      expect((await rawRequest(server.port, { path: "/pdf/cover.docx" })).status).toBe(400);
+      expect((await rawRequest(server.port, { path: "/doc/resume.pdf" })).status).toBe(400);
+
+      const badBulk = await rawRequest(server.port, {
+        method: "POST",
+        path: "/api/ready/approve-all",
+        headers: writeHeaders(server.port),
+        body: JSON.stringify({ extra: true }),
+      });
+      expect(badBulk.status).toBe(400);
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
   });
 
   it("runs full packet, decision, Approve All, Undo, and Career Costs lifecycle over HTTP", async () => {
