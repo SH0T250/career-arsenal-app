@@ -1021,3 +1021,19 @@ Not started. This section will be written when that pull request is built.
 ## PR 26. Demo mode, docs, and first release
 
 Not started. This section will be written when that pull request is built.
+
+## PR 10: War Room Email sweep page
+
+### What changed
+
+- Added SQLite migration `arsenal/src/db/migrations/006_email_sweep.sql` with two app-owned `STRICT` tables:
+  - `email_sweep_meta`: singleton row storing the last sweep date (`scanned_at`), optional mailbox label counts (`labels_json`), notes, and an optimistic concurrency `version`.
+  - `email_sweep_items`: stores action items, replies, application confirmations (with a partial unique index per `app_num`), recruiter outreach, and gig-platform mail entries, each with its own `version` counter.
+- Added Zod validation (`arsenal/src/mail/schema.ts`), SQLite store (`arsenal/src/mail/store.ts`), and local HTTP routes (`arsenal/src/server/mail-routes.ts`) serving `GET/POST/PATCH/DELETE /api/mail` and `PUT /api/mail/meta`.
+- Built the War Room **Email sweep** page (`#mail` and `#mail/<tab>`) in `arsenal/public/js/mail-model.js`, `arsenal/public/js/pages/mail.js`, and `arsenal/public/css/mail.css`:
+  - Matches the Career Arsenal War Room layout with 4 KPI tiles (Needs action, Recruiters waiting, Confirmed by email, No confirmation found), 5 filter tabs (Needs action, Replies, Confirmations, Recruiters, Gig platforms), live search, grouped due-date rows, expandable long details, clickable `#appNum` links into Applications, quick triage buttons, accessible add/edit/log-sweep/delete modals, live SSE refresh with focus preservation, and stacked mobile cards.
+  - The Confirmations tab joins live against the SQLite `applications` table so tracked applications without a recorded confirmation show up as Not scanned or Not found right alongside confirmed rows.
+
+### Data ownership and backup note
+
+Unlike `applications`, which is a rebuildable index of `data/applications.md`, `email_sweep_meta` and `email_sweep_items` live only inside the workspace SQLite database (`.career-arsenal/app.db`). Back up `.career-arsenal/app.db` alongside your workspace files if you want to preserve your email sweep history.

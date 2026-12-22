@@ -7,9 +7,11 @@
  */
 
 import { DEFAULT_LEAD_TAB, hashForLeadTab, isValidLeadTab } from "./leads-model.js";
+import { DEFAULT_MAIL_TAB, hashForMailTab, isValidMailTab } from "./mail-model.js";
 import { DEFAULT_PROFILE_TAB, hashForProfileTab, isValidProfileTab } from "./profile-model.js";
 
 /** @typedef {import("./leads-model.js").LeadTabId} LeadTabId */
+/** @typedef {import("./mail-model.js").MailTabId} MailTabId */
 /** @typedef {import("./profile-model.js").ProfileTabId} ProfileTabId */
 
 /** Longer than any page id or application route. Anything over this is refused before matching. */
@@ -54,6 +56,7 @@ export function pageFromHash(hash, known, fallback) {
  * @property {boolean} invalidDetail True when an applications/<segment> hash is not a valid id.
  * @property {ProfileTabId | null} profileTab Selected profile tab when page is "profile", or null.
  * @property {LeadTabId | null} leadsTab Selected job leads tab when page is "leads", or null.
+ * @property {MailTabId | null} mailTab Selected email sweep tab when page is "mail", or null.
  * @property {string} hash Canonical hash to reflect in the address bar.
  */
 
@@ -78,6 +81,7 @@ export function parseRoute(hash, known, fallback) {
       invalidDetail: false,
       profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
       leadsTab: fallback === "leads" ? DEFAULT_LEAD_TAB : null,
+      mailTab: fallback === "mail" ? DEFAULT_MAIL_TAB : null,
       hash: hashFor(fallback),
     };
   }
@@ -90,6 +94,7 @@ export function parseRoute(hash, known, fallback) {
       invalidDetail: false,
       profileTab: exact === "profile" ? DEFAULT_PROFILE_TAB : null,
       leadsTab: exact === "leads" ? DEFAULT_LEAD_TAB : null,
+      mailTab: exact === "mail" ? DEFAULT_MAIL_TAB : null,
       hash: hashFor(exact),
     };
   }
@@ -103,6 +108,7 @@ export function parseRoute(hash, known, fallback) {
         invalidDetail: false,
         profileTab: null,
         leadsTab: null,
+        mailTab: null,
         hash: hashFor(appsPage),
       };
     }
@@ -113,6 +119,7 @@ export function parseRoute(hash, known, fallback) {
         invalidDetail: false,
         profileTab: null,
         leadsTab: null,
+        mailTab: null,
         hash: hashForApplication(rest),
       };
     }
@@ -124,6 +131,7 @@ export function parseRoute(hash, known, fallback) {
         invalidDetail: true,
         profileTab: null,
         leadsTab: null,
+        mailTab: null,
         hash: `#applications/${rest}`,
       };
     }
@@ -138,6 +146,7 @@ export function parseRoute(hash, known, fallback) {
         invalidDetail: false,
         profileTab: rest,
         leadsTab: null,
+        mailTab: null,
         hash: hashForProfileTab(rest),
       };
     }
@@ -147,6 +156,7 @@ export function parseRoute(hash, known, fallback) {
       invalidDetail: false,
       profileTab: DEFAULT_PROFILE_TAB,
       leadsTab: null,
+      mailTab: null,
       hash: hashFor(profilePage),
     };
   }
@@ -160,6 +170,7 @@ export function parseRoute(hash, known, fallback) {
         invalidDetail: false,
         profileTab: null,
         leadsTab: rest,
+        mailTab: null,
         hash: hashForLeadTab(rest),
       };
     }
@@ -169,7 +180,32 @@ export function parseRoute(hash, known, fallback) {
       invalidDetail: false,
       profileTab: null,
       leadsTab: DEFAULT_LEAD_TAB,
+      mailTab: null,
       hash: hashFor(leadsPage),
+    };
+  }
+  const mailPage = known.find((page) => page === "mail");
+  if (mailPage !== undefined && raw.startsWith("mail/")) {
+    const rest = raw.slice("mail/".length);
+    if (isValidMailTab(rest)) {
+      return {
+        page: mailPage,
+        detailId: null,
+        invalidDetail: false,
+        profileTab: null,
+        leadsTab: null,
+        mailTab: rest,
+        hash: hashForMailTab(rest),
+      };
+    }
+    return {
+      page: mailPage,
+      detailId: null,
+      invalidDetail: false,
+      profileTab: null,
+      leadsTab: null,
+      mailTab: DEFAULT_MAIL_TAB,
+      hash: hashFor(mailPage),
     };
   }
   return {
@@ -178,6 +214,7 @@ export function parseRoute(hash, known, fallback) {
     invalidDetail: false,
     profileTab: fallback === "profile" ? DEFAULT_PROFILE_TAB : null,
     leadsTab: fallback === "leads" ? DEFAULT_LEAD_TAB : null,
+    mailTab: fallback === "mail" ? DEFAULT_MAIL_TAB : null,
     hash: hashFor(fallback),
   };
 }

@@ -367,6 +367,10 @@ const server = await startServer({
       db: workspaceDb.db,
       liveHub,
     },
+    mail: {
+      db: workspaceDb.db,
+      liveHub,
+    },
     profile: {
       dataRoot: config.dataRoot,
     },

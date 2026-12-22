@@ -13,6 +13,7 @@ import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
 import { mountInterviews } from "./pages/interviews.js";
 import { mountLeads } from "./pages/leads.js";
+import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -215,6 +216,21 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "interviews",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "mail") {
+    const controller = mountMail(document, {
+      initialTab: parsed.mailTab ?? "action",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "mail",
+      onRoute: (next) => controller.onRoute(next.mailTab),
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
