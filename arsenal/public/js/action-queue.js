@@ -343,8 +343,9 @@ export function mountActionQueue(doc, options = {}) {
     // earlier redraw instead of forgetting where the user moved.
     if (!focusMovedWhileBusy || focusIsUnclaimed()) return;
     const anchor = captureListFocus();
-    // The Completed summary is only tracked for collapse, not for save restores.
-    pendingFocus = anchor === "summary" ? null : anchor;
+    // The Completed summary is tracked so a collapse during the save can still
+    // move focus to Show all. Save restores ignore it.
+    pendingFocus = anchor;
   }
 
   /** Clears the pending-save focus flag once the save has fully finished. */
@@ -859,6 +860,9 @@ export function mountActionQueue(doc, options = {}) {
     if (!(target instanceof HTMLElement) || target === doc.body) return;
     // Focus inside the Add form still belongs to the Add flow, so a successful
     // Add can hand focus back to + Add after the form closes.
+    // Remember the Completed summary while a save is pending, even if the strip
+    // collapses and hides it before the next redraw records focus.
+    if (target === doneSummary) pendingFocus = "summary";
     if (addForm.contains(target) && addSavePending) {
       // Focus came back into the Add form, so the Add flow owns it again.
       focusMovedWhileBusy = false;

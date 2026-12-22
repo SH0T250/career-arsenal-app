@@ -692,7 +692,29 @@ export function mountMail(doc, options = {}) {
   }
 
   for (const dlg of [itemDialog, metaDialog, deleteDialog]) {
-    dlg.addEventListener("close", restoreTriggerFocus);
+    dlg.addEventListener("close", () => {
+      // After a successful delete the row is gone. If a live refresh already
+      // removed it before the response, go straight to a recorded neighbor
+      // instead of + Add at the top of the page.
+      if (
+        dlg === deleteDialog &&
+        deletingItem === null &&
+        returnFocusEl &&
+        !returnFocusEl.isConnected
+      ) {
+        dialogSessionId += 1;
+        returnFocusEl = null;
+        for (const key of deleteFallbackKeys) {
+          const match = root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+          if (match instanceof HTMLElement && !match.hidden) {
+            match.focus({ preventScroll: true });
+            break;
+          }
+        }
+        return;
+      }
+      restoreTriggerFocus();
+    });
     dlg.addEventListener("click", (event) => {
       if (isBackdropClick(dlg, event)) dlg.close();
     });
@@ -931,7 +953,6 @@ export function mountMail(doc, options = {}) {
     if (!payload) return;
     const fallbacks = [
       nextState === "ok" ? `confirm-gap:${row.appNum}` : `confirm-ok:${row.appNum}`,
-      ...(row.item ? [`edit:${row.item.id}`] : []),
       "toolbar:search",
     ];
     if (row.item) {
@@ -1469,7 +1490,11 @@ export function mountMail(doc, options = {}) {
         }
         if (row.item) {
           const existing = row.item;
-          const rowKey = row.app ? `:${row.app.id}` : "";
+          // Key by tracker number, company, and role rather than the application id,
+          // because the id changes when a duplicate tracker number becomes unique.
+          const rowKey = row.app
+            ? `:${row.app.num}:${encodeURIComponent(row.app.company)}:${encodeURIComponent(row.app.role)}`
+            : "";
           const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}${rowKey}`);
           editBtn.addEventListener("click", () => openItemDialog(editBtn, { item: existing }));
           const delBtn = createButton(
