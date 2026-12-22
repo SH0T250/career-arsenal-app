@@ -8,6 +8,7 @@ import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-rou
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
 import { mailRoutes, type MailRoutesOptions } from "./mail-routes.ts";
 import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
+import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 
@@ -28,6 +29,7 @@ export interface AppRoutesOptions {
   leads?: LeadsRoutesOptions;
   mail?: MailRoutesOptions;
   profile?: ProfileRoutesOptions;
+  ready?: ReadyRoutesOptions;
 }
 
 /** The folder that holds the logo, under the repository root. */
@@ -63,6 +65,12 @@ export async function confinedBrandDir(repoRoot: string): Promise<string | null>
  */
 export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Route[] {
   // One fixed file name, never taken from the request, through the confined-file helper.
+  const serveReadyShell = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const publicDir = resolve(repoRoot, "arsenal", "public");
+    if (!(await streamConfinedFile(res, publicDir, "index.html", { strict: true }))) {
+      throw new HttpError(404, "not_found", "File not found.");
+    }
+  };
   const serveMark = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const dir = await confinedBrandDir(repoRoot);
     // strict: only a missing file is a 404. An unreadable one is a fault and answers 500.
@@ -97,6 +105,8 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
     },
     { method: "GET", path: BRAND_MARK_PATH, handler: serveMark },
     { method: "HEAD", path: BRAND_MARK_PATH, handler: serveMark },
+    { method: "GET", path: "/ready", handler: serveReadyShell },
+    { method: "HEAD", path: "/ready", handler: serveReadyShell },
   ];
   if (options.liveHub) {
     const liveHub = options.liveHub;
@@ -123,6 +133,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.profile) {
     routes.push(...profileRoutes(options.profile));
+  }
+  if (options.ready) {
+    routes.push(...readyRoutes(options.ready));
   }
   return routes;
 }

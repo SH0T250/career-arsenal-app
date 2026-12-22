@@ -17,6 +17,7 @@ import { mountLeads } from "./pages/leads.js";
 import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
+import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
@@ -251,6 +252,15 @@ function mountPage(parsed) {
       destroy: () => controller.destroy(),
     };
   }
+  if (parsed.page === "ready") {
+    const controller = mountReady(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "ready",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
   if (parsed.page === "profile") {
     const controller = mountProfile(document, {
       initialTab: parsed.profileTab ?? "summary",
@@ -299,7 +309,8 @@ function route() {
     landedSessionIndex !== null && acceptedSessionIndex !== null
       ? landedSessionIndex === acceptedSessionIndex + 1
       : !wasTraversal;
-  const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
+  const defaultPage = window.location.pathname === "/ready" ? "ready" : DEFAULT_PAGE;
+  const parsed = parseRoute(window.location.hash, pageIds(), defaultPage);
   // Stamping and canonicalizing rewrite the landed entry, so both wait until
   // the navigation is accepted. A refused Back or Forward then leaves an older
   // entry's stored index and address exactly as they were.

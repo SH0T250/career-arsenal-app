@@ -1,0 +1,219 @@
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { syncApplications } from "../arsenal/src/applications/sync.ts";
+import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
+import { repoRootFromImport } from "../arsenal/src/paths.ts";
+import { readyCostCreateSchema, readyPacketCreateSchema } from "../arsenal/src/ready/schema.ts";
+import { createReadyCost, createReadyPacket } from "../arsenal/src/ready/store.ts";
+import { startServer } from "../arsenal/src/server/app.ts";
+import { createLiveHub } from "../arsenal/src/server/events.ts";
+import { appRoutes } from "../arsenal/src/server/routes.ts";
+
+declare global {
+  interface Window {
+    __cspViolations?: string[];
+  }
+}
+
+const repoRoot = repoRootFromImport(import.meta.url);
+const staticDir = join(repoRoot, "arsenal", "public");
+const engineDir = join(repoRoot, "engine");
+const demoDir = join(repoRoot, "demo");
+const LOCAL_URL = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//;
+
+async function startIsolatedReadyServer() {
+  const base = mkdtempSync(join(tmpdir(), "arsenal-e2e-ready-"));
+  const dataRoot = join(base, "workspace");
+  mkdirSync(join(dataRoot, "data"), { recursive: true });
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  mkdirSync(join(dataRoot, "output"), { recursive: true });
+  cpSync(join(demoDir, "data"), join(dataRoot, "data"), { recursive: true });
+  cpSync(join(demoDir, "reports"), join(dataRoot, "reports"), { recursive: true });
+
+  const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+  syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
+  const liveHub = createLiveHub();
+
+  const server = await startServer({
+    port: 0,
+    staticDir,
+    routes: appRoutes(repoRoot, {
+      liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
+      applications: { db: wsDb.db },
+      interviews: { db: wsDb.db, liveHub },
+      mail: { db: wsDb.db, liveHub },
+      leads: { db: wsDb.db, liveHub },
+      ready: { db: wsDb.db, dataRoot, liveHub },
+      getStatus: () => ({
+        ok: true,
+        live: !liveHub.closed,
+        dbReady: wsDb.db.isOpen,
+        watchedCount: 1,
+        lastChangeAt: liveHub.lastChangeAt,
+      }),
+    }),
+    onBeforeClose: () => {
+      liveHub.close();
+    },
+    onAfterClose: () => {
+      wsDb.close();
+    },
+  });
+
+  return {
+    wsDb,
+    baseUrl: `http://127.0.0.1:${server.port}`,
+    close: async () => {
+      await server.close();
+      rmSync(base, { recursive: true, force: true });
+    },
+  };
+}
+
+test.describe("Ready to Send page", () => {
+  test("opens directly at /ready, renders empty state, and adds a packet from the UI", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedReadyServer();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const requests: string[] = [];
+    page.on("request", (req) => requests.push(req.url()));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    await page.addInitScript(() => {
+      window.__cspViolations = [];
+      document.addEventListener("securitypolicyviolation", (event) => {
+        window.__cspViolations?.push(`${event.violatedDirective} ${event.blockedURI}`);
+      });
+    });
+
+    try {
+      await page.goto(`${harness.baseUrl}/ready`);
+      await expect(page).toHaveTitle("Ready to Send | Career Arsenal");
+      await expect(page.locator("#ready-heading")).toHaveText("Ready to Send");
+      await expect(page.locator("#ready-safe")).toContainText("Nothing is sent or submitted");
+      await expect(page.locator(".ready-empty")).toHaveText("No packets are ready right now.");
+
+      await page.locator("#ready-add-toggle").click();
+      await page.locator("#rp-company").fill("Northwind Labs");
+      await page.locator("#rp-role").fill("Platform Engineer");
+      await page.locator("#rp-location").fill("Remote (US)");
+      await page.locator("#rp-pay").fill("$120k-$135k");
+      await page.locator("#rp-fit").fill("4.5");
+      await page.locator("#rp-url").fill("https://jobs.example.com/northwind/platform");
+      await page.locator("#rp-reason").fill("Direct match on local-first tooling.");
+      await page.locator('#ready-composer button[type="submit"]').click();
+
+      await expect(page.locator(".ready-card")).toHaveCount(1);
+      await expect(page.locator(".ready-card h2")).toContainText("Northwind Labs");
+      await expect(page.locator("#ready-kpi-ready")).toHaveText("1");
+      await expect(page.locator("#ready-kpi-pending")).toHaveText("1");
+
+      // Approve, then click again to clear
+      const approveBtn = page.locator('.ready-seg button[data-decision="approve"]');
+      await approveBtn.click();
+      await expect(approveBtn).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("1");
+
+      await approveBtn.click();
+      await expect(approveBtn).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+      expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
+      expect(requests.filter((u) => !LOCAL_URL.test(u))).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("runs Approve All two-click confirm, selective Undo, and renders Career Costs cleanly on mobile", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedReadyServer();
+    try {
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 1,
+          company: "Northwind Labs",
+          role: "Platform Engineer",
+          location: "Remote",
+          pay: "$125k",
+          fit: 4.6,
+          applyUrl: "https://jobs.example.com/1",
+          cover: "northwind-cover.pdf",
+        }),
+      );
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 2,
+          company: "Paper Lantern Studio",
+          role: "Product Analyst",
+          location: "Remote",
+          pay: "$105k",
+          fit: 3.8,
+          noCoverNote: "Recruiter outreach",
+        }),
+      );
+      createReadyCost(
+        harness.wsDb.db,
+        readyCostCreateSchema.parse({
+          service: "Job Board Pro",
+          plan: "Monthly",
+          amount: 29,
+          cycle: "monthly",
+          nextCharge: "2026-12-28",
+        }),
+      );
+
+      await page.goto(`${harness.baseUrl}/#ready`);
+      await expect(page.locator(".ready-card")).toHaveCount(3); // 2 packet cards + 1 Career costs card
+      await expect(page.locator('.ready-card[data-row="2"]')).toContainText(
+        "Cover letter still needed. Recruiter-sourced roles get one too.",
+      );
+
+      // First click enters inline confirm; Escape cancels
+      const approveAll = page.locator("#ready-approve-all");
+      await expect(approveAll).toHaveText("Approve All (2)");
+      await approveAll.click();
+      await expect(approveAll).toHaveText("Click again to approve 2");
+      await page.keyboard.press("Escape");
+      await expect(approveAll).toHaveText("Approve All (2)");
+
+      // Confirm Approve All
+      await approveAll.click();
+      await approveAll.click();
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("2");
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+
+      // Manually hold row 2, then Undo restores row 1 only
+      await page.locator('.ready-card[data-row="2"] button[data-decision="hold"]').click();
+      await expect(page.locator("#ready-held-box")).toBeVisible();
+
+      await page.locator(".ready-undo-link").click();
+      await expect(page.locator("#ready-approve-note")).toContainText(
+        "Undid Approve All: 1 card put back. 1 changed since then kept.",
+      );
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
+      await expect(page.locator("#ready-kpi-held")).toHaveText("1");
+
+      // Verify mobile viewport has zero horizontal overflow
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    } finally {
+      await harness.close();
+    }
+  });
+});

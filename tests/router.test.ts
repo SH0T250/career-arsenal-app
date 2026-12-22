@@ -11,13 +11,14 @@ import {
 } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: War Room, Applications, Interviews, Email Sweep, Job Leads, Profile, and Settings", () => {
+  it("lists only the pages that exist: War Room, Applications, Interviews, Email Sweep, Job Leads, Ready to Send, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "War Room"],
       ["applications", "Applications"],
       ["interviews", "Interviews"],
       ["mail", "Email Sweep"],
       ["leads", "Job Leads"],
+      ["ready", "Ready to Send"],
       ["profile", "Profile"],
       ["settings", "Settings"],
     ]);
@@ -27,6 +28,7 @@ describe("nav registry", () => {
       "interviews",
       "mail",
       "leads",
+      "ready",
       "profile",
       "settings",
     ]);
@@ -55,6 +57,8 @@ describe("hash router", () => {
     ["interviews", "interviews"],
     ["#leads", "leads"],
     ["leads", "leads"],
+    ["#ready", "ready"],
+    ["ready", "ready"],
     ["#profile", "profile"],
     ["profile", "profile"],
     ["#settings", "settings"],
