@@ -65,6 +65,9 @@ export function mountActionQueue(doc, options = {}) {
   // started, and that focus later dropped to the page body (for example the
   // user clicked blank space). The finished save must not pull focus back then.
   let focusLeftToBodyWhileBusy = false;
+  // True while render() rebuilds the strip. Removing or hiding a focused control
+  // fires focusout, and that must not count as the user leaving focus.
+  let redrawing = false;
   /** @type {Set<string>} */
   const expandedDetails = new Set();
 
@@ -510,6 +513,15 @@ export function mountActionQueue(doc, options = {}) {
 
   function render() {
     if (destroyed) return;
+    redrawing = true;
+    try {
+      renderStrip();
+    } finally {
+      redrawing = false;
+    }
+  }
+
+  function renderStrip() {
     section.hidden = routeUnavailable || !loaded;
     if (section.hidden) return;
 
@@ -519,7 +531,10 @@ export function mountActionQueue(doc, options = {}) {
     // While a save is pending, put focus back right away on the list control the
     // user moved to, unless that control is a button the save has disabled.
     const busyAnchor =
-      busy && pendingFocus && (pendingFocus.kind === "more" || pendingFocus.kind === "link")
+      busy &&
+      pendingFocus &&
+      !focusLeftToBodyWhileBusy &&
+      (pendingFocus.kind === "more" || pendingFocus.kind === "link")
         ? pendingFocus
         : null;
     const focusAnchor = busy
@@ -786,13 +801,18 @@ export function mountActionQueue(doc, options = {}) {
     if (!(target instanceof HTMLElement) || target === doc.body) return;
     // Focus inside the Add form still belongs to the Add flow, so a successful
     // Add can hand focus back to + Add after the form closes.
-    if (addForm.contains(target)) return;
+    if (addForm.contains(target)) {
+      // Focus came back into the Add form, so the Add flow owns it again.
+      focusMovedWhileBusy = false;
+      focusLeftToBodyWhileBusy = false;
+      return;
+    }
     focusMovedWhileBusy = true;
     focusLeftToBodyWhileBusy = false;
   };
   const onFocusOut = (/** @type {FocusEvent} */ event) => {
-    if (!busy || !focusMovedWhileBusy) return;
-    // relatedTarget is null when focus drops to the page body, such as a click
+    if (!busy || !focusMovedWhileBusy || redrawing) return;
+    // relatedTarget is null when focus drops to the page body,
     // on blank space. A redraw that removes the focused control fires no focusout.
     if (event.relatedTarget === null && !addForm.contains(/** @type {Node} */ (event.target))) {
       focusLeftToBodyWhileBusy = true;

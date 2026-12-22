@@ -503,6 +503,45 @@ test.describe("War Room Action Queue strip", () => {
       await page.locator("#aq-in-title").focus();
       await finishWrite();
       await expect(page.locator("#aq-add-toggle")).toBeFocused();
+
+      // After the user clears focus during a pending save, a later live refresh
+      // must not pull focus back to the list control.
+      await startHeldCheck();
+      await moreButtons.last().focus();
+      const refreshWhileFocused = () =>
+        page.waitForResponse(
+          (res) =>
+            res.request().method() === "GET" && new URL(res.url()).pathname === "/api/action-queue",
+        );
+      let refreshDone = refreshWhileFocused();
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await refreshDone;
+      await page.waitForTimeout(150);
+      await moreButtons.last().focus();
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      expect(await activeInfo()).toBe("body");
+      refreshDone = refreshWhileFocused();
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await refreshDone;
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+      await finishWrite();
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+
+      // Leaving the Add form and coming back to it while it saves still returns focus to + Add.
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Added after returning to the form");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#refresh-button").focus();
+      await page.locator("#aq-in-title").focus();
+      await finishWrite();
+      await expect(page.locator("#aq-add-toggle")).toBeFocused();
     } finally {
       writeGate.release?.();
       await harness.close();
