@@ -33,7 +33,7 @@ export function normalizeReportNum(raw: string): string {
  */
 export function reportNumOf(row: ArtifactRowInput): string | null {
   for (const candidate of [row.reportFile, row.reportTarget, row.reportLink]) {
-    if (!candidate || /^https?:\/\//i.test(candidate.trim())) continue;
+    if (!candidate || /\bhttps?:\/\//i.test(candidate)) continue;
     const fileMatch = /(?:^|[/\\])(\d{1,4})-[^/\\]+\.md/i.exec(candidate);
     if (fileMatch?.[1]) return normalizeReportNum(fileMatch[1]);
     const bracketMatch = /\[(\d{1,4})\]/.exec(candidate);
@@ -103,15 +103,26 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
   let isEngineSixCol = false;
   let seenFirstDataLine = false;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]?.trim();
-    if (!line || line.startsWith("#")) continue;
-    const cols = line.split("\t").map((c) => c.trim());
+  const headerToken =
+    /^(report|report_num|num|pdf|html|format|date|cv|cv_pdf|resume|cover|cover_pdf|payload|cover_payload|path|file|rel|kind|type)$/i;
 
-    if (
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]?.trim();
+    if (!rawLine) continue;
+    const isComment = rawLine.startsWith("#");
+    const candidateLine = isComment ? rawLine.replace(/^#+\s*/, "") : rawLine;
+    const cols = candidateLine.split("\t").map((c) => c.trim());
+
+    const isHeaderRow =
       !seenFirstDataLine &&
-      cols.some((c) => /^(report|report_num|num|pdf|cv|cover|payload|path|kind)$/i.test(c))
-    ) {
+      cols.length >= 2 &&
+      cols.some((c) => /^(report|report_num|num)$/i.test(c)) &&
+      (isComment
+        ? cols.every((c) => headerToken.test(c))
+        : !/^\d+$/.test(cols[0] ?? "") &&
+          cols.every((c) => !c.includes("/") && !c.includes("\\") && !/^\d+$/.test(c)));
+
+    if (isHeaderRow) {
       seenFirstDataLine = true;
       const lower = cols.map((c) => c.toLowerCase());
       if (lower[0] === "report" && lower[1] === "pdf") {
@@ -126,6 +137,8 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
       colPath = lower.findIndex((c) => c === "path" || c === "file" || c === "rel");
       continue;
     }
+
+    if (isComment) continue;
 
     seenFirstDataLine = true;
     const repRaw = colReport >= 0 ? cols[colReport] : cols[0];

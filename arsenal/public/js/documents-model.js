@@ -185,3 +185,32 @@ export function safeExternalUrl(raw) {
     return "";
   }
 }
+
+/**
+ * Formats a concise status message for HTTP 207 partial-sync responses so
+ * conflict file names and error details are visible to the user.
+ *
+ * @param {readonly string[] | undefined} actions
+ * @param {readonly string[] | undefined} errors
+ * @returns {string}
+ */
+export function formatPartialSyncMessage(actions, errors) {
+  const actionCount = Array.isArray(actions) ? actions.length : 0;
+  const cleanErrors = Array.isArray(errors)
+    ? errors.filter((item) => typeof item === "string" && item.trim().length > 0)
+    : [];
+  if (cleanErrors.length === 0) {
+    return actionCount > 0
+      ? `Synced ${actionCount} update${actionCount === 1 ? "" : "s"} with warnings.`
+      : "Sync completed with warnings.";
+  }
+  const prefix =
+    actionCount > 0
+      ? `Synced ${actionCount} update${actionCount === 1 ? "" : "s"} with ${cleanErrors.length} issue${cleanErrors.length === 1 ? "" : "s"}: `
+      : `Sync finished with ${cleanErrors.length} issue${cleanErrors.length === 1 ? "" : "s"}: `;
+  const detail =
+    cleanErrors.length <= 2
+      ? cleanErrors.join("; ")
+      : `${cleanErrors.slice(0, 2).join("; ")} (+${cleanErrors.length - 2} more)`;
+  return `${prefix}${detail}`;
+}

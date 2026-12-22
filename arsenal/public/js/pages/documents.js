@@ -14,6 +14,7 @@ import {
   DOC_SORTS,
   filterAndSortDocuments,
   formatMoreLabel,
+  formatPartialSyncMessage,
   formatShortDate,
   safeExternalUrl,
   stageClassFor,
@@ -247,7 +248,7 @@ export function mountDocuments(doc) {
         body: JSON.stringify({ dryRun: false }),
       });
       const data =
-        /** @type {{ ok?: boolean; actions?: string[]; error?: { message?: string } }} */ (
+        /** @type {{ ok?: boolean; actions?: string[]; errors?: string[]; error?: { message?: string } }} */ (
           await response.json().catch(() => ({}))
         );
       if (destroyed) return;
@@ -259,6 +260,12 @@ export function mountDocuments(doc) {
             : "Packet folder is already up to date.",
           "ok",
         );
+        await fetchDocuments();
+      } else if (
+        response.status === 207 ||
+        (Array.isArray(data.errors) && data.errors.length > 0)
+      ) {
+        showToast(formatPartialSyncMessage(data.actions, data.errors), "error");
         await fetchDocuments();
       } else {
         showToast(data.error?.message || "Could not sync the packet folder.", "error");

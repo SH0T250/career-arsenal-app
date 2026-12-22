@@ -528,7 +528,7 @@ export function syncPackets(options: {
         (applied ? neededStage : neededMain).get(folder) ?? new Set<string>();
 
       let moved = 0;
-      const conflictedFiles = new Set<string>();
+      const preservedFiles = new Set<string>();
       for (const file of packet.files) {
         const srcPath = join(fromDir, file.name);
         const destPath = join(toDir, file.name);
@@ -543,8 +543,19 @@ export function syncPackets(options: {
 
         // If another sibling row at the same company still needs this file on
         // the source side, copy instead of moving so neither row loses it.
+        // Never overwrite an existing different file at destPath.
         if (neededOnFromSide.has(file.name)) {
+          if (existsSync(destPath)) {
+            if (!(await isCurrentCopy(srcPath, destPath))) {
+              errors.push(
+                `CONFLICT skipping ${verb} for ${relative(realRoot, destPath).split("\\").join("/")}: destination has different content`,
+              );
+            }
+            preservedFiles.add(file.name);
+            continue;
+          }
           await copyIfChanged(srcPath, destPath, realRoot, actions, errors, dryRun);
+          preservedFiles.add(file.name);
           continue;
         }
 
@@ -561,8 +572,9 @@ export function syncPackets(options: {
               }
             }
             moved += 1;
+            preservedFiles.add(file.name);
           } else {
-            conflictedFiles.add(file.name);
+            preservedFiles.add(file.name);
             errors.push(
               `CONFLICT skipping ${verb} for ${relative(realRoot, destPath).split("\\").join("/")}: destination has different content`,
             );
@@ -581,6 +593,7 @@ export function syncPackets(options: {
             }
           }
           moved += 1;
+          preservedFiles.add(file.name);
           actions.push(`${verb} -> ${relative(realRoot, destPath).split("\\").join("/")}`);
         } catch (error) {
           const msg = error instanceof Error ? error.message : "move failed";
@@ -599,7 +612,7 @@ export function syncPackets(options: {
       }
 
       for (const file of packet.files) {
-        if (conflictedFiles.has(file.name)) continue;
+        if (preservedFiles.has(file.name)) continue;
         const srcPath =
           file.src[0] === "output"
             ? resolve(outDir, ...file.src.slice(1))

@@ -5,6 +5,7 @@ import {
   DOC_PAGE_SIZE,
   filterAndSortDocuments,
   formatMoreLabel,
+  formatPartialSyncMessage,
   formatShortDate,
   safeExternalUrl,
   stageClassFor,
@@ -142,5 +143,22 @@ describe("documents-model pure helpers", () => {
     expect(safeExternalUrl("https://example.com/job/1")).toBe("https://example.com/job/1");
     expect(safeExternalUrl("javascript:alert(1)")).toBe("");
     expect(safeExternalUrl("file:///etc/passwd")).toBe("");
+  });
+
+  it("formats partial-sync (HTTP 207) error details including CONFLICT filenames", () => {
+    expect(
+      formatPartialSyncMessage(
+        ["promote -> Acme/010-acme-2026-11-03.md"],
+        [
+          "CONFLICT skipping promote for Acme/011-acme-2026-11-04.md: destination has different content",
+        ],
+      ),
+    ).toBe(
+      "Synced 1 update with 1 issue: CONFLICT skipping promote for Acme/011-acme-2026-11-04.md: destination has different content",
+    );
+
+    expect(
+      formatPartialSyncMessage([], ["CONFLICT a.pdf", "CONFLICT b.pdf", "CONFLICT c.pdf"]),
+    ).toBe("Sync finished with 3 issues: CONFLICT a.pdf; CONFLICT b.pdf (+1 more)");
   });
 });

@@ -67,20 +67,36 @@ function stripControlChars(text: string): string {
  * becomes a single safe directory segment. Avoids Windows reserved device
  * names and collisions with the configured staging folder name.
  */
+const MAX_FOLDER_LEN = 120;
+
 export function sanitizeFolder(name: string, stagingName = DEFAULT_STAGING_FOLDER): string {
-  const cleaned = stripControlChars(name)
+  let cleaned = stripControlChars(name)
     .replace(/[<>:"/\\|?*]/g, "")
     .replace(/\s+/g, " ")
     .replace(/[. ]+$/g, "")
     .trim();
-  const capped = cleaned
-    .slice(0, 120)
+  if (!cleaned || cleaned === "." || cleaned === "..") return "Unknown";
+  if (WINDOWS_RESERVED_NAMES.test(cleaned)) {
+    cleaned = `_${cleaned}`;
+  }
+  let capped = cleaned
+    .slice(0, MAX_FOLDER_LEN)
     .replace(/[. ]+$/g, "")
     .trim();
   if (!capped || capped === "." || capped === "..") return "Unknown";
-  if (WINDOWS_RESERVED_NAMES.test(capped)) return `${capped}_company`;
+  if (WINDOWS_RESERVED_NAMES.test(capped)) {
+    capped = `_${capped.slice(0, MAX_FOLDER_LEN - 1)}`.replace(/[. ]+$/g, "").trim();
+  }
+  const suffix = " (Company)";
   if (capped.toLowerCase() === stagingName.trim().toLowerCase()) {
-    return `${capped} (Company)`;
+    const base = capped
+      .slice(0, MAX_FOLDER_LEN - suffix.length)
+      .replace(/[. ]+$/g, "")
+      .trim();
+    capped = `${base}${suffix}`;
+    if (WINDOWS_RESERVED_NAMES.test(capped)) {
+      capped = `_${capped.slice(0, MAX_FOLDER_LEN - 1)}`.replace(/[. ]+$/g, "").trim();
+    }
   }
   return capped;
 }
@@ -116,17 +132,23 @@ export function classifyDocumentFile(fileName: string): {
   label: string;
 } {
   if (/^interview-prep-/i.test(fileName)) return { kind: "prep", label: "Interview prep" };
-  if (/(^|-)cover\.pdf$/i.test(fileName)) return { kind: "cover", label: "Cover letter" };
+  if (/\.pdf$/i.test(fileName)) {
+    if (/(^|[-_])cover([-_.]|$)/i.test(fileName)) {
+      return { kind: "cover", label: "Cover letter" };
+    }
+    if (/(^|[-_])(cv|resume)([-_.]|$)/i.test(fileName)) {
+      return { kind: "cv", label: "Tailored resume" };
+    }
+  }
   if (/(^cover-payload.*|(^|-)payload)\.json$/i.test(fileName)) {
     return { kind: "data", label: "Cover letter data" };
-  }
-  if (/^cv-.*\.pdf$|(^|-)cv\.pdf$/i.test(fileName)) {
-    return { kind: "cv", label: "Tailored resume" };
   }
   if (/^\d{2,4}-.*\d{4}-\d{2}-\d{2}\.md$/i.test(fileName)) {
     return { kind: "report", label: "Evaluation report" };
   }
-  if (/^(jd-)?\d{2,4}-/i.test(fileName)) return { kind: "jd", label: "Job description" };
+  if (/^(jd-)?\d{2,4}-/i.test(fileName) || /^jd-/i.test(fileName)) {
+    return { kind: "jd", label: "Job description" };
+  }
   return { kind: "data", label: "File" };
 }
 
