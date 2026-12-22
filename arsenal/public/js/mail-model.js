@@ -85,6 +85,7 @@
  * @property {MailItem | null} item
  * @property {MailConfirmViewState} state
  * @property {string} detail
+ * @property {boolean} duplicateNum
  */
 
 /** @type {readonly MailTabId[]} */
@@ -144,6 +145,7 @@ const MONTHS = Object.freeze([
 const APPLIED_FAMILY_IDS = new Set([
   "applied",
   "responded",
+  "assessment",
   "interview",
   "offer",
   "hired",
@@ -324,12 +326,12 @@ export function buildConfirmationRows(items, applications) {
   /** @type {ConfirmationRow[]} */
   const rows = [];
 
-  const appliedApps = applications.filter((app) => isAppliedFamilyApp(app));
   /** @type {Map<number, number>} */
   const numCounts = new Map();
-  for (const app of appliedApps) {
+  for (const app of applications) {
     numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
   }
+  const appliedApps = applications.filter((app) => isAppliedFamilyApp(app));
 
   for (const app of appliedApps) {
     const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
@@ -344,6 +346,7 @@ export function buildConfirmationRows(items, applications) {
         detail: isDuplicateNum
           ? "Duplicate tracker number; open Applications to disambiguate."
           : "Applied after the last email sweep, or not checked yet.",
+        duplicateNum: isDuplicateNum,
       });
     } else if (rec.confirmState === "gap") {
       rows.push({
@@ -352,6 +355,7 @@ export function buildConfirmationRows(items, applications) {
         item: rec,
         state: "gap",
         detail: rec.detail || "No confirmation email found.",
+        duplicateNum: false,
       });
     } else {
       const parts = [rec.eventDate ? shortDate(rec.eventDate) : "", rec.who, rec.detail].filter(
@@ -363,6 +367,7 @@ export function buildConfirmationRows(items, applications) {
         item: rec,
         state: "ok",
         detail: parts.join(" · "),
+        duplicateNum: false,
       });
     }
   }
@@ -383,6 +388,7 @@ export function buildConfirmationRows(items, applications) {
       item: rec,
       state,
       detail,
+      duplicateNum: false,
     });
   }
 
@@ -446,7 +452,7 @@ export function parseLabelsText(raw) {
     const name = part.slice(0, sep).trim();
     const countText = part.slice(sep + 1).trim();
     const count = Number(countText);
-    if (!name || !Number.isInteger(count) || count < 0 || count > 999_999) {
+    if (!name || !countText || !Number.isInteger(count) || count < 0 || count > 999_999) {
       return {
         labels: {},
         error: `Label "${part}" needs a non-negative whole number count.`,

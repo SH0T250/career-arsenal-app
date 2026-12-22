@@ -193,13 +193,14 @@ function validateKindSpecificFields(
   }
 }
 
-export const mailItemCreateSchema = itemFieldsBase.superRefine(validateKindSpecificFields);
+export const mailItemCreateSchema = itemFieldsBase.strict().superRefine(validateKindSpecificFields);
 
 export const mailItemUpdateSchema = itemFieldsBase
   .extend({
     id: z.string().trim().min(1, "Item id is required.").max(120),
     expectedVersion: z.number().int().min(1, "expectedVersion must be at least 1."),
   })
+  .strict()
   .superRefine(validateKindSpecificFields);
 
 export const mailItemTriageSchema = z
@@ -217,6 +218,7 @@ export const mailItemTriageSchema = z
       })
       .optional(),
   })
+  .strict()
   .refine(
     (data) =>
       data.done !== undefined ||
@@ -227,39 +229,43 @@ export const mailItemTriageSchema = z
     },
   );
 
-export const mailItemDeleteSchema = z.object({
-  id: z.string().trim().min(1, "Item id is required.").max(120),
-  expectedVersion: z.number().int().min(1, "expectedVersion must be at least 1."),
-});
+export const mailItemDeleteSchema = z
+  .object({
+    id: z.string().trim().min(1, "Item id is required.").max(120),
+    expectedVersion: z.number().int().min(1, "expectedVersion must be at least 1."),
+  })
+  .strict();
 
-export const mailMetaUpdateSchema = z.object({
-  expectedVersion: z.number().int().min(1, "expectedVersion must be at least 1."),
-  scannedAt: optionalScannedAtSchema,
-  labels: z
-    .record(z.string(), z.number().int().min(0).max(999_999))
-    .optional()
-    .default({})
-    .transform((record) => {
-      const cleaned: Record<string, number> = {};
-      let count = 0;
-      for (const [rawKey, value] of Object.entries(record)) {
-        const key = cleanLine(rawKey);
-        if (
-          !key ||
-          key.length > 60 ||
-          key === "__proto__" ||
-          key === "constructor" ||
-          key === "prototype"
-        )
-          continue;
-        if (count >= 20) break;
-        cleaned[key] = value;
-        count += 1;
-      }
-      return cleaned;
-    }),
-  notes: multiLineField(1000, "Notes"),
-});
+export const mailMetaUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1, "expectedVersion must be at least 1."),
+    scannedAt: optionalScannedAtSchema,
+    labels: z
+      .record(z.string(), z.number().int().min(0).max(999_999))
+      .optional()
+      .default({})
+      .transform((record) => {
+        const cleaned: Record<string, number> = {};
+        let count = 0;
+        for (const [rawKey, value] of Object.entries(record)) {
+          const key = cleanLine(rawKey);
+          if (
+            !key ||
+            key.length > 60 ||
+            key === "__proto__" ||
+            key === "constructor" ||
+            key === "prototype"
+          )
+            continue;
+          if (count >= 20) break;
+          cleaned[key] = value;
+          count += 1;
+        }
+        return cleaned;
+      }),
+    notes: multiLineField(1000, "Notes"),
+  })
+  .strict();
 
 export type MailItemCreateInput = z.infer<typeof mailItemCreateSchema>;
 export type MailItemUpdateInput = z.infer<typeof mailItemUpdateSchema>;

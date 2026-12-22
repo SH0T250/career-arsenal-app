@@ -80,6 +80,7 @@ const VALID_CONFIRM_STATES = new Set<string>(MAIL_CONFIRM_STATES);
 const APPLIED_FAMILY_IDS = new Set([
   "applied",
   "responded",
+  "assessment",
   "interview",
   "offer",
   "hired",
@@ -350,13 +351,13 @@ export function computeMailSummary(
   let confirmedOk = 0;
   let confirmationGaps = 0;
   let confirmationUnscanned = 0;
+  const numCounts = new Map<number, number>();
+  for (const app of applications) {
+    numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
+  }
   const appliedApps = applications.filter((app) =>
     isAppliedFamilyStatus(app.statusId, app.statusLabel),
   );
-  const numCounts = new Map<number, number>();
-  for (const app of appliedApps) {
-    numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
-  }
 
   for (const app of appliedApps) {
     const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;

@@ -173,6 +173,7 @@ export function mountMail(doc, options = {}) {
 
   // 4 KPI tiles
   const kpiGrid = el(doc, "div", "mail-kpis");
+  kpiGrid.setAttribute("role", "group");
   kpiGrid.setAttribute("aria-label", "Email sweep summary");
 
   // Main panel
@@ -875,9 +876,15 @@ export function mountMail(doc, options = {}) {
       "toolbar:search",
     ];
     if (row.item) {
+      const generatedOk = "Confirmed during email sweep.";
+      const generatedGap = "No confirmation email found during sweep.";
+      const patch =
+        row.item.detail === generatedOk || row.item.detail === generatedGap
+          ? { confirmState: nextState, detail: nextState === "ok" ? generatedOk : generatedGap }
+          : { confirmState: nextState };
       await runQuickTriage(
         row.item,
-        { confirmState: nextState },
+        patch,
         nextState === "ok"
           ? `Marked application #${row.appNum} as confirmed.`
           : `Marked application #${row.appNum} as missing confirmation.`,
@@ -955,6 +962,8 @@ export function mountMail(doc, options = {}) {
   function restoreFocusKey(focusKey, fallbacks = []) {
     if (!alive) return;
     if (itemDialog.open || metaDialog.open || deleteDialog.open) return;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && !root.contains(active)) return;
     const candidates = focusKey ? [focusKey, ...fallbacks] : [...fallbacks];
     for (const key of candidates) {
       const match = root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
@@ -1105,7 +1114,13 @@ export function mountMail(doc, options = {}) {
    * @param {number | null} appNum
    * @returns {HTMLElement | null}
    */
-  function buildAppLink(appByNum, appNum) {
+  /**
+   * @param {Map<number, MailAppRef>} appByNum
+   * @param {number | null} appNum
+   * @param {string} rowId
+   * @returns {HTMLElement | null}
+   */
+  function buildAppLink(appByNum, appNum, rowId) {
     if (appNum === null) return null;
     const app = appByNum.get(appNum);
     if (!app) {
@@ -1116,7 +1131,7 @@ export function mountMail(doc, options = {}) {
     link.href = hashForApplication(app.id);
     link.textContent = `#${app.num}`;
     link.title = `Open application #${app.num}: ${app.company}`;
-    link.dataset.focusKey = `app-link:${app.num}`;
+    link.dataset.focusKey = `app-link:${rowId}`;
     return link;
   }
 
@@ -1225,7 +1240,7 @@ export function mountMail(doc, options = {}) {
         const whoTd = doc.createElement("td");
         whoTd.className = "mail-co";
         whoTd.textContent = item.who;
-        const link = buildAppLink(appByNum, item.appNum);
+        const link = buildAppLink(appByNum, item.appNum, item.id);
         if (link) whoTd.append(link);
 
         const whatTd = doc.createElement("td");
@@ -1300,7 +1315,7 @@ export function mountMail(doc, options = {}) {
         const coTd = doc.createElement("td");
         coTd.className = "mail-co";
         coTd.textContent = item.who;
-        const link = buildAppLink(appByNum, item.appNum);
+        const link = buildAppLink(appByNum, item.appNum, item.id);
         if (link) coTd.append(link);
 
         const saidTd = doc.createElement("td");
