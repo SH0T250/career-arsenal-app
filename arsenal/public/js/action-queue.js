@@ -322,7 +322,9 @@ export function mountActionQueue(doc, options = {}) {
    * is restored after the redraw, and anything outside the list is left alone.
    */
   function settleFocusAfterSave() {
-    if (focusMovedWhileBusy) pendingFocus = captureListFocus();
+    // If focus already dropped to the page body, keep the control recorded by an
+    // earlier redraw instead of forgetting where the user moved.
+    if (focusMovedWhileBusy && !focusIsUnclaimed()) pendingFocus = captureListFocus();
   }
 
   /** Clears the pending-save focus flag once the save has fully finished. */
@@ -506,6 +508,9 @@ export function mountActionQueue(doc, options = {}) {
     section.hidden = routeUnavailable || !loaded;
     if (section.hidden) return;
 
+    // A redraw while a save is pending can destroy the control the user moved to
+    // (for example during the reload that follows the save). Record it first.
+    if (busy) settleFocusAfterSave();
     const focusAnchor = busy ? null : (pendingFocus ?? captureListFocus());
     if (!busy) pendingFocus = null;
     const items = payload?.items ?? [];
@@ -630,6 +635,8 @@ export function mountActionQueue(doc, options = {}) {
     } catch {
       if (!destroyed) showFeedback("The local server did not answer.", true);
     } finally {
+      // A failed save redraws too, so follow focus the user moved while it was pending.
+      settleFocusAfterSave();
       busy = false;
       if (!destroyed) render();
       finishSaveFocus();
@@ -738,6 +745,8 @@ export function mountActionQueue(doc, options = {}) {
         }
       } finally {
         if (busy) {
+          // A failed Add redraws too, so follow focus the user moved while it was pending.
+          settleFocusAfterSave();
           busy = false;
           saveBtn.disabled = false;
           cancelBtn.disabled = false;

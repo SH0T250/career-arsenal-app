@@ -265,4 +265,130 @@ test.describe("War Room Action Queue strip", () => {
       await harness.close();
     }
   });
+
+  test("keeps focus on the list control the user moved to while a save or its reload finishes", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedActionQueueServer();
+    const longDetail =
+      "Review the public demo portfolio URL and confirm the summary text matches the latest build before sharing it with any external recruiter or hiring manager during active outreach this week.";
+    for (const title of ["Confirm demo portfolio link", "Review demo portfolio summary"]) {
+      createActionQueueItem(
+        harness.wsDb.db,
+        actionQueueCreateSchema.parse({
+          title,
+          detail: longDetail,
+          addedDate: "2026-12-18",
+          by: "Ops",
+        }),
+      );
+    }
+
+    type Gate = { promise: Promise<void>; release: () => void };
+    const gate = (): Gate => {
+      let release = (): void => {};
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    };
+    let holdWrite: Gate | null = null;
+    let holdReload: Gate | null = null;
+    let failWrite = false;
+    let writeSeen = false;
+    let reloadSeen = false;
+
+    await page.route("**/api/action-queue**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        (path === "/api/action-queue/check" || path === "/api/action-queue")
+      ) {
+        writeSeen = true;
+        if (holdWrite) await holdWrite.promise;
+        if (failWrite) {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ ok: false, message: "Test failure." }),
+          });
+          return;
+        }
+      } else if (request.method() === "GET" && path === "/api/action-queue" && holdReload) {
+        reloadSeen = true;
+        await holdReload.promise;
+      }
+      await route.continue();
+    });
+
+    const focusedMore = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("data-aq-more") ?? null);
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${harness.baseUrl}/#overview`, { waitUntil: "networkidle" });
+      await expect(page.locator("#aq-count")).toHaveText("2");
+      const moreButtons = page.locator("[data-aq-more]");
+      await expect(moreButtons).toHaveCount(2);
+
+      const moveToOtherMore = async () => {
+        const target = moreButtons.last();
+        const id = await target.getAttribute("data-aq-more");
+        await target.focus();
+        return id;
+      };
+
+      // Check off succeeds, then the user moves to Show more while the reload is still loading.
+      holdWrite = gate();
+      holdReload = gate();
+      writeSeen = false;
+      reloadSeen = false;
+      await page.locator("[data-aq-done]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+      holdWrite.release();
+      await expect.poll(() => reloadSeen).toBe(true);
+      let expected = await moveToOtherMore();
+      holdReload.release();
+      holdReload = null;
+      await expect(page.locator("#aq-count")).toHaveText("1");
+      await expect.poll(focusedMore).toBe(expected);
+
+      // Restore fails after the user moved to Show more while the save was pending.
+      await page.locator("#aq-done summary").click();
+      holdWrite = gate();
+      failWrite = true;
+      writeSeen = false;
+      await page.locator("[data-aq-restore]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+      expected = await moveToOtherMore();
+      holdWrite.release();
+      await expect(page.locator("#aq-feedback")).toContainText("Not saved");
+      await expect.poll(focusedMore).toBe(expected);
+      failWrite = false;
+
+      // Add succeeds, then the user moves to Show more while the reload is still loading.
+      holdWrite = gate();
+      holdReload = gate();
+      writeSeen = false;
+      reloadSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Added while focus moves");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      holdWrite.release();
+      await expect.poll(() => reloadSeen).toBe(true);
+      expected = await moveToOtherMore();
+      holdReload.release();
+      holdReload = null;
+      await expect(page.locator("#aq-count")).toHaveText("2");
+      await expect.poll(focusedMore).toBe(expected);
+    } finally {
+      holdWrite?.release();
+      holdReload?.release();
+      await harness.close();
+    }
+  });
 });
