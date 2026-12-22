@@ -10,6 +10,7 @@ import {
   rmdir,
   stat,
   unlink,
+  writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -373,6 +374,40 @@ export async function isCurrentCopy(src: string, dest: string): Promise<boolean>
   return (await sha256File(src)) === (await sha256File(dest));
 }
 
+const MIRROR_STATE_FILE = ".packet-mirror-state.json";
+
+type MirrorSyncState = Record<string, string>;
+
+function toPosixRel(realRoot: string, target: string): string {
+  return relative(realRoot, target).split("\\").join("/");
+}
+
+async function loadMirrorSyncState(dataRoot: string): Promise<MirrorSyncState> {
+  try {
+    const raw = await readFile(join(dataRoot, MIRROR_STATE_FILE), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: MirrorSyncState = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && /^[a-f0-9]{64}$/.test(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function saveMirrorSyncState(dataRoot: string, state: MirrorSyncState): Promise<void> {
+  const target = join(dataRoot, MIRROR_STATE_FILE);
+  const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    await rename(tmp, target);
+  } catch {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
 async function copyIfChanged(
   src: string,
   dest: string,
@@ -380,6 +415,7 @@ async function copyIfChanged(
   actions: string[],
   errors: string[],
   dryRun: boolean,
+  syncState: MirrorSyncState,
 ): Promise<void> {
   try {
     if (!existsSync(src)) return;
@@ -387,15 +423,30 @@ async function copyIfChanged(
       errors.push(`BLOCKED outside mirror: ${relative(realRoot, dest)}`);
       return;
     }
+    const destRel = toPosixRel(realRoot, dest);
+    const srcHash = await sha256File(src);
     const existed = existsSync(dest);
-    if (await isCurrentCopy(src, dest)) return;
+    if (existed) {
+      const destHash = await sha256File(dest);
+      if (destHash === srcHash) {
+        if (!dryRun) syncState[destRel] = srcHash;
+        return;
+      }
+      const baseHash = syncState[destRel];
+      if (baseHash !== undefined && destHash !== baseHash) {
+        // User edited the mirrored file locally; never silently overwrite it.
+        if (srcHash !== baseHash) {
+          errors.push(`CONFLICT skipping update for ${destRel}: destination has local edits`);
+        }
+        return;
+      }
+    }
     if (!dryRun) {
       await mkdir(dirname(dest), { recursive: true });
       await copyFile(src, dest);
+      syncState[destRel] = srcHash;
     }
-    actions.push(
-      `${existed ? "update" : "copy"} -> ${relative(realRoot, dest).split("\\").join("/")}`,
-    );
+    actions.push(`${existed ? "update" : "copy"} -> ${destRel}`);
   } catch (error) {
     const msg = error instanceof Error ? error.message : "copy failed";
     errors.push(`ERROR copying ${posix.basename(src)}: ${msg}`);
@@ -485,6 +536,7 @@ export function syncPackets(options: {
     });
 
     const stageRoot = join(realRoot, cfg.staging);
+    const syncState = await loadMirrorSyncState(options.dataRoot);
 
     // Track files needed on each side per company folder so a file shared by an
     // Applied row and a Staged row is copied to both instead of oscillating.
@@ -541,21 +593,31 @@ export function syncPackets(options: {
           continue;
         }
 
+        const srcRel = toPosixRel(realRoot, srcPath);
+        const destRel = toPosixRel(realRoot, destPath);
+
         // If another sibling row at the same company still needs this file on
         // the source side, copy instead of moving so neither row loses it.
-        // Never overwrite an existing different file at destPath.
+        // Never overwrite a locally edited file at destPath, while still allowing
+        // clean engine updates to flow to both sides.
         if (neededOnFromSide.has(file.name)) {
           if (existsSync(destPath)) {
             if (!(await isCurrentCopy(srcPath, destPath))) {
-              errors.push(
-                `CONFLICT skipping ${verb} for ${relative(realRoot, destPath).split("\\").join("/")}: destination has different content`,
-              );
+              const destHash = await sha256File(destPath);
+              const baseHash = syncState[destRel];
+              if (baseHash === undefined || destHash !== baseHash) {
+                errors.push(
+                  `CONFLICT skipping ${verb} for ${destRel}: destination has different content`,
+                );
+                preservedFiles.add(file.name);
+              }
             }
-            preservedFiles.add(file.name);
             continue;
           }
-          await copyIfChanged(srcPath, destPath, realRoot, actions, errors, dryRun);
-          preservedFiles.add(file.name);
+          await copyIfChanged(srcPath, destPath, realRoot, actions, errors, dryRun, syncState);
+          if (!dryRun && syncState[srcRel] !== undefined) {
+            syncState[destRel] = syncState[srcRel];
+          }
           continue;
         }
 
@@ -570,13 +632,17 @@ export function syncPackets(options: {
                 const msg = error instanceof Error ? error.message : "unlink failed";
                 errors.push(`ERROR removing duplicate ${file.name}: ${msg}`);
               }
+              if (syncState[srcRel] !== undefined && syncState[destRel] === undefined) {
+                syncState[destRel] = syncState[srcRel];
+              }
+              delete syncState[srcRel];
             }
             moved += 1;
             preservedFiles.add(file.name);
           } else {
             preservedFiles.add(file.name);
             errors.push(
-              `CONFLICT skipping ${verb} for ${relative(realRoot, destPath).split("\\").join("/")}: destination has different content`,
+              `CONFLICT skipping ${verb} for ${destRel}: destination has different content`,
             );
           }
           continue;
@@ -591,10 +657,14 @@ export function syncPackets(options: {
               await copyFile(srcPath, destPath);
               await unlink(srcPath);
             }
+            if (syncState[srcRel] !== undefined) {
+              syncState[destRel] = syncState[srcRel];
+              delete syncState[srcRel];
+            }
           }
           moved += 1;
           preservedFiles.add(file.name);
-          actions.push(`${verb} -> ${relative(realRoot, destPath).split("\\").join("/")}`);
+          actions.push(`${verb} -> ${destRel}`);
         } catch (error) {
           const msg = error instanceof Error ? error.message : "move failed";
           errors.push(`ERROR ${verb} ${file.name}: ${msg}`);
@@ -617,8 +687,20 @@ export function syncPackets(options: {
           file.src[0] === "output"
             ? resolve(outDir, ...file.src.slice(1))
             : resolve(options.dataRoot, ...file.src);
-        await copyIfChanged(srcPath, join(destDir, file.name), realRoot, actions, errors, dryRun);
+        await copyIfChanged(
+          srcPath,
+          join(destDir, file.name),
+          realRoot,
+          actions,
+          errors,
+          dryRun,
+          syncState,
+        );
       }
+    }
+
+    if (!dryRun) {
+      await saveMirrorSyncState(options.dataRoot, syncState);
     }
 
     return { ok: errors.length === 0, actions, errors };

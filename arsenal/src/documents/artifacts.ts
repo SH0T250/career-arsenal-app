@@ -113,18 +113,19 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
     const candidateLine = isComment ? rawLine.replace(/^#+\s*/, "") : rawLine;
     const cols = candidateLine.split("\t").map((c) => c.trim());
 
+    const headerCols = cols.map((c) => c.replace(/\s*\([^)]*\)\s*$/, "").trim());
     const isHeaderRow =
       !seenFirstDataLine &&
-      cols.length >= 2 &&
-      cols.some((c) => /^(report|report_num|num)$/i.test(c)) &&
+      headerCols.length >= 2 &&
+      headerCols.some((c) => /^(report|report_num|num)$/i.test(c)) &&
       (isComment
-        ? cols.every((c) => headerToken.test(c))
-        : !/^\d+$/.test(cols[0] ?? "") &&
-          cols.every((c) => !c.includes("/") && !c.includes("\\") && !/^\d+$/.test(c)));
+        ? headerCols.every((c) => headerToken.test(c))
+        : !/^\d+$/.test(headerCols[0] ?? "") &&
+          headerCols.every((c) => !c.includes("/") && !c.includes("\\") && !/^\d+$/.test(c)));
 
     if (isHeaderRow) {
       seenFirstDataLine = true;
-      const lower = cols.map((c) => c.toLowerCase());
+      const lower = headerCols.map((c) => c.toLowerCase());
       if (lower[0] === "report" && lower[1] === "pdf") {
         isEngineSixCol = true;
         continue;

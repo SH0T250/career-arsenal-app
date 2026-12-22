@@ -133,10 +133,27 @@ export function classifyDocumentFile(fileName: string): {
 } {
   if (/^interview-prep-/i.test(fileName)) return { kind: "prep", label: "Interview prep" };
   if (/\.pdf$/i.test(fileName)) {
-    if (/(^|[-_])cover([-_.]|$)/i.test(fileName)) {
+    if (/^(cv|resume)[-_.]/i.test(fileName) || /[-_](cv|resume)\.pdf$/i.test(fileName)) {
+      return { kind: "cv", label: "Tailored resume" };
+    }
+    if (/^cover[-_.]/i.test(fileName) || /[-_]cover([-_]letter)?\.pdf$/i.test(fileName)) {
       return { kind: "cover", label: "Cover letter" };
     }
-    if (/(^|[-_])(cv|resume)([-_.]|$)/i.test(fileName)) {
+    const stemTokens = fileName
+      .replace(/\.pdf$/i, "")
+      .toLowerCase()
+      .split(/[-_.]+/)
+      .filter(Boolean);
+    const hasCv = stemTokens.some((t) => t === "cv" || t === "resume");
+    const hasCover = stemTokens.includes("cover");
+    if (hasCv && !hasCover) return { kind: "cv", label: "Tailored resume" };
+    if (hasCover && !hasCv) return { kind: "cover", label: "Cover letter" };
+    if (hasCv && hasCover) {
+      // Standard engine format is {NNN}-{company}-{kind}-{candidate}-{date}.pdf,
+      // so skip leading report number + first company token when both tokens appear.
+      const searchTokens = /^\d{2,4}$/.test(stemTokens[0] ?? "") ? stemTokens.slice(2) : stemTokens;
+      const firstKind = searchTokens.find((t) => t === "cv" || t === "resume" || t === "cover");
+      if (firstKind === "cover") return { kind: "cover", label: "Cover letter" };
       return { kind: "cv", label: "Tailored resume" };
     }
   }
