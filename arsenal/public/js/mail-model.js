@@ -302,6 +302,8 @@ export function isAppliedFamilyApp(app) {
   return APPLIED_FAMILY_IDS.has(app.statusLabel.trim().toLowerCase());
 }
 
+const DUPLICATE_NOTE = "Duplicate tracker number; open Applications to disambiguate.";
+
 /**
  * Joins tracked applications against logged confirmation items.
  * Gaps sort first, then Not scanned, then Found, matching the War Room layout.
@@ -336,7 +338,10 @@ export function buildConfirmationRows(items, applications) {
   for (const app of appliedApps) {
     const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
     seenNums.add(app.num);
-    const rec = isDuplicateNum ? null : (byAppNum.get(app.num) ?? null);
+    // A saved confirmation for a shared tracker number still shows on both rows,
+    // so the user can see, edit, or delete it. Mark found / Mark gap stay off
+    // for shared numbers because the row cannot tell which application it is.
+    const rec = byAppNum.get(app.num) ?? null;
     if (!rec) {
       rows.push({
         appNum: app.num,
@@ -349,25 +354,27 @@ export function buildConfirmationRows(items, applications) {
         duplicateNum: isDuplicateNum,
       });
     } else if (rec.confirmState === "gap") {
+      const gapDetail = rec.detail || "No confirmation email found.";
       rows.push({
         appNum: app.num,
         app,
         item: rec,
         state: "gap",
-        detail: rec.detail || "No confirmation email found.",
-        duplicateNum: false,
+        detail: isDuplicateNum ? gapDetail + " · " + DUPLICATE_NOTE : gapDetail,
+        duplicateNum: isDuplicateNum,
       });
     } else {
       const parts = [rec.eventDate ? shortDate(rec.eventDate) : "", rec.who, rec.detail].filter(
         Boolean,
       );
+      if (isDuplicateNum) parts.push(DUPLICATE_NOTE);
       rows.push({
         appNum: app.num,
         app,
         item: rec,
         state: "ok",
         detail: parts.join(" · "),
-        duplicateNum: false,
+        duplicateNum: isDuplicateNum,
       });
     }
   }
@@ -425,6 +432,34 @@ export function formatLabelsFooter(labels) {
     .map(([k, n]) => `${k} ${n}`);
   if (parts.length === 0) return "";
   return `Mailbox labels as of the last sweep: ${parts.join(" · ")}.`;
+}
+
+/** Limits shared with the server schema for mailbox labels. */
+export const MAX_LABELS = 20;
+export const MAX_LABEL_NAME = 60;
+
+/**
+ * Returns a clear message when parsed labels exceed the saved limits, or null.
+ * The server rejects the same cases instead of silently dropping labels.
+ *
+ * @param {Record<string, number>} labels
+ * @returns {string | null}
+ */
+export function labelLimitError(labels) {
+  const names = Object.keys(labels);
+  if (names.some((name) => name.length > MAX_LABEL_NAME)) {
+    return "Mailbox label names must be " + String(MAX_LABEL_NAME) + " characters or fewer.";
+  }
+  if (names.length > MAX_LABELS) {
+    return (
+      "Use " +
+      String(MAX_LABELS) +
+      " mailbox labels or fewer (you entered " +
+      String(names.length) +
+      ")."
+    );
+  }
+  return null;
 }
 
 /**

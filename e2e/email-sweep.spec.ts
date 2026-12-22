@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -63,6 +63,7 @@ async function startIsolatedMailServer() {
 
   return {
     wsDb,
+    dataRoot,
     baseUrl: `http://127.0.0.1:${server.port}`,
     close: async () => {
       await server.close();
@@ -323,6 +324,119 @@ test.describe("War Room Email sweep page", () => {
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
       );
       expect(overflow).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("warns about capped mailbox labels, shows confirmations on duplicate tracker numbers, and keeps focus near a deleted row", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedMailServer();
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(harness.baseUrl + "/#mail", { waitUntil: "networkidle" });
+      await expect(page.getByRole("button", { name: "Log sweep" })).toBeVisible();
+
+      // Log sweep: 21 labels and a 61 character name are refused with a clear message.
+      await page.getByRole("button", { name: "Log sweep" }).click();
+      const labels = page.locator("#mail-m-labels");
+      const many = Array.from({ length: 21 }, (_, i) => "Label " + String(i) + ": 1").join(", ");
+      await labels.fill(many);
+      await page.getByRole("button", { name: "Save sweep" }).click();
+      await expect(page.locator("dialog[open] .mail-form-error")).toHaveText(
+        "Use 20 mailbox labels or fewer (you entered 21).",
+      );
+      await expect(page.locator("dialog[open]")).toBeVisible();
+      await labels.fill("x".repeat(61) + ": 2");
+      await page.getByRole("button", { name: "Save sweep" }).click();
+      await expect(page.locator("dialog[open] .mail-form-error")).toContainText(
+        "60 characters or fewer",
+      );
+      // The server rejects the same input instead of silently dropping labels.
+      const rejected = await page.evaluate(async () => {
+        const res = await fetch("/api/mail/meta", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", "X-Dashboard": "1" },
+          body: JSON.stringify({
+            expectedVersion: 1,
+            labels: Object.fromEntries(Array.from({ length: 21 }, (_, i) => ["L" + String(i), 1])),
+          }),
+        });
+        return { status: res.status, text: await res.text() };
+      });
+      expect(rejected.status).toBe(400);
+      expect(rejected.text).toContain("20 mailbox labels or fewer");
+      await labels.fill("Action: 3, Replies: 4");
+      await page.getByRole("button", { name: "Save sweep" }).click();
+      await expect(page.locator(".mail-foot")).toContainText("Action 3");
+
+      // A confirmation saved for a tracker number shared by two applications stays visible.
+      appendFileSync(
+        join(harness.dataRoot, "data", "applications.md"),
+        "| 1 | 2026-11-04 | Summit Ridge Systems | Direct | Platform Engineer | 4.0/5 | Applied | no | - | Fictional duplicate tracker number. |\n",
+      );
+      syncApplications(harness.wsDb.db, { dataRoot: harness.dataRoot, engineDir, env: {} });
+      createMailItem(
+        harness.wsDb.db,
+        mailItemCreateSchema.parse({
+          kind: "confirmation",
+          appNum: 1,
+          confirmState: "ok",
+          eventDate: "2026-12-20",
+          who: "jobs@example.com",
+          detail: "Confirmation received",
+        }),
+      );
+      await page.goto(harness.baseUrl + "/#mail/confirm", { waitUntil: "networkidle" });
+      await page.reload({ waitUntil: "networkidle" });
+      const rowsForOne = page
+        .locator(".mail-table tbody tr.mail-row")
+        .filter({ has: page.locator("td:first-child", { hasText: /^1$/ }) });
+      await expect(rowsForOne).toHaveCount(2);
+      await expect(rowsForOne.filter({ hasText: "Confirmation received" })).toHaveCount(2);
+      await expect(rowsForOne.getByRole("button", { name: "Edit" })).toHaveCount(2);
+      await expect(rowsForOne.getByRole("button", { name: "Delete" })).toHaveCount(2);
+      await expect(rowsForOne.getByRole("button", { name: "Mark gap" })).toHaveCount(0);
+
+      // Deleting a row deep in a long list keeps focus on a neighboring row.
+      for (let i = 0; i < 30; i += 1) {
+        createMailItem(
+          harness.wsDb.db,
+          mailItemCreateSchema.parse({
+            kind: "action",
+            who: "Northwind Grid",
+            title: "Demo follow up " + String(i),
+            eventDate: "2026-12-22",
+          }),
+        );
+      }
+      await page.goto(harness.baseUrl + "/#mail/action", { waitUntil: "networkidle" });
+      await page.reload({ waitUntil: "networkidle" });
+      const deleteButtons = page.locator('.mail-table [data-focus-key^="del:"]');
+      await expect.poll(() => deleteButtons.count()).toBeGreaterThan(25);
+      const deep = deleteButtons.nth(24);
+      await deep.scrollIntoViewIfNeeded();
+      const deepKey = await deep.getAttribute("data-focus-key");
+      const scrollBefore = await page.evaluate(() => window.scrollY);
+      expect(scrollBefore).toBeGreaterThan(300);
+      await deep.click();
+      await page.locator("dialog[open]").getByRole("button", { name: "Delete" }).click();
+      await expect(page.locator('[data-focus-key="' + String(deepKey) + '"]')).toHaveCount(0);
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute("data-focus-key") ?? ""),
+        )
+        .toMatch(/^del:/);
+      const scrollAfter = await page.evaluate(() => window.scrollY);
+      expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThan(200);
+      const focusVisible = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= window.innerHeight;
+      });
+      expect(focusVisible).toBe(true);
     } finally {
       await harness.close();
     }

@@ -995,6 +995,23 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 "I built the Action Queue as a persistent, non-destructive strip across the whole War Room shell. Checking off an item transitions its status in SQLite with optimistic concurrency instead of deleting it, so Restore is one click away. The mail-sweep auto-close rule filters at read time against the local Email Sweep timestamp (0 to 72 hours) so stale-sweep reminders clear themselves automatically without mutating user-owned rows."
 
+## Polish. Action Queue, Email Sweep, and Overview
+
+### What was built
+
+- Overview numerals now use Outfit, the same face the live War Room uses for its KPI numbers, instead of the monospace face that drew zeros with a dot. The KPI numbers match the live weight (500), slight negative letter spacing, and tabular digits. The sync line, panel counts, tracker numbers, dates, and breakdown stats on Overview also switch to Outfit, because the live War Room draws all of those in Outfit too.
+- Action Queue: if an Add fails after the user clicked Hide while it was saving, the strip status line now shows the error, and reopening + Add shows the same error with the draft still filled in.
+- Action Queue focus: after Add, then Refresh, then the read-only Title field, then a click on blank space, a successful Add no longer jumps focus to + Add. Clicking blank space straight from the saving Add form behaves the same. During Check off with the Add form open, moving into the form and then to blank space no longer lets a later refresh pull focus back to an old Show more or Show less button. Focus inside the Add form only counts as part of the Add flow while an Add is saving.
+- Action Queue collapse: when the window narrows below desktop width and the strip collapses, or when the user clicks Hide, keyboard focus moves to the visible Show all button instead of dropping to the page body.
+- Email Sweep Log sweep: more than 20 mailbox labels, or a label name longer than 60 characters, is now refused with a clear message in the dialog. The server rejects the same input with a 400 response instead of silently dropping labels. The limits themselves are unchanged.
+- Email Sweep Confirmations: a confirmation saved for a tracker number shared by two applications now shows on both rows, with Edit and Delete, plus the duplicate tracker number note. Mark found and Mark gap stay hidden on shared numbers.
+- Email Sweep delete: deleting a row deep in a long list moves keyboard focus to the Delete button of the next row (or the previous row), so the page no longer jumps focus up to Search off screen.
+- Added Vitest and Playwright coverage for each of these fixes. No database changes.
+
+### How to explain it in an interview
+
+"I cleaned up deferred review findings in a small polish pass: saved errors stay visible, keyboard focus follows what the user actually did, and validation tells the user when input is refused instead of quietly dropping it."
+
 ## PR 12. Ready to send
 
 Not started. This section will be written when that pull request is built.

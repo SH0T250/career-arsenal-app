@@ -9,6 +9,7 @@ import {
   hashForMailTab,
   isAppliedFamilyApp,
   isValidMailTab,
+  labelLimitError,
   parseLabelsText,
   relativeDay,
   serializeLabelsText,
@@ -199,7 +200,7 @@ describe("mail-model", () => {
     expect(rows[2]?.detail).toBe("Dec 18 · jobs@example.com");
   });
 
-  it("marks duplicate app numbers without emitting an extra orphan confirmation row", () => {
+  it("shows a saved confirmation on duplicate app numbers without emitting an extra orphan row", () => {
     const apps: MailAppRef[] = [
       {
         id: "10a",
@@ -236,8 +237,36 @@ describe("mail-model", () => {
 
     const rows = buildConfirmationRows(items, apps);
     expect(rows).toHaveLength(2);
-    expect(rows.every((r) => r.duplicateNum && r.state === "new" && r.item === null)).toBe(true);
+    expect(rows.every((r) => r.duplicateNum && r.state === "ok" && r.item?.id === "dup-c1")).toBe(
+      true,
+    );
+    expect(rows.every((r) => r.detail.includes("Duplicate tracker number"))).toBe(true);
     expect(rows.every((r) => r.app !== null)).toBe(true);
+  });
+
+  it("keeps duplicate app numbers without a saved confirmation marked as not scanned", () => {
+    const apps: MailAppRef[] = ["10a", "10b"].map((id) => ({
+      id,
+      num: 10,
+      company: "Northwind Grid",
+      role: "Implementation Lead",
+      statusId: "applied",
+      statusLabel: "Applied",
+      appliedDate: "2026-12-18",
+      date: "2026-12-18",
+    }));
+    const rows = buildConfirmationRows([], apps);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.duplicateNum && r.state === "new" && r.item === null)).toBe(true);
+  });
+
+  it("warns when mailbox labels exceed 20 labels or a 60 character name", () => {
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ["Label " + i, i]));
+    expect(labelLimitError(twenty)).toBeNull();
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => ["Label " + i, i]));
+    expect(labelLimitError(many)).toBe("Use 20 mailbox labels or fewer (you entered 21).");
+    expect(labelLimitError({ ["x".repeat(60)]: 1 })).toBeNull();
+    expect(labelLimitError({ ["x".repeat(61)]: 1 })).toContain("60 characters or fewer");
   });
 
   it("filters lists and formats/parses mailbox labels", () => {

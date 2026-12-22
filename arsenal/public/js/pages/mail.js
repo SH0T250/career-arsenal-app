@@ -20,6 +20,7 @@ import {
   formatLabelsFooter,
   hashForMailTab,
   isValidMailTab,
+  labelLimitError,
   parseLabelsText,
   relativeDay,
   serializeLabelsText,
@@ -465,6 +466,8 @@ export function mountMail(doc, options = {}) {
   let itemSaving = false;
   let metaSaving = false;
   let deleteSaving = false;
+  /** @type {string[]} */
+  let deleteFallbackKeys = ["header:add"];
   /** @type {readonly string[]} */
   let pendingFocusFallbacks = [];
 
@@ -618,6 +621,45 @@ export function mountMail(doc, options = {}) {
     deleteCancelBtn.focus();
   }
 
+  /**
+   * Focus keys to try after a delete removes the row that held the Delete button:
+   * the next row's Delete button, then the previous row's, then + Add. This keeps
+   * keyboard focus near the deleted row instead of jumping up to Search.
+   * @param {HTMLElement | null} trigger
+   * @returns {string[]}
+   */
+  function neighborFocusKeysAfterDelete(trigger) {
+    /** @type {string[]} */
+    const keys = [];
+    const row = trigger?.closest("tr, li") ?? null;
+    if (row) {
+      let sibling = row.nextElementSibling;
+      while (sibling) {
+        const btn = sibling.querySelector('[data-focus-key^="del:"]');
+        const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+        if (key) {
+          keys.push(key);
+          break;
+        }
+        sibling = sibling.nextElementSibling;
+      }
+      if (keys.length === 0) {
+        sibling = row.previousElementSibling;
+        while (sibling) {
+          const btn = sibling.querySelector('[data-focus-key^="del:"]');
+          const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+          if (key) {
+            keys.push(key);
+            break;
+          }
+          sibling = sibling.previousElementSibling;
+        }
+      }
+    }
+    keys.push("header:add");
+    return keys;
+  }
+
   function restoreTriggerFocus() {
     dialogSessionId += 1;
     if (!alive) return;
@@ -747,6 +789,11 @@ export function mountMail(doc, options = {}) {
       metaError.textContent = parsedLabels.error;
       return;
     }
+    const limitError = labelLimitError(parsedLabels.labels);
+    if (limitError) {
+      metaError.textContent = limitError;
+      return;
+    }
 
     const session = dialogSessionId;
     metaError.textContent = "";
@@ -793,6 +840,7 @@ export function mountMail(doc, options = {}) {
     deleteError.textContent = "";
     deleteSaving = true;
     deleteConfirmBtn.disabled = true;
+    deleteFallbackKeys = neighborFocusKeysAfterDelete(returnFocusEl);
 
     try {
       const res = await fetch("/api/mail", {
@@ -815,7 +863,7 @@ export function mountMail(doc, options = {}) {
       }
       deletingItem = null;
       deleteDialog.close();
-      pendingFocusFallbacks = ["toolbar:search", "header:add"];
+      pendingFocusFallbacks = deleteFallbackKeys;
       announce("Email sweep item deleted.");
       await loadData();
     } catch {
