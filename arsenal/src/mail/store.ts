@@ -351,17 +351,14 @@ export function computeMailSummary(
   let confirmedOk = 0;
   let confirmationGaps = 0;
   let confirmationUnscanned = 0;
-  const numCounts = new Map<number, number>();
-  for (const app of applications) {
-    numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
-  }
   const appliedApps = applications.filter((app) =>
     isAppliedFamilyStatus(app.statusId, app.statusLabel),
   );
 
   for (const app of appliedApps) {
-    const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
-    const rec = isDuplicateNum ? undefined : confirmByAppNum.get(app.num);
+    // A saved confirmation for a shared tracker number shows on those rows, so
+    // count it here too and keep the KPI consistent with the Confirmations tab.
+    const rec = confirmByAppNum.get(app.num);
     if (!rec) {
       confirmationUnscanned += 1;
     } else if (rec.confirmState === "gap") {

@@ -718,6 +718,18 @@ test.describe("War Room Action Queue strip", () => {
       await expect(page.locator("#aq-feedback")).toBeHidden();
       await page.locator('#aq-add-form button[type="button"]', { hasText: "Cancel" }).click();
 
+      // Collapsing below desktop width while the Completed summary has focus moves focus to Show all.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(page.locator("#aq-toggle")).toHaveText("Hide");
+      await page.locator("[data-aq-done]").first().click();
+      await expect(page.locator("#aq-done summary")).toBeVisible();
+      await page.locator("#aq-done summary").focus();
+      await page.setViewportSize({ width: 800, height: 900 });
+      await expect(page.locator("#aq-toggle")).toHaveText("Show all");
+      await expect(page.locator("#aq-toggle")).toBeFocused();
+      await page.setViewportSize({ width: 1440, height: 900 });
+
       // Desktop long Added by label keeps Check off inside the card.
       await page.setViewportSize({ width: 1440, height: 900 });
       createActionQueueItem(

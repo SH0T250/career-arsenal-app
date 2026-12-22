@@ -612,6 +612,9 @@ export function mountMail(doc, options = {}) {
     dialogSessionId += 1;
     returnFocusEl = trigger;
     deletingItem = item;
+    // Record neighboring rows now, while the row is still on the page. A live
+    // refresh could remove it before the delete response arrives.
+    deleteFallbackKeys = neighborFocusKeysAfterDelete(trigger, item.id);
     deleteError.textContent = "";
     deleteSaving = false;
     deleteConfirmBtn.disabled = false;
@@ -626,17 +629,26 @@ export function mountMail(doc, options = {}) {
    * the next row's Delete button, then the previous row's, then + Add. This keeps
    * keyboard focus near the deleted row instead of jumping up to Search.
    * @param {HTMLElement | null} trigger
+   * @param {string} itemId
    * @returns {string[]}
    */
-  function neighborFocusKeysAfterDelete(trigger) {
+  function neighborFocusKeysAfterDelete(trigger, itemId) {
     /** @type {string[]} */
     const keys = [];
     const row = trigger?.closest("tr, li") ?? null;
     if (row) {
+      // A Delete button for the same record (the twin row of a shared tracker
+      // number) disappears in the same delete, so skip it.
+      /** @param {Element} candidate */
+      const survivingDeleteKey = (candidate) => {
+        const btn = candidate.querySelector('[data-focus-key^="del:"]');
+        const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+        if (!key || key === `del:${itemId}` || key.startsWith(`del:${itemId}:`)) return undefined;
+        return key;
+      };
       let sibling = row.nextElementSibling;
       while (sibling) {
-        const btn = sibling.querySelector('[data-focus-key^="del:"]');
-        const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+        const key = survivingDeleteKey(sibling);
         if (key) {
           keys.push(key);
           break;
@@ -646,8 +658,7 @@ export function mountMail(doc, options = {}) {
       if (keys.length === 0) {
         sibling = row.previousElementSibling;
         while (sibling) {
-          const btn = sibling.querySelector('[data-focus-key^="del:"]');
-          const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+          const key = survivingDeleteKey(sibling);
           if (key) {
             keys.push(key);
             break;
@@ -840,7 +851,6 @@ export function mountMail(doc, options = {}) {
     deleteError.textContent = "";
     deleteSaving = true;
     deleteConfirmBtn.disabled = true;
-    deleteFallbackKeys = neighborFocusKeysAfterDelete(returnFocusEl);
 
     try {
       const res = await fetch("/api/mail", {
@@ -1459,9 +1469,15 @@ export function mountMail(doc, options = {}) {
         }
         if (row.item) {
           const existing = row.item;
-          const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}`);
+          const rowKey = row.app ? `:${row.app.id}` : "";
+          const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}${rowKey}`);
           editBtn.addEventListener("click", () => openItemDialog(editBtn, { item: existing }));
-          const delBtn = createButton(doc, "Delete", "mail-btn sm danger", `del:${existing.id}`);
+          const delBtn = createButton(
+            doc,
+            "Delete",
+            "mail-btn sm danger",
+            `del:${existing.id}${rowKey}`,
+          );
           delBtn.addEventListener("click", () => openDeleteDialog(delBtn, existing));
           actWrap.append(editBtn, delBtn);
         }

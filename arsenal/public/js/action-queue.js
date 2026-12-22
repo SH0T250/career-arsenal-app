@@ -59,7 +59,7 @@ export function mountActionQueue(doc, options = {}) {
 
   /** @type {ActionQueuePayload | null} */
   let payload = null;
-  /** @type {FocusAnchor | null} */
+  /** @type {FocusAnchor | "summary" | null} */
   let pendingFocus = null;
   // True while a save is pending, the user moved focus away from where it
   // started, and that focus later dropped to the page body (for example the
@@ -289,11 +289,14 @@ export function mountActionQueue(doc, options = {}) {
   /**
    * Captures which list item control currently holds keyboard focus so a DOM
    * redraw can put focus right back on the same item or its nearest neighbor.
-   * @returns {FocusAnchor | null}
+   * @returns {FocusAnchor | "summary" | null}
    */
   function captureListFocus() {
     const active = doc.activeElement;
     if (!(active instanceof HTMLElement)) return null;
+    // The Completed summary is not a list control, but collapsing the strip hides
+    // it too, so record it and move focus to Show all when that happens.
+    if (active === doneSummary) return "summary";
     if (!openList.contains(active) && !doneList.contains(active)) return null;
 
     const doneId = active.getAttribute("data-aq-done");
@@ -338,7 +341,10 @@ export function mountActionQueue(doc, options = {}) {
   function settleFocusAfterSave() {
     // If focus already dropped to the page body, keep the control recorded by an
     // earlier redraw instead of forgetting where the user moved.
-    if (focusMovedWhileBusy && !focusIsUnclaimed()) pendingFocus = captureListFocus();
+    if (!focusMovedWhileBusy || focusIsUnclaimed()) return;
+    const anchor = captureListFocus();
+    // The Completed summary is only tracked for collapse, not for save restores.
+    pendingFocus = anchor === "summary" ? null : anchor;
   }
 
   /** Clears the pending-save focus flag once the save has fully finished. */
@@ -355,10 +361,21 @@ export function mountActionQueue(doc, options = {}) {
   }
 
   /**
-   * @param {FocusAnchor | null} anchor
+   * @param {FocusAnchor | "summary" | null} anchor
    */
   function restoreListFocus(anchor) {
     if (!anchor) return;
+    if (anchor === "summary") {
+      // Only matters when the strip collapsed and hid the Completed summary. A
+      // hidden summary can keep focus in Chromium, so move it unless the user
+      // focused some other control.
+      const active = doc.activeElement;
+      const summaryStillHoldsFocus = active === doneSummary;
+      if (!isExpanded() && (focusIsUnclaimed() || summaryStillHoldsFocus)) {
+        toggleButton.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (!focusIsUnclaimed()) return;
     // The strip collapsed (for example the window narrowed below desktop width)
     // and hid the list. Put focus on the visible Show all button instead of
@@ -547,6 +564,7 @@ export function mountActionQueue(doc, options = {}) {
     const busyAnchor =
       busy &&
       pendingFocus &&
+      pendingFocus !== "summary" &&
       !focusLeftToBodyWhileBusy &&
       (pendingFocus.kind === "more" || pendingFocus.kind === "link")
         ? pendingFocus
@@ -859,6 +877,9 @@ export function mountActionQueue(doc, options = {}) {
     // Disabling the focused button while it saves also drops focus to the body.
     // That is not the user clearing focus.
     if (target instanceof HTMLButtonElement && target.disabled) return;
+    // Switching to another window or app also drops focus with no relatedTarget.
+    // That is not a click on blank space.
+    if (!doc.hasFocus()) return;
     if (addForm.contains(/** @type {Node} */ (target))) {
       // Leaving the Add form for blank space while an Add saves means the user
       // cleared focus, even if focus came back into the form after visiting

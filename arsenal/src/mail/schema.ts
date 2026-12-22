@@ -247,7 +247,7 @@ export const mailMetaUpdateSchema = z
       .superRefine((record, ctx) => {
         // Reject instead of silently dropping labels, so a save never reports
         // success while leaving some label counts out.
-        let count = 0;
+        const names = new Set<string>();
         for (const rawKey of Object.keys(record)) {
           const key = cleanLine(rawKey);
           if (!key) continue;
@@ -261,8 +261,9 @@ export const mailMetaUpdateSchema = z
               message: "Mailbox label names must be 60 characters or fewer.",
             });
           }
-          count += 1;
+          names.add(key);
         }
+        const count = names.size;
         if (count > 20) {
           ctx.addIssue({
             code: "custom",

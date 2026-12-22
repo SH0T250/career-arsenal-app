@@ -447,6 +447,11 @@ export const MAX_LABEL_NAME = 60;
  */
 export function labelLimitError(labels) {
   const names = Object.keys(labels);
+  if (
+    names.some((name) => name === "__proto__" || name === "constructor" || name === "prototype")
+  ) {
+    return "That mailbox label name is not allowed.";
+  }
   if (names.some((name) => name.length > MAX_LABEL_NAME)) {
     return "Mailbox label names must be " + String(MAX_LABEL_NAME) + " characters or fewer.";
   }
@@ -471,8 +476,10 @@ export function labelLimitError(labels) {
 export function parseLabelsText(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return { labels: {}, error: null };
+  // A null prototype keeps a label literally named __proto__ as an own entry,
+  // so the limit check sees it instead of silently dropping it.
   /** @type {Record<string, number>} */
-  const labels = {};
+  const labels = Object.create(null);
   const chunks = trimmed.split(/[,\n]+/);
   for (const chunk of chunks) {
     const part = chunk.trim();

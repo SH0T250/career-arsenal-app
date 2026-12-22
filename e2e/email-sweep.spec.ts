@@ -371,6 +371,19 @@ test.describe("War Room Email sweep page", () => {
       await page.getByRole("button", { name: "Save sweep" }).click();
       await expect(page.locator(".mail-foot")).toContainText("Action 3");
 
+      // A label literally named __proto__ is refused instead of silently dropped.
+      await page.goto(harness.baseUrl + "/#mail", { waitUntil: "networkidle" });
+      await page.getByRole("button", { name: "Log sweep" }).click();
+      const twentyLabels = Array.from({ length: 20 }, (_, i) => "Label " + String(i) + ": 1").join(
+        ", ",
+      );
+      await page.locator("#mail-m-labels").fill(twentyLabels + ", __proto__: 1");
+      await page.getByRole("button", { name: "Save sweep" }).click();
+      await expect(page.locator("dialog[open] .mail-form-error")).toHaveText(
+        "That mailbox label name is not allowed.",
+      );
+      await page.locator("dialog[open]").getByRole("button", { name: "Cancel" }).click();
+
       // A confirmation saved for a tracker number shared by two applications stays visible.
       appendFileSync(
         join(harness.dataRoot, "data", "applications.md"),
@@ -398,6 +411,10 @@ test.describe("War Room Email sweep page", () => {
       await expect(rowsForOne.getByRole("button", { name: "Edit" })).toHaveCount(2);
       await expect(rowsForOne.getByRole("button", { name: "Delete" })).toHaveCount(2);
       await expect(rowsForOne.getByRole("button", { name: "Mark gap" })).toHaveCount(0);
+      // The Confirmed by email KPI counts the saved confirmation shown on both rows.
+      await expect(
+        page.getByText("Confirmed by email").locator("xpath=..").locator("p").first(),
+      ).toHaveText("2/4");
 
       // Deleting a row deep in a long list keeps focus on a neighboring row.
       for (let i = 0; i < 30; i += 1) {
