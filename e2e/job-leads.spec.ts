@@ -40,6 +40,7 @@ async function startIsolatedLeadsServer() {
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       applications: { db: wsDb.db },
       interviews: { db: wsDb.db, liveHub },
       leads: { db: wsDb.db, liveHub },

@@ -174,6 +174,11 @@ test("keeps a session-only accent across routes when storage writes throw", asyn
   await expect(page.locator('input[type="radio"][value="red"]')).toBeChecked();
 
   // Reset must also stay Mint across routes when removeItem throws.
+  // The pointer is still on the Settings rail link after the last nav click, so
+  // the icon rail opens to 232 px and covers the left part of Reset to default.
+  // Move the pointer off the rail first, as a user would, so the rail closes.
+  await page.mouse.move(1000, 650);
+  await expect(page.locator("#rail")).toHaveCSS("width", "84px");
   await page.getByTestId("reset-accent").click();
   await expect(page.locator("html")).toHaveAttribute("data-accent", "mint");
   await expect(page.getByTestId("settings-status")).toContainText("for this session");

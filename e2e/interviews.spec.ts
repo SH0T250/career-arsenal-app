@@ -41,6 +41,7 @@ async function startIsolatedInterviewsServer(options: { now?: () => Date } = {})
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       applications: { db: wsDb.db },
       interviews: { db: wsDb.db, liveHub, ...(options.now ? { now: options.now } : {}) },
       getStatus: () => ({

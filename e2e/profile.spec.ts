@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
 import { startServer } from "../arsenal/src/server/app.ts";
 import { createLiveHub } from "../arsenal/src/server/events.ts";
@@ -10,6 +11,7 @@ import { createWorkspaceWatcher } from "../arsenal/src/server/watcher.ts";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 const staticDir = join(repoRoot, "arsenal", "public");
+const engineDir = join(repoRoot, "engine");
 const demoDir = join(repoRoot, "demo");
 
 interface TestProfileServer {
@@ -38,12 +40,15 @@ async function startProfileWorkspaceServer(
     debounceMs: 60,
     onChange: () => liveHub.broadcastRefresh(),
   });
+  // The shell shows the Action Queue strip on every page, so serve its API like serve.ts does.
+  const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
 
   const server = await startServer({
     port: 0,
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       profile: { dataRoot },
       getStatus: () => ({
         ok: true,
@@ -56,6 +61,9 @@ async function startProfileWorkspaceServer(
     onBeforeClose: () => {
       watcher.close();
       liveHub.close();
+    },
+    onAfterClose: () => {
+      wsDb.close();
     },
   });
 
