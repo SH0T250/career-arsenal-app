@@ -148,6 +148,9 @@ describe("SQLite action queue store", () => {
     expect(() => setActionQueueItemDone(db, { id: "ext-1", done: false, version: 1 })).toThrow(
       /closed externally/i,
     );
+    expect(() => setActionQueueItemDone(db, { id: "ext-1", done: true, version: 1 })).toThrow(
+      /closed externally/i,
+    );
   });
 
   it("enforces a strict 0 to 72 hour mail-sweep auto-close window and never hides for future scans", () => {

@@ -347,6 +347,13 @@ export function setActionQueueItemDone(
   const nextVersion = existing.version + 1;
 
   if (input.done) {
+    if (CLOSED_STATUSES.has(existing.status.toLowerCase()) && existing.checked_by !== "dashboard") {
+      throw new ActionQueueStoreError(
+        409,
+        "already_closed",
+        "That item was already closed externally.",
+      );
+    }
     const alreadyDoneByDashboard =
       existing.status.toLowerCase() === "done" && existing.checked_by === "dashboard";
     const prevStatus = CLOSED_STATUSES.has(existing.status.toLowerCase())

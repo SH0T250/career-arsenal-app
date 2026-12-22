@@ -113,9 +113,10 @@ export function formatItemMeta(item) {
  * One-line collapsed summary matching the live dashboard peek strip.
  * @param {readonly { title: string }[]} items
  * @param {number} doneCount
+ * @param {number} [totalOpen]
  * @returns {string}
  */
-export function formatPeekSummary(items, doneCount) {
+export function formatPeekSummary(items, doneCount, totalOpen = items.length) {
   if (items.length === 0) {
     if (doneCount > 0) {
       return `Nothing open · ${doneCount} completed`;
@@ -126,7 +127,7 @@ export function formatPeekSummary(items, doneCount) {
     .slice(0, 3)
     .map((item) => item.title)
     .join(" · ");
-  const extra = items.length - 3;
+  const extra = Math.max(totalOpen, items.length) - 3;
   return extra > 0 ? `${head} · ${extra} more` : head;
 }
 

@@ -179,16 +179,20 @@ test.describe("War Room Action Queue strip", () => {
       await page.locator("#aq-toggle").click();
       await expect(page.locator("#aq-rows")).toBeVisible();
 
-      // Check off moves item to Completed (never deletes) and keeps focus inside strip
-      await page.locator("[data-aq-done]").first().click();
+      // Check off moves item to Completed (never deletes) and moves focus to the next remaining item
+      await page.locator("[data-aq-done]").first().focus();
+      await page.keyboard.press("Enter");
       await expect(page.locator("#aq-count")).toHaveText("1");
       await expect(page.locator("#aq-done")).toBeVisible();
       await expect(page.locator("#aq-done summary")).toHaveText("Completed (1)");
+      await expect(page.locator("[data-aq-done]").first()).toBeFocused();
 
-      // Open Completed and Restore
+      // Open Completed and Restore via keyboard, keeping focus inside the strip
       await page.locator("#aq-done summary").click();
-      await page.locator("[data-aq-restore]").first().click();
+      await page.locator("[data-aq-restore]").first().focus();
+      await page.keyboard.press("Enter");
       await expect(page.locator("#aq-count")).toHaveText("2");
+      await expect(page.locator("#aq-toggle")).toBeFocused();
 
       // Logging a fresh email sweep auto-closes the mail-sweep item
       updateMailMeta(

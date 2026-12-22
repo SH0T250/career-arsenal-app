@@ -56,6 +56,8 @@ export function mountActionQueue(doc, options = {}) {
 
   /** @type {ActionQueuePayload | null} */
   let payload = null;
+  /** @type {FocusAnchor | null} */
+  let pendingFocus = null;
   /** @type {Set<string>} */
   const expandedDetails = new Set();
 
@@ -463,13 +465,13 @@ export function mountActionQueue(doc, options = {}) {
     return li;
   }
 
-  /** @param {FocusAnchor | null} [explicitFocus] */
-  function render(explicitFocus = null) {
+  function render() {
     if (destroyed) return;
     section.hidden = routeUnavailable || !loaded;
     if (section.hidden) return;
 
-    const focusAnchor = explicitFocus ?? captureListFocus();
+    const focusAnchor = pendingFocus ?? captureListFocus();
+    pendingFocus = null;
     const items = payload?.items ?? [];
     const doneItems = payload?.done ?? [];
     const open = isExpanded() || addFormOpen;
@@ -479,7 +481,11 @@ export function mountActionQueue(doc, options = {}) {
     countBadge.textContent = String(payload?.counts.totalOpen ?? items.length);
     desc.hidden = !open;
     peek.hidden = open;
-    peek.textContent = formatPeekSummary(items, doneItems.length);
+    peek.textContent = formatPeekSummary(
+      items,
+      doneItems.length,
+      payload?.counts.totalOpen ?? items.length,
+    );
 
     toggleButton.textContent = open ? "Hide" : "Show all";
     toggleButton.setAttribute("aria-expanded", String(open));
@@ -520,8 +526,7 @@ export function mountActionQueue(doc, options = {}) {
     restoreListFocus(focusAnchor);
   }
 
-  /** @param {FocusAnchor | null} [focusAfter] */
-  async function load(focusAfter = null) {
+  async function load() {
     const seq = ++requestSeq;
     try {
       const res = await fetchFn("/api/action-queue", {
@@ -546,7 +551,7 @@ export function mountActionQueue(doc, options = {}) {
       routeUnavailable = false;
       loaded = true;
       payload = data;
-      render(focusAfter);
+      render();
     } catch {
       if (destroyed || seq !== requestSeq) return;
       if (payload !== null) showFeedback("The local server did not answer.", true);
@@ -560,7 +565,7 @@ export function mountActionQueue(doc, options = {}) {
    */
   async function toggleItemDone(id, done, version) {
     if (busy || destroyed) return;
-    const focusBefore = captureListFocus();
+    pendingFocus = captureListFocus();
     busy = true;
     for (const btn of section.querySelectorAll(".aq-check")) {
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
@@ -581,17 +586,15 @@ export function mountActionQueue(doc, options = {}) {
       if (res.ok && out.ok) {
         showFeedback(out.label ? `${out.label}.` : done ? "Checked off." : "Restored.", false);
         busy = false;
-        await load(focusBefore);
+        await load();
         return;
       }
       showFeedback(out.message ? `Not saved: ${out.message}` : "Could not update item.", true);
     } catch {
       if (!destroyed) showFeedback("The local server did not answer.", true);
     } finally {
-      if (busy) {
-        busy = false;
-        render(focusBefore);
-      }
+      busy = false;
+      if (!destroyed) render();
     }
   }
 
