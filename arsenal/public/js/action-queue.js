@@ -317,6 +317,27 @@ export function mountActionQueue(doc, options = {}) {
   }
 
   /**
+   * Called right before the reload that follows a save. If the user moved focus
+   * while the save was pending, follow where focus is now: another list control
+   * is restored after the redraw, and anything outside the list is left alone.
+   */
+  function settleFocusAfterSave() {
+    if (focusMovedWhileBusy) pendingFocus = captureListFocus();
+  }
+
+  /** Clears the pending-save focus flag once the save has fully finished. */
+  function finishSaveFocus() {
+    focusMovedWhileBusy = false;
+  }
+
+  /** Locks the Add form fields while a save is pending so typed edits are not lost. */
+  /** @param {boolean} locked */
+  function setAddFormLocked(locked) {
+    for (const field of [titleInput, byInput, linkInput, detailInput]) field.readOnly = locked;
+    autoSelect.disabled = locked;
+  }
+
+  /**
    * @param {FocusAnchor | null} anchor
    */
   function restoreListFocus(anchor) {
@@ -601,6 +622,7 @@ export function mountActionQueue(doc, options = {}) {
       if (destroyed) return;
       if (res.ok && out.ok) {
         showFeedback(out.label ? `${out.label}.` : done ? "Checked off." : "Restored.", false);
+        settleFocusAfterSave();
         await load();
         return;
       }
@@ -610,6 +632,7 @@ export function mountActionQueue(doc, options = {}) {
     } finally {
       busy = false;
       if (!destroyed) render();
+      finishSaveFocus();
     }
   }
 
@@ -671,6 +694,7 @@ export function mountActionQueue(doc, options = {}) {
     focusMovedWhileBusy = false;
     saveBtn.disabled = true;
     cancelBtn.disabled = true;
+    setAddFormLocked(true);
 
     void (async () => {
       try {
@@ -691,15 +715,18 @@ export function mountActionQueue(doc, options = {}) {
           addForm.reset();
           addFormOpen = false;
           showFeedback(`Added: ${out.item?.title ?? title}.`, false);
+          settleFocusAfterSave();
           await load();
           busy = false;
           saveBtn.disabled = false;
           cancelBtn.disabled = false;
+          setAddFormLocked(false);
           render();
           // Put focus back on + Add unless the user already moved it elsewhere.
           if (focusIsUnclaimed() && !focusMovedWhileBusy) {
             addButton.focus({ preventScroll: true });
           }
+          finishSaveFocus();
           return;
         }
         formError.textContent = out.message ?? "Could not add item.";
@@ -714,8 +741,10 @@ export function mountActionQueue(doc, options = {}) {
           busy = false;
           saveBtn.disabled = false;
           cancelBtn.disabled = false;
+          setAddFormLocked(false);
           render();
         }
+        finishSaveFocus();
       }
     })();
   });
