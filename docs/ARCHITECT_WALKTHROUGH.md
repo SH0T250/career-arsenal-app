@@ -1013,9 +1013,31 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 "I cleaned up deferred review findings in a small polish pass: saved errors stay visible, keyboard focus follows what the user actually did, and validation tells the user when input is refused instead of quietly dropping it."
 
-## PR 12. Ready to send
+## PR 12: Ready to Send (/ready)
 
-Not started. This section will be written when that pull request is built.
+### What was added
+
+- **SQLite migration `008_ready_to_send.sql`**: adds five strict tables (`ready_packets`, `ready_sequence`, `ready_decisions`, `ready_approve_all_undo`, and `ready_career_costs`). `ready_sequence` remembers the next automatic row number, so a deleted row number is never handed out again. Keeping user decisions in `ready_decisions` separate from `ready_packets` ensures packet updates never overwrite saved Approve, Skip, or Hold choices.
+- **Strict validation and pure domain rules (`arsenal/src/ready/schema.ts`)**: Zod `.strict()` schemas validate every write payload. File references accept only bare PDF or DOCX names with no path separators or parent traversal. Apply links accept only credential-free `https:` URLs. Missing cover letters are flagged automatically, including recruiter-sourced roles. Reply drafts split fill-in blanks (`[TODO: ...]`, `[FILL: ...]`) into highlighted tokens.
+- **SQLite store with selective Undo and read-only file fallback (`arsenal/src/ready/store.ts`)**: supports per-card Approve, Skip, Hold, and Clear decisions (storing an explicit `none` row when clearing a card with a default decision), transactional `Approve All` for undecided ready cards only (leaving Skip and Hold untouched), and selective `Undo` that restores only rows still carrying that run's exact stamp so manual edits made afterward are preserved. When `ready_packets` is empty, optional `data/ready-queue.json`, `data/career-costs.json`, `data/tool-health.json`, and `data/recruiters-waiting.json` files under the data root are read safely without ever mutating them.
+- **HTTP routes (`arsenal/src/server/ready-routes.ts`, `arsenal/src/server/routes.ts`)**: adds `GET /ready` and `HEAD /ready` serving the shell with strict CSP headers, plus `GET /api/ready`, `POST /api/ready/decision`, `POST /api/ready/approve-all`, `POST /api/ready/approve-all/undo`, `GET /api/ready/approve-all/state`, `POST/DELETE /api/ready/packet`, and `POST/DELETE /api/ready/cost`. Every write requires same-origin and `X-Dashboard: 1`, rejects query parameters, and broadcasts an SSE refresh.
+- **Ready to Send page (`arsenal/public/js/pages/ready.js`, `arsenal/public/js/ready-model.js`, `arsenal/public/css/ready.css`)**: adds `Ready to Send` to the navigation rail and mobile dock, supports direct `/ready` and `#ready` navigation, renders the safety banner, KPI summary strip, inline Add packet composer, packet cards with segmented decision buttons, two-click Approve All confirmation with Escape cancel and Undo, held/skipped collapsible section, reply draft card, Career costs summary table, and optional collapsible side blocks.
+
+### Key safety decisions
+
+- **Decisions belong to the packet you reviewed**: each card carries a signature built from its source, packet id, company, role, posting id, apply link, location, and file names. A decision request sends back the packet id and signature of the card on screen. If the row now holds a different packet, the server answers `409` and saves nothing. If the row no longer holds any packet, it answers `404` and saves nothing. The signature is stored as a fixed-length SHA-256 digest, so long links never break decisions. A saved decision only counts while its signature still matches the packet on that row, so a reused row never inherits an older Approve, Skip, or Hold.
+- **Approve All skips incomplete packets**: `Approve All` never approves a packet that still needs a cover letter, including a packet whose named cover letter file is missing from `output/`. A missing cover file also shows the cover letter warning on the card, so the badge and `Approve All` agree. The button counts only packets it would approve, and the status line reports both numbers, for example "Approved 2. Skipped 1 that still needs a cover letter." The page also sends the signature of each packet it showed and which of them could be approved, so a packet replaced or newly completed between the two clicks is not approved. The reviewed row list has no fixed 200 row cap; the request body size limit bounds it, and the update runs in one transaction.
+- **New packets never hide file queue packets**: automatic row numbers skip every row used by `data/ready-queue.json`, and adding a packet on a row that a file queue packet already uses is refused with `409`.
+- **Review-only by construction**: nothing in the Ready to Send store, routes, or UI sends email, submits external forms, or opens outbound network connections.
+- **Selective bulk Undo**: `Approve All` stamps every row it changes with a run timestamp and `bulk_tag = 'approve-all'`. `Undo` checks each row against that exact stamp before reverting it, so any card the user manually adjusted after `Approve All` is never clobbered.
+- **Strict CSP and DOM safety**: every element is created through DOM APIs and `textContent` with zero `innerHTML` and zero inline styles, using only design tokens from `tokens.css`.
+
+### How it is tested
+
+- `tests/ready-model.test.ts`: pure formatting, decision toggle, Approve All button state machine, and Undo summary messages.
+- `tests/ready-store.test.ts`: safe file-name and URL validation, recruiter cover-letter enforcement, reply draft blank splitting, Career Costs math and soonest renewal, transactional Approve All and selective Undo, read-only file fallback, and optimistic version checks on delete.
+- `tests/server-ready.test.ts`: `GET /ready` HTML and CSP headers, `no-store` caching, query-string rejection, same-origin and `X-Dashboard: 1` write gates, Zod strict rejection, and full HTTP lifecycle.
+- `e2e/ready.spec.ts`: Playwright tests covering direct `/ready` load, empty state, adding a packet, Approve and clear toggles, two-click Approve All confirmation with Escape cancel and selective Undo, recruiter cover-letter warning, Career Costs rendering, mobile 390px zero horizontal overflow, and zero console, page, CSP, or off-host errors.
 
 ## PR 13. Documents and packet mirror
 

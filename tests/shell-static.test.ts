@@ -15,6 +15,7 @@ describe("design shell source", () => {
       "css/mail.css",
       "css/overview.css",
       "css/profile.css",
+      "css/ready.css",
       "css/settings.css",
       "css/shell.css",
       "css/tokens.css",
@@ -37,8 +38,10 @@ describe("design shell source", () => {
       "js/pages/mail.js",
       "js/pages/overview.js",
       "js/pages/profile.js",
+      "js/pages/ready.js",
       "js/pages/settings.js",
       "js/profile-model.js",
+      "js/ready-model.js",
       "js/router.js",
       "js/settings-model.js",
     ]);
