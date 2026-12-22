@@ -295,8 +295,11 @@ function listTrackedApplications(db: Database): EmailSweepAppRef[] {
       appliedDate: row.applied_date,
       date: row.date,
     }));
-  } catch {
-    return [];
+  } catch (error) {
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return [];
+    }
+    throw error;
   }
 }
 
@@ -350,9 +353,14 @@ export function computeMailSummary(
   const appliedApps = applications.filter((app) =>
     isAppliedFamilyStatus(app.statusId, app.statusLabel),
   );
+  const numCounts = new Map<number, number>();
+  for (const app of appliedApps) {
+    numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
+  }
 
   for (const app of appliedApps) {
-    const rec = confirmByAppNum.get(app.num);
+    const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
+    const rec = isDuplicateNum ? undefined : confirmByAppNum.get(app.num);
     if (!rec) {
       confirmationUnscanned += 1;
     } else if (rec.confirmState === "gap") {
@@ -565,6 +573,24 @@ export function triageMailItem(
     );
   }
 
+  if (input.done !== undefined && existing.kind !== "action") {
+    throw new MailStoreError(400, "bad_triage", "Only action items can be marked done.");
+  }
+  if (input.outreachState !== undefined && existing.kind !== "outreach") {
+    throw new MailStoreError(
+      400,
+      "bad_triage",
+      "Only recruiter outreach items have an outreach state.",
+    );
+  }
+  if (input.confirmState !== undefined && existing.kind !== "confirmation") {
+    throw new MailStoreError(
+      400,
+      "bad_triage",
+      "Only confirmation items have a confirmation state.",
+    );
+  }
+
   const nextDone = existing.kind === "action" ? ((input.done ?? existing.done) ? 1 : 0) : 0;
   const nextOutreachState =
     existing.kind === "outreach" ? (input.outreachState ?? existing.outreachState) : "";
@@ -646,10 +672,21 @@ export function updateMailMeta(
         "Sweep settings changed in another tab. Refresh and try again.",
       );
     }
-    db.prepare(
-      `INSERT INTO main.email_sweep_meta (id, version, scanned_at, labels_json, notes, updated_at)
-       VALUES (1, 2, ?, ?, ?, ?)`,
-    ).run(input.scannedAt, labelsJson, input.notes, timestamp);
+    try {
+      db.prepare(
+        `INSERT INTO main.email_sweep_meta (id, version, scanned_at, labels_json, notes, updated_at)
+         VALUES (1, 2, ?, ?, ?, ?)`,
+      ).run(input.scannedAt, labelsJson, input.notes, timestamp);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new MailStoreError(
+          409,
+          "version_conflict",
+          "Sweep settings changed in another tab. Refresh and try again.",
+        );
+      }
+      throw error;
+    }
   } else {
     const result = db
       .prepare(

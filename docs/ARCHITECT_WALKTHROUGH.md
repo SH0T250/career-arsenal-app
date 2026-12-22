@@ -1036,4 +1036,4 @@ Not started. This section will be written when that pull request is built.
 
 ### Data ownership and backup note
 
-Unlike `applications`, which is a rebuildable index of `data/applications.md`, `email_sweep_meta` and `email_sweep_items` live only inside the workspace SQLite database (`.career-arsenal/app.db`). Back up `.career-arsenal/app.db` alongside your workspace files if you want to preserve your email sweep history.
+Unlike `applications`, which is a rebuildable index of `data/applications.md`, `email_sweep_meta` and `email_sweep_items` live only inside the workspace SQLite database (`.arsenal/arsenal.db`). Back up `.arsenal/arsenal.db` alongside your workspace files if you want to preserve your email sweep history.

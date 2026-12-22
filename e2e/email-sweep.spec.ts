@@ -169,9 +169,12 @@ test.describe("War Room Email sweep page", () => {
         "true",
       );
 
-      // Quick triage: mark action Done, then reveal with Show done
-      await page.getByRole("button", { name: "Done", exact: true }).click();
+      // Quick triage: mark action Done, verify focus moves cleanly to search input (not lost to body), then reveal with Show done
+      const doneBtn = page.getByRole("button", { name: "Done", exact: true });
+      await doneBtn.focus();
+      await doneBtn.click();
       await expect(page.locator(".mail-empty")).toContainText("Nothing is waiting on you");
+      await expect(page.locator(".mail-search")).toBeFocused();
       await page.getByLabel("Show done").check();
       await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
 
@@ -180,13 +183,17 @@ test.describe("War Room Email sweep page", () => {
       await expect(page).toHaveURL(/\/#mail\/replies$/);
       await expect(page.locator(".mail-table")).toContainText("Redwood Field Tech");
 
-      // Confirmations tab joined against live demo applications
+      // Confirmations tab joined against live demo applications + focus preserved after Mark found
       await page.locator('.mail-tab[data-mail-tab="confirm"]').click();
       await expect(page).toHaveURL(/\/#mail\/confirm$/);
       const markFound = page.getByRole("button", { name: "Mark found" }).first();
       await expect(markFound).toBeVisible();
+      const focusKey = await markFound.getAttribute("data-focus-key");
+      const appNum = focusKey?.split(":")[1] ?? "";
+      await markFound.focus();
       await markFound.click();
       await expect(page.locator(".mail-chip", { hasText: "Found" }).first()).toBeVisible();
+      await expect(page.locator(`[data-focus-key="confirm-gap:${appNum}"]`)).toBeFocused();
 
       // Recruiters tab + quick triage
       await page.locator('.mail-tab[data-mail-tab="outreach"]').click();
@@ -208,6 +215,17 @@ test.describe("War Room Email sweep page", () => {
       await page.getByRole("button", { name: "Add item", exact: true }).click();
       await expect(page.locator(".mail-table")).toContainText("Harborline Logistics");
 
+      // Edit the newly added action item
+      await page.getByRole("button", { name: "Edit" }).first().click();
+      await page.locator("#mail-f-title").fill("Send updated portfolio link");
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.locator(".mail-table")).toContainText("Send updated portfolio link");
+
+      // Delete the newly added action item
+      await page.getByRole("button", { name: "Delete" }).first().click();
+      await page.locator("dialog[open]").getByRole("button", { name: "Delete" }).click();
+      await expect(page.locator(".mail-table")).not.toContainText("Send updated portfolio link");
+
       // Log sweep modal updates footer labels
       await page.getByRole("button", { name: "Log sweep" }).click();
       await page.locator("#mail-m-labels").fill("Action: 1, Replies: 1, Confirmations: 2");
@@ -217,7 +235,7 @@ test.describe("War Room Email sweep page", () => {
       );
 
       // Search filters rows cleanly
-      await page.locator(".mail-search").fill("Harborline");
+      await page.locator(".mail-search").fill("Northwind");
       await expect(page.locator(".mail-table tbody tr.mail-row")).toHaveCount(1);
 
       expect(externalRequests).toEqual([]);
@@ -241,7 +259,8 @@ test.describe("War Room Email sweep page", () => {
           who: "Northwind Grid",
           eventDate: "2026-12-22",
           title: "Confirm panel interview time",
-          detail: "Two slots in Central time.",
+          detail:
+            "Two slots in Central time: https://portal.example.com/very-long-unbroken-scheduling-token-1234567890abcdef1234567890abcdef",
         }),
       );
 

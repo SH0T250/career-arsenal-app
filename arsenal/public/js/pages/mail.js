@@ -459,9 +459,13 @@ export function mountMail(doc, options = {}) {
   let editingItem = null;
   /** @type {MailItem | null} */
   let deletingItem = null;
+  let metaEditingVersion = 1;
+  let dialogSessionId = 0;
   let itemSaving = false;
   let metaSaving = false;
   let deleteSaving = false;
+  /** @type {readonly string[]} */
+  let pendingFocusFallbacks = [];
 
   /**
    * @param {string} message
@@ -533,6 +537,7 @@ export function mountMail(doc, options = {}) {
    * @param {{ item?: MailItem | null; defaultKind?: MailItemKind; defaultAppNum?: number | null; defaultConfirmState?: "ok" | "gap" }} [opts]
    */
   function openItemDialog(trigger, opts = {}) {
+    dialogSessionId += 1;
     returnFocusEl = trigger;
     editingItem = opts.item ?? null;
     itemError.textContent = "";
@@ -580,6 +585,8 @@ export function mountMail(doc, options = {}) {
   /** @param {HTMLElement | null} trigger */
   function openMetaDialog(trigger) {
     if (!payload) return;
+    dialogSessionId += 1;
+    metaEditingVersion = payload.meta.version;
     returnFocusEl = trigger;
     metaError.textContent = "";
     metaSaving = false;
@@ -598,6 +605,7 @@ export function mountMail(doc, options = {}) {
    * @param {MailItem} item
    */
   function openDeleteDialog(trigger, item) {
+    dialogSessionId += 1;
     returnFocusEl = trigger;
     deletingItem = item;
     deleteError.textContent = "";
@@ -610,6 +618,7 @@ export function mountMail(doc, options = {}) {
   }
 
   function restoreTriggerFocus() {
+    dialogSessionId += 1;
     if (!alive) return;
     const target = returnFocusEl;
     returnFocusEl = null;
@@ -673,6 +682,7 @@ export function mountMail(doc, options = {}) {
       done: editingItem ? editingItem.done : false,
     };
 
+    const session = dialogSessionId;
     itemError.textContent = "";
     itemSaving = true;
     itemSaveBtn.disabled = true;
@@ -690,7 +700,7 @@ export function mountMail(doc, options = {}) {
         },
         body: JSON.stringify(reqBody),
       });
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       if (!res.ok) {
         itemError.textContent = await readErrorMessage(res);
         itemSaving = false;
@@ -720,7 +730,7 @@ export function mountMail(doc, options = {}) {
       }
       await loadData();
     } catch {
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       itemError.textContent = "Could not reach the local server. Try again.";
       itemSaving = false;
       itemSaveBtn.disabled = false;
@@ -737,6 +747,7 @@ export function mountMail(doc, options = {}) {
       return;
     }
 
+    const session = dialogSessionId;
     metaError.textContent = "";
     metaSaving = true;
     metaSaveBtn.disabled = true;
@@ -749,13 +760,13 @@ export function mountMail(doc, options = {}) {
           "X-Dashboard": "1",
         },
         body: JSON.stringify({
-          expectedVersion: payload.meta.version,
+          expectedVersion: metaEditingVersion,
           scannedAt: scannedInput.value.trim() || null,
           labels: parsedLabels.labels,
           notes: metaNotesInput.value.trim(),
         }),
       });
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       if (!res.ok) {
         metaError.textContent = await readErrorMessage(res);
         metaSaving = false;
@@ -766,7 +777,7 @@ export function mountMail(doc, options = {}) {
       announce("Email sweep timestamp saved.");
       await loadData();
     } catch {
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       metaError.textContent = "Could not reach the local server. Try again.";
       metaSaving = false;
       metaSaveBtn.disabled = false;
@@ -777,6 +788,7 @@ export function mountMail(doc, options = {}) {
     event.preventDefault();
     if (deleteSaving || !deletingItem) return;
 
+    const session = dialogSessionId;
     deleteError.textContent = "";
     deleteSaving = true;
     deleteConfirmBtn.disabled = true;
@@ -793,7 +805,7 @@ export function mountMail(doc, options = {}) {
           expectedVersion: deletingItem.version,
         }),
       });
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       if (!res.ok) {
         deleteError.textContent = await readErrorMessage(res);
         deleteSaving = false;
@@ -805,7 +817,7 @@ export function mountMail(doc, options = {}) {
       announce("Email sweep item deleted.");
       await loadData();
     } catch {
-      if (!alive) return;
+      if (!alive || session !== dialogSessionId) return;
       deleteError.textContent = "Could not reach the local server. Try again.";
       deleteSaving = false;
       deleteConfirmBtn.disabled = false;
@@ -816,8 +828,11 @@ export function mountMail(doc, options = {}) {
    * @param {MailItem} item
    * @param {Record<string, unknown>} patch
    * @param {string} successMessage
+   * @param {HTMLButtonElement} [triggerBtn]
+   * @param {readonly string[]} [fallbackKeys]
    */
-  async function runQuickTriage(item, patch, successMessage) {
+  async function runQuickTriage(item, patch, successMessage, triggerBtn, fallbackKeys = []) {
+    if (triggerBtn) triggerBtn.disabled = true;
     try {
       const res = await fetch("/api/mail", {
         method: "PATCH",
@@ -833,13 +848,16 @@ export function mountMail(doc, options = {}) {
       });
       if (!alive) return;
       if (!res.ok) {
+        if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
         announce(await readErrorMessage(res), "error");
         return;
       }
+      pendingFocusFallbacks = fallbackKeys;
       announce(successMessage);
       await loadData();
     } catch {
       if (!alive) return;
+      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
       announce("Could not reach the local server. Try again.", "error");
     }
   }
@@ -847,9 +865,15 @@ export function mountMail(doc, options = {}) {
   /**
    * @param {ConfirmationRow} row
    * @param {"ok" | "gap"} nextState
+   * @param {HTMLButtonElement} [triggerBtn]
    */
-  async function setConfirmationState(row, nextState) {
+  async function setConfirmationState(row, nextState, triggerBtn) {
     if (!payload) return;
+    const fallbacks = [
+      nextState === "ok" ? `confirm-gap:${row.appNum}` : `confirm-ok:${row.appNum}`,
+      ...(row.item ? [`edit:${row.item.id}`] : []),
+      "toolbar:search",
+    ];
     if (row.item) {
       await runQuickTriage(
         row.item,
@@ -857,9 +881,12 @@ export function mountMail(doc, options = {}) {
         nextState === "ok"
           ? `Marked application #${row.appNum} as confirmed.`
           : `Marked application #${row.appNum} as missing confirmation.`,
+        triggerBtn,
+        fallbacks,
       );
       return;
     }
+    if (triggerBtn) triggerBtn.disabled = true;
     try {
       const res = await fetch("/api/mail", {
         method: "POST",
@@ -881,9 +908,11 @@ export function mountMail(doc, options = {}) {
       });
       if (!alive) return;
       if (!res.ok) {
+        if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
         announce(await readErrorMessage(res), "error");
         return;
       }
+      pendingFocusFallbacks = fallbacks;
       announce(
         nextState === "ok"
           ? `Marked application #${row.appNum} as confirmed.`
@@ -892,6 +921,7 @@ export function mountMail(doc, options = {}) {
       await loadData();
     } catch {
       if (!alive) return;
+      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
       announce("Could not reach the local server. Try again.", "error");
     }
   }
@@ -899,13 +929,15 @@ export function mountMail(doc, options = {}) {
   /** @param {MailTabId} nextTab */
   function selectTab(nextTab) {
     if (!isValidMailTab(nextTab)) return;
+    const focusKey = captureFocusKey();
     activeTab = nextTab;
     const targetHash = hashForMailTab(nextTab);
     if (options.onNavigateHash && window.location.hash !== targetHash) {
       options.onNavigateHash(targetHash);
     }
     renderTabs();
-    renderBodyOnly();
+    renderBodyOnly(false);
+    restoreFocusKey(focusKey ?? `tab:${nextTab}`);
   }
 
   /** @returns {string | null} */
@@ -916,13 +948,20 @@ export function mountMail(doc, options = {}) {
     return active.dataset.focusKey ?? null;
   }
 
-  /** @param {string | null} focusKey */
-  function restoreFocusKey(focusKey) {
-    if (!focusKey || !alive) return;
+  /**
+   * @param {string | null} focusKey
+   * @param {readonly string[]} [fallbacks]
+   */
+  function restoreFocusKey(focusKey, fallbacks = []) {
+    if (!alive) return;
     if (itemDialog.open || metaDialog.open || deleteDialog.open) return;
-    const match = root.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
-    if (match instanceof HTMLElement) {
-      match.focus({ preventScroll: true });
+    const candidates = focusKey ? [focusKey, ...fallbacks] : [...fallbacks];
+    for (const key of candidates) {
+      const match = root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+      if (match instanceof HTMLElement && !match.hidden) {
+        match.focus({ preventScroll: true });
+        return;
+      }
     }
   }
 
@@ -1077,6 +1116,7 @@ export function mountMail(doc, options = {}) {
     link.href = hashForApplication(app.id);
     link.textContent = `#${app.num}`;
     link.title = `Open application #${app.num}: ${app.company}`;
+    link.dataset.focusKey = `app-link:${app.num}`;
     return link;
   }
 
@@ -1113,8 +1153,9 @@ export function mountMail(doc, options = {}) {
     return td;
   }
 
-  function renderBodyOnly() {
-    const focusKey = captureFocusKey();
+  /** @param {boolean} [manageFocus] */
+  function renderBodyOnly(manageFocus = true) {
+    const focusKey = manageFocus ? captureFocusKey() : null;
     bodyHost.replaceChildren();
 
     if (loading && !payload) {
@@ -1146,7 +1187,9 @@ export function mountMail(doc, options = {}) {
       const rows = [];
       let currentGroup = "";
 
-      for (const item of filtered) {
+      for (let idx = 0; idx < filtered.length; idx += 1) {
+        const item = filtered[idx];
+        if (!item) continue;
         const group = actionGroup(item, payload.today);
         if (group.label !== currentGroup) {
           currentGroup = group.label;
@@ -1200,10 +1243,16 @@ export function mountMail(doc, options = {}) {
           `triage:${item.id}`,
         );
         doneBtn.addEventListener("click", () => {
+          const neighbor = filtered[idx + 1] ?? filtered[idx - 1];
+          const fallbacks = neighbor
+            ? [`triage:${neighbor.id}`, "toolbar:search"]
+            : ["toolbar:search"];
           void runQuickTriage(
             item,
             { done: !item.done },
             item.done ? "Action item reopened." : "Action item marked done.",
+            doneBtn,
+            fallbacks,
           );
         });
         const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${item.id}`);
@@ -1305,6 +1354,7 @@ export function mountMail(doc, options = {}) {
           link.className = "mail-app-link";
           link.href = hashForApplication(row.app.id);
           link.textContent = row.app.company;
+          link.dataset.focusKey = `confirm-app:${row.app.num}`;
           coTd.append(link);
         } else {
           coTd.textContent = row.item?.who || `Application #${row.appNum}`;
@@ -1332,14 +1382,14 @@ export function mountMail(doc, options = {}) {
         if (row.state !== "ok") {
           const okBtn = createButton(doc, "Mark found", "mail-btn sm", `confirm-ok:${row.appNum}`);
           okBtn.addEventListener("click", () => {
-            void setConfirmationState(row, "ok");
+            void setConfirmationState(row, "ok", okBtn);
           });
           actWrap.append(okBtn);
         }
         if (row.state !== "gap") {
           const gapBtn = createButton(doc, "Mark gap", "mail-btn sm", `confirm-gap:${row.appNum}`);
           gapBtn.addEventListener("click", () => {
-            void setConfirmationState(row, "gap");
+            void setConfirmationState(row, "gap", gapBtn);
           });
           actWrap.append(gapBtn);
         }
@@ -1426,6 +1476,8 @@ export function mountMail(doc, options = {}) {
             nextState === "replied"
               ? "Recruiter marked as replied."
               : "Recruiter marked as waiting on you.",
+            toggleBtn,
+            [`outreach:${item.id}`, "toolbar:search"],
           );
         });
         const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${item.id}`);
@@ -1498,14 +1550,22 @@ export function mountMail(doc, options = {}) {
     }
 
     footEl.textContent = formatLabelsFooter(payload.meta.labels);
-    restoreFocusKey(focusKey);
+    if (manageFocus) {
+      const fallbacks = pendingFocusFallbacks;
+      pendingFocusFallbacks = [];
+      restoreFocusKey(focusKey, fallbacks);
+    }
   }
 
   function renderAll() {
+    const focusKey = captureFocusKey();
+    const fallbacks = pendingFocusFallbacks;
+    pendingFocusFallbacks = [];
     renderHeader();
     renderKpis();
     renderTabs();
-    renderBodyOnly();
+    renderBodyOnly(false);
+    restoreFocusKey(focusKey, fallbacks);
   }
 
   async function loadData() {

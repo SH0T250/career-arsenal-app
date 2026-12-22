@@ -201,7 +201,7 @@ export function relativeDay(isoDay, today) {
 }
 
 /**
- * Groups an action item matching Austin's live Career Arsenal Email Sweep layout:
+ * Groups an action item matching the War Room Email sweep layout:
  * Coming up (rank 0), No date (rank 1), Past due (rank 2), Done (rank 3).
  *
  * @param {MailItem} item
@@ -302,7 +302,7 @@ export function isAppliedFamilyApp(app) {
 
 /**
  * Joins tracked applications against logged confirmation items.
- * Gaps sort first, then Not scanned, then Found, matching Austin's dashboard.
+ * Gaps sort first, then Not scanned, then Found, matching the War Room layout.
  *
  * @param {readonly MailItem[]} items
  * @param {readonly MailAppRef[]} applications
@@ -324,17 +324,26 @@ export function buildConfirmationRows(items, applications) {
   /** @type {ConfirmationRow[]} */
   const rows = [];
 
-  for (const app of applications) {
-    if (!isAppliedFamilyApp(app)) continue;
-    seenNums.add(app.num);
-    const rec = byAppNum.get(app.num) ?? null;
+  const appliedApps = applications.filter((app) => isAppliedFamilyApp(app));
+  /** @type {Map<number, number>} */
+  const numCounts = new Map();
+  for (const app of appliedApps) {
+    numCounts.set(app.num, (numCounts.get(app.num) ?? 0) + 1);
+  }
+
+  for (const app of appliedApps) {
+    const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
+    if (!isDuplicateNum) seenNums.add(app.num);
+    const rec = isDuplicateNum ? null : (byAppNum.get(app.num) ?? null);
     if (!rec) {
       rows.push({
         appNum: app.num,
         app,
         item: null,
         state: "new",
-        detail: "Applied after the last email sweep, or not checked yet.",
+        detail: isDuplicateNum
+          ? "Duplicate tracker number; open Applications to disambiguate."
+          : "Applied after the last email sweep, or not checked yet.",
       });
     } else if (rec.confirmState === "gap") {
       rows.push({

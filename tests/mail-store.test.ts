@@ -92,6 +92,19 @@ describe("mail schema & store", () => {
     );
     expect(triaged.version).toBe(2);
     expect(triaged.done).toBe(true);
+    expect(triaged.detail).toBe("Confirm Tuesday morning slot.");
+
+    // Mismatched kind triage throws 400
+    expect(() =>
+      triageMailItem(
+        db,
+        mailItemTriageSchema.parse({
+          id: created.id,
+          expectedVersion: 2,
+          outreachState: "replied",
+        }),
+      ),
+    ).toThrow(MailStoreError);
 
     // Stale version throws 409
     expect(() =>

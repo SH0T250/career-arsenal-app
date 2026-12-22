@@ -6,6 +6,10 @@
   max-width: 1240px;
 }
 
+.mail-page [hidden] {
+  display: none !important;
+}
+
 .mail-header {
   display: flex;
   flex-wrap: wrap;
@@ -567,7 +571,7 @@
   }
 }
 
-/* Stacked card table on phone/tablet, matching Austin's dashboard .tbl-mail mobile layout */
+/* Stacked card table on phone/tablet, matching the War Room mobile layout */
 @media (max-width: 820px) {
   .mail-table,
   .mail-table tbody,
@@ -594,12 +598,15 @@
   }
 
   .mail-table tbody td,
-  .mail-table tbody td.mail-todo {
+  .mail-table tbody td.mail-todo,
+  .mail-table tbody td.mail-co {
     border: 0;
     padding: 3px 0;
     min-width: 0;
     max-width: none;
     white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .mail-table tbody td[data-label]::before {

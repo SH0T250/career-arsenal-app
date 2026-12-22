@@ -209,7 +209,13 @@ export const mailItemTriageSchema = z
     done: z.boolean().optional(),
     outreachState: z.enum(MAIL_OUTREACH_STATES).optional(),
     confirmState: z.enum(MAIL_CONFIRM_STATES).optional(),
-    detail: multiLineField(2000, "Details").optional(),
+    detail: z
+      .string()
+      .transform(cleanText)
+      .refine((value) => value.length <= 2000, {
+        message: "Details must be 2000 characters or fewer.",
+      })
+      .optional(),
   })
   .refine(
     (data) =>
@@ -238,7 +244,14 @@ export const mailMetaUpdateSchema = z.object({
       let count = 0;
       for (const [rawKey, value] of Object.entries(record)) {
         const key = cleanLine(rawKey);
-        if (!key || key.length > 60) continue;
+        if (
+          !key ||
+          key.length > 60 ||
+          key === "__proto__" ||
+          key === "constructor" ||
+          key === "prototype"
+        )
+          continue;
         if (count >= 20) break;
         cleaned[key] = value;
         count += 1;
