@@ -976,7 +976,24 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 11. Action queue
 
-Not started. This section will be written when that pull request is built.
+### What was built
+
+- Added SQLite migration `arsenal/src/db/migrations/007_action_queue.sql` with the app-owned `STRICT` table `main.action_queue_items` storing items only the user can unblock (a key, a yes, a login), including optimistic concurrency (`version >= 1`), safe link storage, optional `auto_rule` (`mail-sweep`), and non-destructive completion fields (`status`, `prev_status`, `done_at`, `checked_by`).
+- Because the strip sits on every page, every Playwright test server that renders the shell now mounts the Action Queue routes on its workspace database, the same way `arsenal/scripts/serve.ts` does. Without them the strip's `GET /api/action-queue` answered 404, and the browser logged that as a console error.
+- On desktop, a long unbroken Added by label now wraps inside its card instead of pushing Check off out of view, and a finished save no longer pulls keyboard focus back if the user moved it to another control while the save was pending.
+- If the user moves keyboard focus to another Action Queue control (such as Show more) while a save or its reload is still finishing, or while a save fails, focus now lands back on that control after the redraw instead of falling to the page body. A browser test holds the save and reload requests open to cover this.
+- While a save is still pending, a live refresh that redraws the list now puts focus straight back on the Show more button or title link the user moved to. If the user moves focus away and then clicks blank space, the finished save leaves focus where it is. If focus is inside the Add form while the Add saves, focus returns to + Add after the form closes. If the user then clears focus while the save is still pending, a later live refresh leaves focus cleared instead of pulling it back to the list. If the user leaves the Add form and comes back to it while the Add saves, focus still returns to + Add after the form closes. A second browser test covers these cases.
+- Added strict Zod schemas (`arsenal/src/action-queue/schema.ts`), SQLite store (`arsenal/src/action-queue/store.ts`), and local HTTP routes (`arsenal/src/server/action-queue-routes.ts`) serving `GET/POST/PATCH/DELETE /api/action-queue` and `POST /api/action-queue/check`. Partial `PATCH` updates preserve omitted fields, and every update, check-off, restore, and delete requires the caller's `version`, and every write enforces same-origin Origin and `X-Dashboard: 1` (with loopback Host enforced by the shared server).
+- Integrated the `mail-sweep` auto-close rule directly with `email_sweep_meta.scanned_at`: at read time, an open item with `autoRule: "mail-sweep"` is temporarily hidden while the latest Email Sweep timestamp is between 0 and 72 hours old, and surfaces again with the last run date once stale (manual Check off is what persists a status change).
+- Built the persistent War Room **Action Queue** strip (`arsenal/public/js/action-queue-model.js`, `arsenal/public/js/action-queue.js`, `arsenal/public/css/action-queue.css`) mounted above the active view across every page. It expands by default on War Room desktop (> 900px), collapses to a one-line peek strip on other pages and mobile viewports, keeps `+ Add` reachable even on an empty queue, clamps long details in place behind a Show more / Show less toggle with `aria-controls`, preserves keyboard focus across redraws and live refreshes, and moves checked-off items into a collapsed Completed list with Restore (never deleting them).
+
+### Data ownership and backup note
+
+`action_queue_items` is app-owned state stored inside the workspace SQLite database (`.arsenal/arsenal.db`). Stop the server cleanly before copying `.arsenal/arsenal.db` into a backup.
+
+### How to explain it in an interview
+
+"I built the Action Queue as a persistent, non-destructive strip across the whole War Room shell. Checking off an item transitions its status in SQLite with optimistic concurrency instead of deleting it, so Restore is one click away. The mail-sweep auto-close rule filters at read time against the local Email Sweep timestamp (0 to 72 hours) so stale-sweep reminders clear themselves automatically without mutating user-owned rows."
 
 ## PR 12. Ready to send
 

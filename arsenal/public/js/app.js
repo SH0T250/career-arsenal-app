@@ -7,6 +7,7 @@
  * Content-Security-Policy holds.
  */
 
+import { mountActionQueue } from "./action-queue.js";
 import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
@@ -44,6 +45,7 @@ function requireElement(id) {
 }
 
 const navList = requireElement("nav-list");
+const actionQueueHost = requireElement("action-queue-host");
 const view = requireElement("view");
 const main = requireElement("main");
 const skipLink = requireElement("skip-link");
@@ -361,6 +363,7 @@ function route() {
     }
   }
   document.title = `${label} | Career Arsenal`;
+  actionQueue.onPageChange(parsed.page);
   revealCurrentDockLink();
 }
 
@@ -437,6 +440,7 @@ window.addEventListener("storage", (event) => {
 let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
+  actionQueue.onRefresh();
   // Pages that opt into in-place refresh update their data without tearing down
   // inputs, scroll position, or keyboard focus.
   if (activePage?.onRefresh) {
@@ -464,6 +468,8 @@ view.addEventListener("focusout", (event) => {
 
 syncAccentFromStorage();
 buildNav();
+const actionQueue = mountActionQueue(document, { initialPage: DEFAULT_PAGE });
+actionQueueHost.replaceChildren(actionQueue.element);
 startLiveUpdates({
   statusEl: liveStatus,
   labelEl: liveStatusLabel,

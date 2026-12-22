@@ -107,6 +107,7 @@ test("shares one SSE stream across 6 tabs without stalling and relays live file 
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       getStatus: () => ({
         ok: true,
         live: !liveHub.closed,

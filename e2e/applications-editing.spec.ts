@@ -58,6 +58,7 @@ async function startEditableWorkspaceServer(): Promise<EditableTestServer> {
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       applications: {
         db: wsDb.db,
         workspace: {

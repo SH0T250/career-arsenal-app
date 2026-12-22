@@ -61,6 +61,7 @@ async function startWorkspaceServer(
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       applications: { db: wsDb.db },
       getStatus: () => ({
         ok: true,

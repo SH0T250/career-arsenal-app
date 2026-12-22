@@ -40,6 +40,7 @@ async function startIsolatedMailServer() {
     staticDir,
     routes: appRoutes(repoRoot, {
       liveHub,
+      actionQueue: { db: wsDb.db, liveHub },
       applications: { db: wsDb.db },
       interviews: { db: wsDb.db, liveHub },
       mail: { db: wsDb.db, liveHub },
