@@ -61,6 +61,10 @@ export function mountActionQueue(doc, options = {}) {
   let payload = null;
   /** @type {FocusAnchor | null} */
   let pendingFocus = null;
+  // True while a save is pending, the user moved focus away from where it
+  // started, and that focus later dropped to the page body (for example the
+  // user clicked blank space). The finished save must not pull focus back then.
+  let focusLeftToBodyWhileBusy = false;
   /** @type {Set<string>} */
   const expandedDetails = new Set();
 
@@ -330,6 +334,7 @@ export function mountActionQueue(doc, options = {}) {
   /** Clears the pending-save focus flag once the save has fully finished. */
   function finishSaveFocus() {
     focusMovedWhileBusy = false;
+    focusLeftToBodyWhileBusy = false;
   }
 
   /** Locks the Add form fields while a save is pending so typed edits are not lost. */
@@ -511,7 +516,17 @@ export function mountActionQueue(doc, options = {}) {
     // A redraw while a save is pending can destroy the control the user moved to
     // (for example during the reload that follows the save). Record it first.
     if (busy) settleFocusAfterSave();
-    const focusAnchor = busy ? null : (pendingFocus ?? captureListFocus());
+    // While a save is pending, put focus back right away on the list control the
+    // user moved to, unless that control is a button the save has disabled.
+    const busyAnchor =
+      busy && pendingFocus && (pendingFocus.kind === "more" || pendingFocus.kind === "link")
+        ? pendingFocus
+        : null;
+    const focusAnchor = busy
+      ? busyAnchor
+      : focusLeftToBodyWhileBusy && focusIsUnclaimed()
+        ? null
+        : (pendingFocus ?? captureListFocus());
     if (!busy) pendingFocus = null;
     const items = payload?.items ?? [];
     const doneItems = payload?.done ?? [];
@@ -609,6 +624,7 @@ export function mountActionQueue(doc, options = {}) {
     pendingFocus = captureListFocus();
     busy = true;
     focusMovedWhileBusy = false;
+    focusLeftToBodyWhileBusy = false;
     for (const btn of section.querySelectorAll(".aq-check")) {
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
     }
@@ -699,6 +715,7 @@ export function mountActionQueue(doc, options = {}) {
     formError.textContent = "";
     busy = true;
     focusMovedWhileBusy = false;
+    focusLeftToBodyWhileBusy = false;
     saveBtn.disabled = true;
     cancelBtn.disabled = true;
     setAddFormLocked(true);
@@ -730,7 +747,12 @@ export function mountActionQueue(doc, options = {}) {
           setAddFormLocked(false);
           render();
           // Put focus back on + Add unless the user already moved it elsewhere.
-          if (focusIsUnclaimed() && !focusMovedWhileBusy) {
+          // A closed form can keep focus on its now hidden field, so treat that as
+          // unclaimed and hand focus back to + Add.
+          const activeAfterAdd = doc.activeElement;
+          const focusLeftInForm =
+            activeAfterAdd instanceof HTMLElement && addForm.contains(activeAfterAdd);
+          if ((focusIsUnclaimed() || focusLeftInForm) && !focusMovedWhileBusy) {
             addButton.focus({ preventScroll: true });
           }
           finishSaveFocus();
@@ -761,9 +783,23 @@ export function mountActionQueue(doc, options = {}) {
   const onFocusIn = (/** @type {FocusEvent} */ event) => {
     if (!busy) return;
     const target = event.target;
-    if (target instanceof HTMLElement && target !== doc.body) focusMovedWhileBusy = true;
+    if (!(target instanceof HTMLElement) || target === doc.body) return;
+    // Focus inside the Add form still belongs to the Add flow, so a successful
+    // Add can hand focus back to + Add after the form closes.
+    if (addForm.contains(target)) return;
+    focusMovedWhileBusy = true;
+    focusLeftToBodyWhileBusy = false;
+  };
+  const onFocusOut = (/** @type {FocusEvent} */ event) => {
+    if (!busy || !focusMovedWhileBusy) return;
+    // relatedTarget is null when focus drops to the page body, such as a click
+    // on blank space. A redraw that removes the focused control fires no focusout.
+    if (event.relatedTarget === null && !addForm.contains(/** @type {Node} */ (event.target))) {
+      focusLeftToBodyWhileBusy = true;
+    }
   };
   doc.addEventListener("focusin", onFocusIn);
+  doc.addEventListener("focusout", onFocusOut);
 
   const onResize = () => {
     if (userOpen === null) render();
@@ -785,6 +821,7 @@ export function mountActionQueue(doc, options = {}) {
       destroyed = true;
       win.removeEventListener("resize", onResize);
       doc.removeEventListener("focusin", onFocusIn);
+      doc.removeEventListener("focusout", onFocusOut);
     },
   };
 }

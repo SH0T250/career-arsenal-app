@@ -391,4 +391,121 @@ test.describe("War Room Action Queue strip", () => {
       await harness.close();
     }
   });
+
+  test("keeps focus steady through a live refresh during a save, a click on blank space, and focus inside a saving Add form", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedActionQueueServer();
+    const longDetail =
+      "Review the public demo portfolio URL and confirm the summary text matches the latest build before sharing it with any external recruiter or hiring manager during active outreach this week.";
+    for (const title of ["Confirm demo portfolio link", "Review demo portfolio summary"]) {
+      createActionQueueItem(
+        harness.wsDb.db,
+        actionQueueCreateSchema.parse({
+          title,
+          detail: longDetail,
+          addedDate: "2026-12-18",
+          by: "Ops",
+        }),
+      );
+    }
+
+    const writeGate: { release: (() => void) | null } = { release: null };
+    let holdWrites = false;
+    let writeSeen = false;
+    await page.route("**/api/action-queue**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (
+        holdWrites &&
+        request.method() === "POST" &&
+        (path === "/api/action-queue/check" || path === "/api/action-queue")
+      ) {
+        writeSeen = true;
+        await new Promise<void>((resolve) => {
+          writeGate.release = resolve;
+        });
+      }
+      await route.continue();
+    });
+
+    const activeInfo = () =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return "body";
+        return (
+          el.getAttribute("data-aq-more") ??
+          el.id ??
+          el.getAttribute("data-aq-done") ??
+          el.tagName.toLowerCase()
+        );
+      });
+    const startHeldCheck = async () => {
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("[data-aq-done]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+    };
+    const finishWrite = async () => {
+      writeGate.release?.();
+      writeGate.release = null;
+      holdWrites = false;
+      await expect(page.locator("[data-aq-done]").first()).toBeEnabled();
+    };
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${harness.baseUrl}/#overview`, { waitUntil: "networkidle" });
+      await expect(page.locator("#aq-count")).toHaveText("2");
+      const moreButtons = page.locator("[data-aq-more]");
+      await expect(moreButtons).toHaveCount(2);
+
+      // A live refresh while the save is still pending keeps focus on Show more.
+      await startHeldCheck();
+      const moreId = await moreButtons.last().getAttribute("data-aq-more");
+      await moreButtons.last().focus();
+      const refreshed = page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" && new URL(res.url()).pathname === "/api/action-queue",
+      );
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await refreshed;
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe(moreId);
+      await finishWrite();
+      await expect(page.locator("#aq-count")).toHaveText("1");
+      expect(await activeInfo()).toBe(moreId);
+
+      // Moving to a shell control and then clicking blank space leaves focus on the page.
+      await page.locator("[data-aq-restore]").first().waitFor({ state: "attached" });
+      await page.locator("#aq-done summary").click();
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("[data-aq-restore]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#refresh-button").focus();
+      await page.mouse.click(1200, 880);
+      expect(await activeInfo()).not.toMatch(/^[0-9a-f-]{8,}$/);
+      const beforeFinish = await activeInfo();
+      await finishWrite();
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe(beforeFinish);
+
+      // Focus inside the Add form while it saves returns to + Add after the form closes.
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Added with focus in the form");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#aq-in-title").focus();
+      await finishWrite();
+      await expect(page.locator("#aq-add-toggle")).toBeFocused();
+    } finally {
+      writeGate.release?.();
+      await harness.close();
+    }
+  });
 });
