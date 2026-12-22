@@ -33,7 +33,7 @@ export function normalizeReportNum(raw: string): string {
  */
 export function reportNumOf(row: ArtifactRowInput): string | null {
   for (const candidate of [row.reportFile, row.reportTarget, row.reportLink]) {
-    if (!candidate) continue;
+    if (!candidate || /^https?:\/\//i.test(candidate.trim())) continue;
     const fileMatch = /(?:^|[/\\])(\d{1,4})-[^/\\]+\.md/i.exec(candidate);
     if (fileMatch?.[1]) return normalizeReportNum(fileMatch[1]);
     const bracketMatch = /\[(\d{1,4})\]/.exec(candidate);
@@ -101,6 +101,7 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
   let colKind = -1;
   let colPath = -1;
   let isEngineSixCol = false;
+  let seenFirstDataLine = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]?.trim();
@@ -108,9 +109,10 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
     const cols = line.split("\t").map((c) => c.trim());
 
     if (
-      i === 0 &&
+      !seenFirstDataLine &&
       cols.some((c) => /^(report|report_num|num|pdf|cv|cover|payload|path|kind)$/i.test(c))
     ) {
+      seenFirstDataLine = true;
       const lower = cols.map((c) => c.toLowerCase());
       if (lower[0] === "report" && lower[1] === "pdf") {
         isEngineSixCol = true;
@@ -125,6 +127,7 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
       continue;
     }
 
+    seenFirstDataLine = true;
     const repRaw = colReport >= 0 ? cols[colReport] : cols[0];
     if (!repRaw || !/^\d+$/.test(repRaw)) continue;
     const key = normalizeReportNum(repRaw);

@@ -45,7 +45,7 @@ export function normalizeCompany(name: string): string {
     .trim();
 }
 
-const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -73,12 +73,16 @@ export function sanitizeFolder(name: string, stagingName = DEFAULT_STAGING_FOLDE
     .replace(/\s+/g, " ")
     .replace(/[. ]+$/g, "")
     .trim();
-  if (!cleaned || cleaned === "." || cleaned === "..") return "Unknown";
-  if (WINDOWS_RESERVED_NAMES.test(cleaned)) return `${cleaned}_company`;
-  if (cleaned.toLowerCase() === stagingName.trim().toLowerCase()) {
-    return `${cleaned} (Company)`;
+  const capped = cleaned
+    .slice(0, 120)
+    .replace(/[. ]+$/g, "")
+    .trim();
+  if (!capped || capped === "." || capped === "..") return "Unknown";
+  if (WINDOWS_RESERVED_NAMES.test(capped)) return `${capped}_company`;
+  if (capped.toLowerCase() === stagingName.trim().toLowerCase()) {
+    return `${capped} (Company)`;
   }
-  return cleaned;
+  return capped;
 }
 
 /**
@@ -122,7 +126,7 @@ export function classifyDocumentFile(fileName: string): {
   if (/^\d{2,4}-.*\d{4}-\d{2}-\d{2}\.md$/i.test(fileName)) {
     return { kind: "report", label: "Evaluation report" };
   }
-  if (/^\d{2,4}-/.test(fileName)) return { kind: "jd", label: "Job description" };
+  if (/^(jd-)?\d{2,4}-/i.test(fileName)) return { kind: "jd", label: "Job description" };
   return { kind: "data", label: "File" };
 }
 

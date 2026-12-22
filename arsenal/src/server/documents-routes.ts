@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
@@ -76,9 +76,17 @@ async function defaultWindowsOpen(targetPath: string, kind: "file" | "folder"): 
 
   const ext = extname(targetPath).toLowerCase();
   if (TEXT_EXTENSIONS.has(ext)) {
-    await execFileAsync("notepad.exe", [targetPath], {
-      windowsHide: false,
-      timeout: 15_000,
+    await new Promise<void>((resolveLaunch, rejectLaunch) => {
+      const child = spawn("notepad.exe", [targetPath], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+      child.once("error", rejectLaunch);
+      child.once("spawn", () => {
+        child.unref();
+        resolveLaunch();
+      });
     });
     return;
   }

@@ -279,10 +279,12 @@ export function packetFilesFor(
     }
   }
 
-  const jd = sources.jds.find((f) => f.startsWith(`${pad}-`) || f.startsWith(`${repNum}-`));
-  if (jd) files.push({ kind: "jd", src: ["jds", jd], name: jd });
-
   const report = sources.reports.find((f) => f.startsWith(`${pad}-`) || f.startsWith(`${repNum}-`));
+  const jd = sources.jds.find((f) => f.startsWith(`${pad}-`) || f.startsWith(`${repNum}-`));
+  if (jd) {
+    const jdMirrorName = report && jd.toLowerCase() === report.toLowerCase() ? `jd-${jd}` : jd;
+    files.push({ kind: "jd", src: ["jds", jd], name: jdMirrorName });
+  }
   if (report) files.push({ kind: "report", src: ["reports", report], name: report });
 
   const prepList = sources.prep ?? [];

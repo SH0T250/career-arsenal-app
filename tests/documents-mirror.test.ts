@@ -498,6 +498,37 @@ describe("mirror config, SHA-256 skip, sync promote/demote, and symlink confinem
     expect(resolveCompanyFolder(["Data", "Labs"], "Databricks")).toBe("Databricks");
     expect(resolveCompanyFolder(["Northwind"], "Northwind Labs")).toBe("Northwind");
     expect(sanitizeFolder("CON")).toBe("CON_company");
+    expect(sanitizeFolder("nul.io")).toBe("nul.io_company");
+    expect(
+      reportNumOf({
+        id: "99",
+        num: 99,
+        company: "Acme",
+        via: "Direct",
+        reportTarget: "https://example.com/reports/001-other-2026-11-03.md",
+      }),
+    ).toBeNull();
+    const sameBaseSpec = packetFilesFor(
+      {
+        id: "1",
+        num: 1,
+        company: "Acme",
+        role: "Ops",
+        via: "Direct",
+        reportNumbers: '["1"]',
+        reportFile: "reports/001-acme-2026-11-03.md",
+        reportLink: null,
+        reportTarget: null,
+      },
+      {
+        jds: ["001-acme-2026-11-03.md"],
+        reports: ["001-acme-2026-11-03.md"],
+      },
+    );
+    expect(sameBaseSpec?.files.map((f) => f.name)).toEqual([
+      "jd-001-acme-2026-11-03.md",
+      "001-acme-2026-11-03.md",
+    ]);
     expect(sanitizeFolder("Not Yet Applied", "Not Yet Applied")).toBe("Not Yet Applied (Company)");
   });
 });
