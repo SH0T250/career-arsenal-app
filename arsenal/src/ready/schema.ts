@@ -146,6 +146,8 @@ export interface ReadyPacketCard {
   packetId: string;
   version: number;
   source: "db" | "file";
+  /** Identity of this exact packet. Decisions must send it back so stale tabs cannot decide a replacement. */
+  signature: string;
   company: string;
   role: string;
   location: string;
@@ -256,6 +258,10 @@ export interface ReadyPayload {
     ready: number;
     approved: number;
     pending: number;
+    /** Undecided ready cards that Approve All would approve. */
+    approvable: number;
+    /** Undecided ready cards that Approve All skips because a cover letter is still needed. */
+    incompletePending: number;
     held: number;
   };
   careerCosts: ReadyCareerCostsSummary;
@@ -291,7 +297,8 @@ export const readyEmptyBodySchema = z.object({}).strict();
 
 export const readyApproveAllSchema = z
   .object({
-    rows: z.array(z.number().int().min(1)).max(200).optional(),
+    // No fixed row cap: the request body byte cap bounds the list, and the update runs in one transaction.
+    rows: z.array(z.number().int().min(1)).optional(),
   })
   .strict();
 
@@ -299,6 +306,15 @@ export const readyDecisionSchema = z
   .object({
     row: z.number().int().min(1, "Row must be a positive integer."),
     decision: z.enum(READY_DECISION_INPUTS),
+    packetId: z
+      .string()
+      .trim()
+      .min(1, "Packet id is required.")
+      .max(64, "Packet id must be 64 characters or fewer."),
+    signature: z
+      .string()
+      .min(1, "Packet signature is required.")
+      .max(2000, "Packet signature is too long."),
   })
   .strict();
 
@@ -397,15 +413,8 @@ export function resolveCareerCosts(
   const upcoming = dated.filter((i) => i.nextCharge >= todayStr);
   const soonest = upcoming[0] ?? null;
   if (soonest) {
-    for (const item of items) {
-      if (
-        item.service === soonest.service &&
-        item.plan === soonest.plan &&
-        item.nextCharge === soonest.nextCharge
-      ) {
-        item.soonest = true;
-      }
-    }
+    // Mark only the one soonest row, even when identical rows share service, plan, and date.
+    soonest.soonest = true;
   }
   const monthlyTotal = roundMoney(
     items

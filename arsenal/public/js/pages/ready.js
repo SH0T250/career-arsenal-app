@@ -12,6 +12,7 @@ import {
   formatCountsSummary,
   formatIsoDate,
   formatMoney,
+  formatApproveAllResult,
   formatUndoResult,
   nextDecisionValue,
 } from "../ready-model.js";
@@ -31,6 +32,7 @@ import {
  * @property {string} packetId
  * @property {number} version
  * @property {"db" | "file"} source
+ * @property {string} signature
  * @property {string} company
  * @property {string} role
  * @property {string} location
@@ -88,7 +90,7 @@ import {
  * @property {ReadyPacketCard[]} held
  * @property {ReadyReplyDraft | null} replyDraft
  * @property {{ row: number; company: string }[]} rebuild
- * @property {{ ready: number; approved: number; pending: number; held: number }} counts
+ * @property {{ ready: number; approved: number; pending: number; approvable: number; incompletePending: number; held: number }} counts
  * @property {{
  *   updated: string;
  *   notes: string;
@@ -509,6 +511,7 @@ export function mountReady(doc) {
   let confirmingApproveAll = false;
   /** @type {number[]} */
   let confirmApproveRows = [];
+  let confirmApprovable = 0;
   /** @type {number | null} */
   let confirmTimer = null;
   /** @type {number | null} */
@@ -550,7 +553,7 @@ export function mountReady(doc) {
 
   function syncApproveAll() {
     if (!lastPayload) return;
-    const st = approveAllButtonState(lastPayload.counts, confirmingApproveAll);
+    const st = approveAllButtonState(lastPayload.counts, confirmingApproveAll, confirmApprovable);
     approveAllBtn.hidden = st.hidden;
     approveAllBtn.disabled = st.disabled;
     approveAllBtn.textContent = st.label;
@@ -562,6 +565,7 @@ export function mountReady(doc) {
     if (!confirmingApproveAll) return;
     confirmingApproveAll = false;
     confirmApproveRows = [];
+    confirmApprovable = 0;
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
@@ -612,11 +616,27 @@ export function mountReady(doc) {
   async function handleDecide(row, current, clicked) {
     const next = nextDecisionValue(current, clicked);
     restoreFocusTarget = { kind: "decision", row, decision: clicked };
+    // Send the identity of the packet shown on this card so a stale tab cannot decide a replacement.
+    const shown = lastPayload
+      ? [...lastPayload.ready, ...lastPayload.held].find((c) => c.row === row)
+      : undefined;
+    if (!shown) {
+      setApproveNote("This packet is no longer in the queue. Refreshing.");
+      await load();
+      return;
+    }
     try {
-      const res = await apiWrite("/api/ready/decision", "POST", { row, decision: next });
+      const res = await apiWrite("/api/ready/decision", "POST", {
+        row,
+        decision: next,
+        packetId: shown.packetId,
+        signature: shown.signature,
+      });
       const body = /** @type {unknown} */ (await res.json().catch(() => null));
       if (!res.ok) {
-        setApproveNote(extractErrorMessage(body, "Could not save decision."));
+        const message = extractErrorMessage(body, "Could not save decision.");
+        await load();
+        setApproveNote(message);
         return;
       }
       await load();
@@ -642,7 +662,9 @@ export function mountReady(doc) {
       const res = await apiWrite("/api/ready/packet", "DELETE", { row, version, packetId });
       const body = /** @type {unknown} */ (await res.json().catch(() => null));
       if (!res.ok) {
-        setApproveNote(extractErrorMessage(body, "Could not remove packet."));
+        const message = extractErrorMessage(body, "Could not remove packet.");
+        await load();
+        setApproveNote(message);
         return;
       }
       await load();
@@ -653,14 +675,21 @@ export function mountReady(doc) {
 
   async function handleApproveAll() {
     if (!lastPayload) return;
-    const pending = lastPayload.counts.pending;
-    if (pending <= 0) return;
+    const approvable = lastPayload.counts.approvable;
+    if (approvable <= 0) return;
     if (!confirmingApproveAll) {
       confirmingApproveAll = true;
+      // Send every reviewed row; the server approves the complete ones and skips the rest.
       confirmApproveRows = lastPayload.ready
         .filter((c) => c.decision !== "approve")
         .map((c) => c.row);
-      setApproveNote("Skip and Hold stay as they are.", false);
+      confirmApprovable = approvable;
+      setApproveNote(
+        lastPayload.counts.incompletePending > 0
+          ? "Skip and Hold stay as they are. Packets that still need a cover letter are skipped."
+          : "Skip and Hold stay as they are.",
+        false,
+      );
       syncApproveAll();
       if (confirmTimer !== null) window.clearTimeout(confirmTimer);
       confirmTimer = window.setTimeout(() => {
@@ -671,6 +700,7 @@ export function mountReady(doc) {
     const rowsToApprove = [...confirmApproveRows];
     confirmingApproveAll = false;
     confirmApproveRows = [];
+    confirmApprovable = 0;
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
@@ -679,7 +709,7 @@ export function mountReady(doc) {
     try {
       const res = await apiWrite("/api/ready/approve-all", "POST", { rows: rowsToApprove });
       const out =
-        /** @type {{ ok?: boolean; count?: number; canUndo?: boolean; error?: unknown }} */ (
+        /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
       if (!res.ok || !out.ok) {
@@ -689,10 +719,8 @@ export function mountReady(doc) {
       }
       await load();
       const count = Number(out.count ?? 0);
-      setApproveNote(
-        count > 0 ? `Approved ${count}.` : "Nothing to approve.",
-        Boolean(out.canUndo),
-      );
+      const skipped = Number(out.skippedCount ?? 0);
+      setApproveNote(formatApproveAllResult(count, skipped), Boolean(out.canUndo));
     } catch {
       setApproveNote("Could not approve. Is the local server running?");
       await load();
@@ -743,8 +771,8 @@ export function mountReady(doc) {
       return el(
         doc,
         "span",
-        { class: "ready-btn is-off", title: ref.name },
-        `${label} (file missing)`,
+        { class: warn ? "ready-btn is-warn" : "ready-btn is-off", title: ref.name },
+        warn ? `${label} (file missing). Cover letter still needed.` : `${label} (file missing)`,
       );
     }
     return el(
@@ -1228,6 +1256,7 @@ export function mountReady(doc) {
       lastPayload = null;
       confirmingApproveAll = false;
       confirmApproveRows = [];
+      confirmApprovable = 0;
       approveAllBtn.disabled = true;
       approveAllBtn.hidden = true;
       readyList.replaceChildren(

@@ -21,6 +21,7 @@ import {
   type ReadyCostDeleteInput,
   type ReadyDecision,
   type ReadyDecisionPayload,
+  type ReadyFileRef,
   type ReadyPacketCard,
   type ReadyPacketCreateInput,
   type ReadyPacketDeleteInput,
@@ -108,8 +109,79 @@ interface UndoChangeEntry {
   prev: { decision: string; decided_at: string; bulk_tag: string; packet_sig: string } | null;
 }
 
-function packetSignature(company: string, role: string): string {
-  return `${company.trim().toLowerCase()}|${role.trim().toLowerCase()}`;
+interface SignatureInput {
+  source: "db" | "file";
+  packetId: string;
+  company: string;
+  role: string;
+  applyUrl: string;
+  location: string;
+  resume: string;
+  cover: string;
+  postingId: string;
+}
+
+/**
+ * Identity of the packet a decision belongs to. Besides company and role it
+ * carries the source, packet id, posting id, apply URL, location, and file
+ * names, so a different posting that reuses a row (or a recreated packet on
+ * the same row) never inherits an earlier decision. JSON keeps the parts
+ * unambiguous even when a field contains a separator character.
+ */
+function packetSignature(input: SignatureInput): string {
+  const norm = (v: string): string => v.trim().toLowerCase();
+  return JSON.stringify([
+    "v2",
+    input.source,
+    input.packetId,
+    norm(input.company),
+    norm(input.role),
+    input.applyUrl.trim(),
+    norm(input.location),
+    norm(input.resume),
+    norm(input.cover),
+    norm(input.postingId),
+  ]);
+}
+
+/** A named cover letter whose file is not in output/ counts as still needed. */
+function flagMissingCover(
+  cover: ReadyFileRef | null,
+  coverNote: string,
+  needsCover: boolean,
+  filesChecked: boolean,
+): { coverNote: string; needsCover: boolean } {
+  if (filesChecked && cover && !cover.exists) {
+    return {
+      coverNote: "Cover letter file missing. Cover letter still needed.",
+      needsCover: true,
+    };
+  }
+  return { coverNote, needsCover };
+}
+
+/** True when Approve All must leave this card alone until its cover letter is ready. */
+export function isIncompletePacket(card: ReadyPacketCard): boolean {
+  // needsCover is already raised when a named cover file is missing (see flagMissingCover).
+  return card.needsCover;
+}
+
+function readReadyQueue(dataRoot: string | undefined): Record<string, unknown> | null {
+  return dataRoot ? readOptionalJson(join(dataRoot, "data", "ready-queue.json")) : null;
+}
+
+/** Row numbers used by valid file-backed packets, matching loadFilePackets rules. */
+function fileQueueRows(queue: Record<string, unknown> | null): Set<number> {
+  const rows = new Set<number>();
+  const packets = Array.isArray(queue?.packets) ? queue.packets : [];
+  for (const item of packets) {
+    if (!item || typeof item !== "object") continue;
+    const p = item as Record<string, unknown>;
+    const row = Number(p.row);
+    if (!Number.isInteger(row) || row < 1 || !capText(p.company, 80) || rows.has(row)) continue;
+    rows.add(row);
+  }
+  return rows;
 }
 
 function isReadyDecision(value: string): value is ReadyDecision {
@@ -255,7 +327,7 @@ function effectiveDecision(
   defaultDecision: string,
   sig: string,
 ): "" | ReadyDecision {
-  if (saved && (saved.packet_sig === "" || saved.packet_sig === sig)) {
+  if (saved && saved.packet_sig !== "" && saved.packet_sig === sig) {
     if (saved.decision === "none") return "";
     if (isReadyDecision(saved.decision)) return saved.decision;
   }
@@ -304,6 +376,7 @@ function loadFilePackets(
   queue: Record<string, unknown> | null,
   decisions: Map<number, DecisionRow>,
   existsFn: (safeName: string) => boolean,
+  filesChecked: boolean,
 ): ReadyPacketCard[] {
   const packets = Array.isArray(queue?.packets) ? queue.packets : [];
   const cards: ReadyPacketCard[] = [];
@@ -316,11 +389,29 @@ function loadFilePackets(
     if (!Number.isInteger(row) || row < 1 || !company || seenRows.has(row)) continue;
     seenRows.add(row);
     const role = capText(p.role, 120);
-    const sig = packetSignature(company, role);
+    const coverInfo = resolvePacketCover(p.cover, p.noCoverNote);
+    const applyUrl = safeHttpsUrl(p.applyUrl);
+    const location = capText(p.location, 80);
+    const resumeRef = buildFileRef(p.resume, existsFn);
+    const coverRef = buildFileRef(coverInfo.cover, existsFn);
+    const postingRaw = p.postingId ?? p.jobId ?? p.id;
+    const sig = packetSignature({
+      source: "file",
+      packetId: `file-${row}`,
+      company,
+      role,
+      applyUrl,
+      location,
+      resume: resumeRef?.name ?? "",
+      cover: coverRef?.name ?? "",
+      postingId:
+        typeof postingRaw === "string" || typeof postingRaw === "number"
+          ? capText(postingRaw, 120)
+          : "",
+    });
     const saved = decisions.get(row);
     const defDec = typeof p.defaultDecision === "string" ? p.defaultDecision : "";
     const decision = effectiveDecision(saved, defDec, sig);
-    const coverInfo = resolvePacketCover(p.cover, p.noCoverNote);
     const fitNum = p.fit === null || p.fit === undefined || p.fit === "" ? null : Number(p.fit);
     cards.push({
       row,
@@ -329,16 +420,16 @@ function loadFilePackets(
       source: "file",
       company,
       role,
-      location: capText(p.location, 80),
+      signature: sig,
+      location,
       pay: capText(p.pay, 80) || "Not listed",
       fit: fitNum !== null && Number.isFinite(fitNum) ? fitNum : null,
       reason: capText(p.reason, 300),
-      applyUrl: safeHttpsUrl(p.applyUrl),
+      applyUrl,
       applyLabel: capText(p.applyLabel, 60) || "Open apply page",
-      resume: buildFileRef(p.resume, existsFn),
-      cover: buildFileRef(coverInfo.cover, existsFn),
-      coverNote: coverInfo.coverNote,
-      needsCover: coverInfo.needsCover,
+      resume: resumeRef,
+      cover: coverRef,
+      ...flagMissingCover(coverRef, coverInfo.coverNote, coverInfo.needsCover, filesChecked),
       notes: (Array.isArray(p.notes) ? p.notes : [])
         .map((n) => capText(n, 400))
         .filter(Boolean)
@@ -355,6 +446,7 @@ function loadDbPackets(
   db: Database,
   decisions: Map<number, DecisionRow>,
   existsFn: (safeName: string) => boolean,
+  filesChecked: boolean,
 ): { cards: ReadyPacketCard[]; latestUpdated: string } {
   const rows = db
     .prepare(
@@ -368,27 +460,41 @@ function loadDbPackets(
   let latestUpdated = "";
   const cards: ReadyPacketCard[] = rows.map((r) => {
     if (r.updated_at > latestUpdated) latestUpdated = r.updated_at;
-    const sig = packetSignature(r.company, r.role);
+    const coverInfo = resolvePacketCover(r.cover_file, r.no_cover_note);
+    const packetId = r.packet_id || `db-${r.row_num}`;
+    const applyUrl = safeHttpsUrl(r.apply_url);
+    const resumeRef = buildFileRef(r.resume_file, existsFn);
+    const coverRef = buildFileRef(coverInfo.cover, existsFn);
+    const sig = packetSignature({
+      source: "db",
+      packetId,
+      company: r.company,
+      role: r.role,
+      applyUrl,
+      location: r.location,
+      resume: resumeRef?.name ?? "",
+      cover: coverRef?.name ?? "",
+      postingId: "",
+    });
     const saved = decisions.get(r.row_num);
     const decision = effectiveDecision(saved, r.default_decision, sig);
-    const coverInfo = resolvePacketCover(r.cover_file, r.no_cover_note);
     return {
       row: r.row_num,
-      packetId: r.packet_id || `db-${r.row_num}`,
+      packetId,
       version: r.version,
       source: "db",
+      signature: sig,
       company: r.company,
       role: r.role,
       location: r.location,
       pay: r.pay || "Not listed",
       fit: r.fit !== null && Number.isFinite(r.fit) ? r.fit : null,
       reason: r.reason,
-      applyUrl: safeHttpsUrl(r.apply_url),
+      applyUrl,
       applyLabel: r.apply_label || "Open apply page",
-      resume: buildFileRef(r.resume_file, existsFn),
-      cover: buildFileRef(coverInfo.cover, existsFn),
-      coverNote: coverInfo.coverNote,
-      needsCover: coverInfo.needsCover,
+      resume: resumeRef,
+      cover: coverRef,
+      ...flagMissingCover(coverRef, coverInfo.coverNote, coverInfo.needsCover, filesChecked),
       notes: parseNotesJson(r.notes_json),
       decision,
       decidedAt: saved?.decided_at ?? "",
@@ -504,13 +610,13 @@ export function getReadyPayload(db: Database, options: ReadyStoreOptions = {}): 
   const now = options.now ? options.now() : new Date();
   const decisions = loadDecisionsMap(db);
   const existsFn = makeOutputExistsChecker(options.dataRoot);
+  // Without a data root there is no output/ folder to check, so file presence is unknown.
+  const filesChecked = options.dataRoot !== undefined;
 
-  const dbPackets = loadDbPackets(db, decisions, existsFn);
-  const fileQueue = options.dataRoot
-    ? readOptionalJson(join(options.dataRoot, "data", "ready-queue.json"))
-    : null;
+  const dbPackets = loadDbPackets(db, decisions, existsFn, filesChecked);
+  const fileQueue = readReadyQueue(options.dataRoot);
 
-  const fileCards = loadFilePackets(fileQueue, decisions, existsFn);
+  const fileCards = loadFilePackets(fileQueue, decisions, existsFn, filesChecked);
   const dbRowSet = new Set(dbPackets.cards.map((c) => c.row));
   const cards = [...dbPackets.cards, ...fileCards.filter((c) => !dbRowSet.has(c.row))];
 
@@ -561,6 +667,8 @@ export function getReadyPayload(db: Database, options: ReadyStoreOptions = {}): 
   const ready = cards.filter((c) => !c.held);
   const held = cards.filter((c) => c.held);
   const approved = ready.filter((c) => c.decision === "approve").length;
+  const pendingCards = ready.filter((c) => c.decision !== "approve");
+  const incompletePending = pendingCards.filter((c) => isIncompletePacket(c)).length;
 
   const toolHealth = resolveOptionalToolHealth(
     options.dataRoot ? readOptionalJson(join(options.dataRoot, "data", "tool-health.json")) : null,
@@ -589,6 +697,8 @@ export function getReadyPayload(db: Database, options: ReadyStoreOptions = {}): 
       ready: ready.length,
       approved,
       pending: ready.length - approved,
+      approvable: pendingCards.length - incompletePending,
+      incompletePending,
       held: held.length,
     },
     careerCosts,
@@ -605,37 +715,77 @@ export function saveReadyDecision(
 ): { ok: true; row: number; decision: string; at: string } {
   const now = (options.now ? options.now() : new Date()).toISOString();
   const stored = input.decision === "clear" ? "none" : input.decision;
-  const payload = getReadyPayload(db, options);
-  const card = [...payload.ready, ...payload.held].find((c) => c.row === input.row);
-  const sig = card ? packetSignature(card.company, card.role) : "";
-  db.prepare(
-    `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const payload = getReadyPayload(db, options);
+    const card = [...payload.ready, ...payload.held].find((c) => c.row === input.row);
+    if (!card) {
+      throw new ReadyStoreError(
+        404,
+        "not_found",
+        `Row ${input.row} no longer has a packet. Refresh to see the current queue.`,
+      );
+    }
+    // Bind the decision to the packet the user actually reviewed.
+    if (card.packetId !== input.packetId || card.signature !== input.signature) {
+      throw new ReadyStoreError(
+        409,
+        "stale_packet",
+        "This packet changed since you loaded it. Refresh and review it again.",
+      );
+    }
+    const sig = card.signature;
+    db.prepare(
+      `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
      VALUES (?, ?, ?, '', ?)
      ON CONFLICT(row_num) DO UPDATE SET
        decision = excluded.decision,
        decided_at = excluded.decided_at,
        bulk_tag = '',
        packet_sig = excluded.packet_sig`,
-  ).run(input.row, stored, now, sig);
+    ).run(input.row, stored, now, sig);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   return { ok: true, row: input.row, decision: input.decision, at: now };
 }
 
 export function approveAllReady(
   db: Database,
   options: ReadyStoreOptions & { rows?: readonly number[] } = {},
-): { ok: true; approved: number[]; count: number; canUndo: boolean; at?: string } {
+): {
+  ok: true;
+  approved: number[];
+  count: number;
+  skipped: number[];
+  skippedCount: number;
+  canUndo: boolean;
+  at?: string;
+} {
   const at = (options.now ? options.now() : new Date()).toISOString();
   const allowedRows = options.rows ? new Set(options.rows) : null;
   db.exec("BEGIN IMMEDIATE");
   try {
     const payload = getReadyPayload(db, options);
-    const targets = payload.ready.filter(
+    const pending = payload.ready.filter(
       (c) => c.decision !== "approve" && (allowedRows === null || allowedRows.has(c.row)),
     );
+    // Packets that still need a cover letter, or whose cover file is missing, are never bulk approved.
+    const targets = pending.filter((c) => !isIncompletePacket(c));
+    const skipped = pending.filter((c) => isIncompletePacket(c)).map((c) => c.row);
     if (targets.length === 0) {
       const existingUndo = getApproveAllUndoState(db);
       db.exec("COMMIT");
-      return { ok: true, approved: [], count: 0, canUndo: existingUndo.canUndo };
+      return {
+        ok: true,
+        approved: [],
+        count: 0,
+        skipped,
+        skippedCount: skipped.length,
+        canUndo: existingUndo.canUndo,
+      };
     }
     const decisions = loadDecisionsMap(db);
     const changed: UndoChangeEntry[] = [];
@@ -661,7 +811,7 @@ export function approveAllReady(
             }
           : null,
       });
-      upsert.run(c.row, at, packetSignature(c.company, c.role));
+      upsert.run(c.row, at, c.signature);
     }
     db.prepare(
       `INSERT INTO main.ready_approve_all_undo (id, stamped_at, changed_json)
@@ -675,6 +825,8 @@ export function approveAllReady(
       ok: true,
       approved: targets.map((c) => c.row),
       count: targets.length,
+      skipped,
+      skippedCount: skipped.length,
       canUndo: true,
       at,
     };
@@ -786,9 +938,25 @@ export function createReadyPacket(
          )`,
       )
       .get() as unknown as { max_row: number; max_ord: number };
-    const minAutoRow = Math.max((nextRowQuery.max_row ?? 0) + 1, seqRow?.next_row ?? 1);
+    // File-backed queue rows are reserved too, even when they have no saved decision yet,
+    // so a new packet never lands on one and hides it.
+    const fileRows = fileQueueRows(readReadyQueue(options.dataRoot));
+    const maxFileRow = fileRows.size > 0 ? Math.max(...fileRows) : 0;
+    const minAutoRow = Math.max(
+      (nextRowQuery.max_row ?? 0) + 1,
+      seqRow?.next_row ?? 1,
+      maxFileRow + 1,
+    );
     rowNum = input.row ?? minAutoRow;
     const sortOrder = (nextRowQuery.max_ord ?? 0) + 1;
+
+    if (input.row !== undefined && fileRows.has(rowNum)) {
+      throw new ReadyStoreError(
+        409,
+        "duplicate_row",
+        `Row ${rowNum} already holds a packet from the file queue.`,
+      );
+    }
 
     const existing = db
       .prepare("SELECT row_num FROM main.ready_packets WHERE row_num = ?")

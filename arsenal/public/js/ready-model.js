@@ -14,6 +14,8 @@
  * @property {number} ready
  * @property {number} approved
  * @property {number} pending
+ * @property {number} [approvable]
+ * @property {number} [incompletePending]
  * @property {number} held
  */
 
@@ -70,13 +72,22 @@ export function nextDecisionValue(current, clicked) {
 
 /**
  * Computes the Approve All button label, disabled state, and tooltip.
+ * The count is the number of undecided cards Approve All would approve, which
+ * leaves out cards that still need a cover letter.
  * @param {ReadyCounts} counts
  * @param {boolean} confirming
+ * @param {number} [confirmedCount] Approvable count captured when the confirm step started.
  * @returns {{ hidden: boolean; disabled: boolean; label: string; title: string; pending: number }}
  */
-export function approveAllButtonState(counts, confirming) {
+export function approveAllButtonState(counts, confirming, confirmedCount) {
   const ready = Math.max(0, Number(counts?.ready ?? 0));
   const pending = Math.max(0, Number(counts?.pending ?? 0));
+  const incomplete = Math.max(0, Number(counts?.incompletePending ?? 0));
+  const approvable = Math.max(0, Number(counts?.approvable ?? Math.max(0, pending - incomplete)));
+  const skipNote =
+    incomplete > 0
+      ? ` ${incomplete} ${incomplete === 1 ? "packet that still needs" : "packets that still need"} a cover letter ${incomplete === 1 ? "is" : "are"} skipped.`
+      : "";
   if (ready === 0) {
     return {
       hidden: true,
@@ -95,22 +106,50 @@ export function approveAllButtonState(counts, confirming) {
       pending: 0,
     };
   }
+  if (approvable === 0) {
+    return {
+      hidden: false,
+      disabled: true,
+      label: "None ready to approve",
+      title: `Every undecided packet still needs a cover letter.`,
+      pending: 0,
+    };
+  }
   if (confirming) {
+    const n =
+      confirmedCount !== undefined && confirmedCount >= 0
+        ? Math.min(approvable, confirmedCount)
+        : approvable;
     return {
       hidden: false,
       disabled: false,
-      label: `Click again to approve ${pending}`,
-      title: "Click again to confirm. Press Escape to cancel.",
-      pending,
+      label: `Click again to approve ${n}`,
+      title: `Click again to confirm. Press Escape to cancel.${skipNote}`,
+      pending: n,
     };
   }
   return {
     hidden: false,
     disabled: false,
-    label: `Approve All (${pending})`,
-    title: "Approve every undecided ready card. Skip and Hold stay as they are.",
-    pending,
+    label: `Approve All (${approvable})`,
+    title: `Approve every undecided ready card that has its cover letter. Skip and Hold stay as they are.${skipNote}`,
+    pending: approvable,
   };
+}
+
+/**
+ * Formats the status message after Approve All, including skipped incomplete packets.
+ * @param {number} approved
+ * @param {number} skipped
+ * @returns {string}
+ */
+export function formatApproveAllResult(approved, skipped) {
+  const a = Math.max(0, Number(approved) || 0);
+  const k = Math.max(0, Number(skipped) || 0);
+  if (a === 0 && k === 0) return "Nothing to approve.";
+  const base = `Approved ${a}.`;
+  if (k === 0) return base;
+  return `${base} Skipped ${k} that still ${k === 1 ? "needs" : "need"} a cover letter.`;
 }
 
 /**

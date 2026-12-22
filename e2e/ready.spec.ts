@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -32,6 +32,9 @@ async function startIsolatedReadyServer() {
   cpSync(join(demoDir, "data"), join(dataRoot, "data"), { recursive: true });
   cpSync(join(demoDir, "reports"), join(dataRoot, "reports"), { recursive: true });
 
+  // Demo output files so named cover letters count as present.
+  writeFileSync(join(dataRoot, "output", "northwind-cover.pdf"), "%PDF-1.4 demo");
+  writeFileSync(join(dataRoot, "output", "harbor-cover.pdf"), "%PDF-1.4 demo");
   const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
   syncApplications(wsDb.db, { dataRoot, engineDir, env: {} });
   const liveHub = createLiveHub();
@@ -136,7 +139,7 @@ test.describe("Ready to Send page", () => {
     }
   });
 
-  test("runs Approve All two-click confirm, selective Undo, and renders Career Costs cleanly on mobile", async ({
+  test("runs Approve All two-click confirm, skips the packet missing a cover letter, supports selective Undo, and renders Career Costs cleanly on mobile", async ({
     page,
   }) => {
     const harness = await startIsolatedReadyServer();
@@ -166,6 +169,16 @@ test.describe("Ready to Send page", () => {
           noCoverNote: "Recruiter outreach",
         }),
       );
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 3,
+          company: "Harbor Point Analytics",
+          role: "Implementation Specialist",
+          location: "Hybrid",
+          cover: "harbor-cover.pdf",
+        }),
+      );
       createReadyCost(
         harness.wsDb.db,
         readyCostCreateSchema.parse({
@@ -178,7 +191,7 @@ test.describe("Ready to Send page", () => {
       );
 
       await page.goto(`${harness.baseUrl}/#ready`);
-      await expect(page.locator(".ready-card")).toHaveCount(3); // 2 packet cards + 1 Career costs card
+      await expect(page.locator(".ready-card")).toHaveCount(4); // 3 packet cards + 1 Career costs card
       await expect(page.locator('.ready-card[data-row="2"]')).toContainText(
         "Cover letter still needed. Recruiter-sourced roles get one too.",
       );
@@ -191,19 +204,28 @@ test.describe("Ready to Send page", () => {
       await page.keyboard.press("Escape");
       await expect(approveAll).toHaveText("Approve All (2)");
 
-      // Confirm Approve All
+      // Confirm Approve All: row 2 still needs a cover letter, so it is skipped
       await approveAll.click();
       await approveAll.click();
+      await expect(page.locator("#ready-approve-note")).toHaveText(
+        "Approved 2. Skipped 1 that still needs a cover letter.",
+      );
       await expect(page.locator("#ready-kpi-approved")).toHaveText("2");
+      await expect(
+        page.locator('.ready-card[data-row="2"] button[data-decision="approve"]'),
+      ).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator('.ready-card[data-row="2"]')).toContainText(
+        "Cover letter still needed",
+      );
       await expect(page.locator(".ready-undo-link")).toBeVisible();
 
-      // Manually hold row 2, then Undo restores row 1 only
+      // Manually hold row 2, then Undo restores rows 1 and 3 only
       await page.locator('.ready-card[data-row="2"] button[data-decision="hold"]').click();
       await expect(page.locator("#ready-held-box")).toBeVisible();
 
       await page.locator(".ready-undo-link").click();
       await expect(page.locator("#ready-approve-note")).toContainText(
-        "Undid Approve All: 1 card put back. 1 changed since then kept.",
+        "Undid Approve All: 2 cards put back.",
       );
       await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
       await expect(page.locator("#ready-kpi-held")).toHaveText("1");

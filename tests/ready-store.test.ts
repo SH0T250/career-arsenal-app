@@ -26,6 +26,27 @@ import {
   undoApproveAll,
 } from "../arsenal/src/ready/store.ts";
 
+/** Saves a decision the way the UI does: bound to the packet currently on that row. */
+function decide(
+  db: Database,
+  row: number,
+  decision: "approve" | "skip" | "hold" | "clear",
+  options: { dataRoot?: string; now?: () => Date } = {},
+) {
+  const payload = getReadyPayload(db, options);
+  const card = [...payload.ready, ...payload.held].find((c) => c.row === row);
+  return saveReadyDecision(
+    db,
+    {
+      row,
+      decision,
+      packetId: card?.packetId ?? "missing",
+      signature: card?.signature ?? "missing",
+    },
+    options,
+  );
+}
+
 const dbs: Database[] = [];
 const dirs: string[] = [];
 
@@ -107,7 +128,10 @@ describe("ready schema helpers", () => {
 
   it("never inherits a stale decision when creating a new packet", () => {
     const db = openMemDb();
-    saveReadyDecision(db, { row: 1, decision: "approve" });
+    // A leftover decision row saved for a packet that is gone (legacy or orphaned).
+    db.prepare(
+      "INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig) VALUES (1, 'approve', '2026-12-01T00:00:00.000Z', '', 'old|sig')",
+    ).run();
     const created = createReadyPacket(
       db,
       readyPacketCreateSchema.parse({ company: "Fresh Co", role: "Engineer" }),
@@ -230,6 +254,7 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
         location: "Remote",
         pay: "$105k",
         fit: 4.1,
+        cover: "paper-lantern-cover.pdf",
       }),
       { now },
     );
@@ -246,7 +271,14 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
 
     // Hold card (103) is separated into held; 101 and 102 are ready & undecided
     const before = getReadyPayload(db, { now });
-    expect(before.counts).toEqual({ ready: 2, approved: 0, pending: 2, held: 1 });
+    expect(before.counts).toEqual({
+      ready: 2,
+      approved: 0,
+      pending: 2,
+      approvable: 2,
+      incompletePending: 0,
+      held: 1,
+    });
     expect(before.undoState).toEqual({ canUndo: false, count: 0 });
 
     // Approve All approves only 101 and 102; 103 stays on hold
@@ -259,7 +291,7 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 2 });
 
     // Manually change 101 to skip after Approve All
-    saveReadyDecision(db, { row: 101, decision: "skip" }, { now });
+    decide(db, 101, "skip", { now });
     expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 1 });
 
     // Undo restores 102 (untouched) and keeps 101 (manually changed)
@@ -275,7 +307,7 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     ]);
 
     // Clearing a row with defaultDecision="hold" keeps it cleared (stored as "none")
-    saveReadyDecision(db, { row: 103, decision: "clear" }, { now });
+    decide(db, 103, "clear", { now });
     const cleared = getReadyPayload(db, { now });
     expect(cleared.ready.map((c) => c.row)).toEqual([102, 103]);
   });
@@ -335,13 +367,21 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     deleteReadyPacket(db, { row: p1.row, version: p1.version, packetId: p1.packetId });
     const p2 = createReadyPacket(
       db,
-      readyPacketCreateSchema.parse({ company: "Beta Co", role: "Engineer" }),
+      readyPacketCreateSchema.parse({
+        company: "Beta Co",
+        role: "Engineer",
+        cover: "beta-cover.pdf",
+      }),
     );
     expect(p2.row).toBeGreaterThan(p1.row);
 
     const p3 = createReadyPacket(
       db,
-      readyPacketCreateSchema.parse({ company: "Gamma Co", role: "Analyst" }),
+      readyPacketCreateSchema.parse({
+        company: "Gamma Co",
+        role: "Analyst",
+        cover: "gamma-cover.pdf",
+      }),
     );
     const bulk = approveAllReady(db, { rows: [p2.row] });
     expect(bulk.approved).toEqual([p2.row]);

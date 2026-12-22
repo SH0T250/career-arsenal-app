@@ -82,7 +82,14 @@ describe("Ready to Send HTTP routes", () => {
     const body = JSON.parse(okRes.body);
     expect(body.ready).toEqual([]);
     expect(body.held).toEqual([]);
-    expect(body.counts).toEqual({ ready: 0, approved: 0, pending: 0, held: 0 });
+    expect(body.counts).toEqual({
+      ready: 0,
+      approved: 0,
+      pending: 0,
+      approvable: 0,
+      incompletePending: 0,
+      held: 0,
+    });
     expect(body.undoState).toEqual({ canUndo: false, count: 0 });
 
     const badQuery = await rawRequest(port, { path: "/api/ready?x=1" });
@@ -209,6 +216,7 @@ describe("Ready to Send HTTP routes", () => {
         pay: "$120k",
         fit: 4.5,
         applyUrl: "https://jobs.example.com/11",
+        cover: "northwind-cover.pdf",
       }),
     });
     expect(create1.status).toBe(201);
@@ -222,6 +230,7 @@ describe("Ready to Send HTTP routes", () => {
         company: "Paper Lantern Studio",
         role: "Product Analyst",
         fit: 3.9,
+        cover: "paper-lantern-cover.pdf",
       }),
     });
     expect(create2.status).toBe(201);
