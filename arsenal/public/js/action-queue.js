@@ -470,8 +470,8 @@ export function mountActionQueue(doc, options = {}) {
     section.hidden = routeUnavailable || !loaded;
     if (section.hidden) return;
 
-    const focusAnchor = pendingFocus ?? captureListFocus();
-    pendingFocus = null;
+    const focusAnchor = busy ? null : (pendingFocus ?? captureListFocus());
+    if (!busy) pendingFocus = null;
     const items = payload?.items ?? [];
     const doneItems = payload?.done ?? [];
     const open = isExpanded() || addFormOpen;
@@ -585,7 +585,6 @@ export function mountActionQueue(doc, options = {}) {
       if (destroyed) return;
       if (res.ok && out.ok) {
         showFeedback(out.label ? `${out.label}.` : done ? "Checked off." : "Restored.", false);
-        busy = false;
         await load();
         return;
       }
@@ -671,9 +670,10 @@ export function mountActionQueue(doc, options = {}) {
           addForm.reset();
           addFormOpen = false;
           showFeedback(`Added: ${out.item?.title ?? title}.`, false);
+          await load();
           busy = false;
           saveBtn.disabled = false;
-          await load();
+          render();
           addButton.focus({ preventScroll: true });
           return;
         }

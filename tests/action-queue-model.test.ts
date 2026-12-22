@@ -61,6 +61,9 @@ describe("action-queue-model", () => {
         0,
       ),
     ).toBe("A · B · C · 2 more");
+    expect(formatPeekSummary([{ title: "A" }, { title: "B" }, { title: "C" }], 0, 25)).toBe(
+      "A · B · C · 22 more",
+    );
   });
 
   it("clamps long details cleanly past the threshold", () => {

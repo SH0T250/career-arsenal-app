@@ -149,7 +149,7 @@ describe("SQLite action queue store", () => {
       /closed externally/i,
     );
     expect(() => setActionQueueItemDone(db, { id: "ext-1", done: true, version: 1 })).toThrow(
-      /closed externally/i,
+      expect.objectContaining({ status: 409, code: "already_closed" }),
     );
   });
 
