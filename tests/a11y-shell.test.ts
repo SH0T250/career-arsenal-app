@@ -46,7 +46,7 @@ describe("design shell accessibility", () => {
   });
 
   it("names the brand link and marks the decorative logo image", () => {
-    expect(html).toContain('aria-label="Career Arsenal, go to Overview"');
+    expect(html).toContain('aria-label="Career Arsenal, go to War Room"');
     for (const img of html.match(/<img\b[^>]*>/g) ?? []) {
       expect(img).toMatch(/\salt="[^"]*"/);
       expect(img).toMatch(/\swidth="\d+"/);

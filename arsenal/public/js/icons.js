@@ -11,12 +11,7 @@ export const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** @type {Readonly<Record<IconName, readonly string[]>>} */
 const ICON_PATHS = Object.freeze({
-  overview: [
-    "M4 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
-    "M13 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
-    "M13 13a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
-    "M4 17a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
-  ],
+  overview: ["M4 11l8-6.5 8 6.5v8.5H4z", "M10 19.5v-5h4v5"],
   applications: ["M8 6h12", "M8 12h12", "M8 18h12", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
   interviews: [
     "M7 3v3",

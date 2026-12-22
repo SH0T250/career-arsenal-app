@@ -1191,7 +1191,7 @@ export function mountLeads(doc, options = {}) {
     const header = el(doc, "header", "ld-header");
     const headerText = el(doc, "div", "ld-header-text");
     headerText.append(el(doc, "p", "page-eyebrow", "Inbox"));
-    const heading = el(doc, "h1", "page-heading", "Job leads");
+    const heading = el(doc, "h1", "page-heading", "Job Leads");
     heading.tabIndex = -1;
     headerText.append(
       heading,

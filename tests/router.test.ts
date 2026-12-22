@@ -13,11 +13,11 @@ import {
 describe("nav registry", () => {
   it("lists only the pages that exist: Overview, Applications, Interviews, Email sweep, Job leads, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
-      ["overview", "Overview"],
+      ["overview", "War Room"],
       ["applications", "Applications"],
       ["interviews", "Interviews"],
-      ["mail", "Email sweep"],
-      ["leads", "Job leads"],
+      ["mail", "Email Sweep"],
+      ["leads", "Job Leads"],
       ["profile", "Profile"],
       ["settings", "Settings"],
     ]);

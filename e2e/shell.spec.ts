@@ -47,7 +47,7 @@ test("loads at / and lands on #overview with the War Room ground and Mint accent
 }) => {
   await page.goto("/");
   await expect(page).toHaveURL(/\/#overview$/);
-  await expect(page).toHaveTitle("Overview | Career Arsenal");
+  await expect(page).toHaveTitle("War Room | Career Arsenal");
   const colors = await page.evaluate(() => ({
     body: getComputedStyle(document.body).backgroundColor,
     accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
@@ -222,16 +222,52 @@ test("header wraps cleanly at 320 px viewport with 32 px zoomed text", async ({ 
 test.describe("desktop 1280x800", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("shows the 84 px icon rail on the left", async ({ page }) => {
+  test("shows the 84 px icon rail on the left, under the full-width top bar", async ({ page }) => {
     await page.goto("/");
     const rail = page.locator("nav.rail");
     await expect(rail).toBeVisible();
     const box = await rail.boundingBox();
     expect(box).not.toBeNull();
     expect(box?.x).toBe(0);
-    expect(box?.y).toBe(0);
+    expect(box?.y).toBe(72);
     expect(box?.width).toBe(84);
-    expect(box?.height).toBe(800);
+    expect(box?.height).toBe(800 - 72);
+    const topbar = await page.locator("header.topbar").boundingBox();
+    expect(topbar?.x).toBe(0);
+    expect(topbar?.width).toBe(1280);
+    expect(topbar?.height).toBe(72);
+  });
+
+  test("shows only icons when collapsed and opens to 232 px with live labels on hover", async ({
+    page,
+  }) => {
+    await page.goto("/#mail");
+    const links = page.locator("nav.rail a");
+    await expect(links).toHaveText([
+      "War Room",
+      "Applications",
+      "Interviews",
+      "Email Sweep",
+      "Job Leads",
+      "Profile",
+      "Settings",
+    ]);
+    const mail = page.locator('.rail-link[data-page="mail"]');
+    const collapsed = await mail.boundingBox();
+    expect(collapsed?.width).toBe(46);
+    expect(collapsed?.height).toBe(46);
+    // Collapsed: the label sits past the 46 px button edge and is clipped.
+    const labelRight = await mail
+      .locator(".rail-label")
+      .evaluate((el) => el.getBoundingClientRect().right);
+    expect(labelRight).toBeGreaterThan((collapsed?.x ?? 0) + 46);
+    await expect(mail).toHaveCSS("overflow", "hidden");
+
+    await page.locator("nav.rail").hover();
+    await expect.poll(async () => (await page.locator("nav.rail").boundingBox())?.width).toBe(232);
+    await expect.poll(async () => (await mail.boundingBox())?.width).toBeGreaterThan(180);
+    await expect(mail.locator(".rail-label")).toBeVisible();
+    await expect(mail).toHaveCSS("flex-direction", "row");
   });
 });
 
@@ -246,9 +282,24 @@ test.describe("mobile 390x844", () => {
     expect(box).not.toBeNull();
     expect(box?.x).toBe(0);
     expect(box?.width).toBe(390);
-    expect(box?.height).toBe(64);
+    expect(box?.height).toBe(71);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
     await expect(page.locator(".rail-link")).toHaveCount(7);
+    // Every dock label is fully visible and centered: no ellipsis, no clipping.
+    for (const label of await page.locator(".rail-label").all()) {
+      await expect(label).toHaveCSS("text-align", "center");
+      const clipped = await label.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(clipped).toBe(false);
+    }
+    await expect(page.locator(".rail-label")).toHaveText([
+      "War Room",
+      "Applications",
+      "Interviews",
+      "Email Sweep",
+      "Job Leads",
+      "Profile",
+      "Settings",
+    ]);
     await expect(page.locator(".rail-link").first()).toBeVisible();
     await expect(page.locator(".rail-link").nth(1)).toBeVisible();
     await expect(page.locator(".rail-link").nth(2)).toBeVisible();
@@ -266,7 +317,7 @@ test.describe("the 900 px breakpoint", () => {
     const box = await page.locator("nav.rail").boundingBox();
     expect(box?.x).toBe(0);
     expect(box?.width).toBe(900);
-    expect(box?.height).toBe(64);
+    expect(box?.height).toBe(71);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(800);
   });
 
@@ -275,9 +326,9 @@ test.describe("the 900 px breakpoint", () => {
     await page.goto("/");
     const box = await page.locator("nav.rail").boundingBox();
     expect(box?.x).toBe(0);
-    expect(box?.y).toBe(0);
+    expect(box?.y).toBe(72);
     expect(box?.width).toBe(84);
-    expect(box?.height).toBe(800);
+    expect(box?.height).toBe(800 - 72);
   });
 });
 
@@ -297,9 +348,10 @@ test.describe("motion", () => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("/");
     const all = await durations(page);
-    // The link transitions its background color and its text color.
-    expect(all).toHaveLength(2);
-    for (const seconds of all) expect(seconds).toBeCloseTo(0.15, 5);
+    // The link transitions its width, border color, text color and background color.
+    expect(all).toHaveLength(4);
+    // Width opens over 260 ms like the live rail; the color changes take 150 ms.
+    expect(all.map((s) => Math.round(s * 1000)).sort()).toEqual([150, 150, 150, 260]);
   });
 
   test("every transition all but stops when the system asks for reduced motion", async ({
@@ -315,25 +367,25 @@ test.describe("motion", () => {
       .locator(".rail-link")
       .first()
       .evaluate((link) => getComputedStyle(link).transitionProperty.split(",").length);
-    expect(properties).toBe(2);
+    expect(properties).toBe(4);
   });
 });
 
-test("lists only Overview, Applications, Interviews, Email sweep, Job leads, Profile, and Settings and sends unknown hashes back to Overview", async ({
+test("lists only War Room, Applications, Interviews, Email Sweep, Job Leads, Profile, and Settings and sends unknown hashes back to Overview", async ({
   page,
 }) => {
   await page.goto("/");
   const links = page.locator("nav.rail a");
   await expect(links).toHaveCount(7);
-  await expect(links.nth(0)).toHaveText("Overview");
+  await expect(links.nth(0)).toHaveText("War Room");
   await expect(links.nth(0)).toHaveAttribute("href", "#overview");
   await expect(links.nth(1)).toHaveText("Applications");
   await expect(links.nth(1)).toHaveAttribute("href", "#applications");
   await expect(links.nth(2)).toHaveText("Interviews");
   await expect(links.nth(2)).toHaveAttribute("href", "#interviews");
-  await expect(links.nth(3)).toHaveText("Email sweep");
+  await expect(links.nth(3)).toHaveText("Email Sweep");
   await expect(links.nth(3)).toHaveAttribute("href", "#mail");
-  await expect(links.nth(4)).toHaveText("Job leads");
+  await expect(links.nth(4)).toHaveText("Job Leads");
   await expect(links.nth(4)).toHaveAttribute("href", "#leads");
   await expect(links.nth(5)).toHaveText("Profile");
   await expect(links.nth(5)).toHaveAttribute("href", "#profile");

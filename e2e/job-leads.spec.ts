@@ -133,7 +133,7 @@ test("navigates to Job leads, adds, triages, filters, configures region, and del
     await page.goto(srv.url);
     await page.locator('.rail-link[data-page="leads"]').click();
     await expect(page).toHaveURL(/#leads$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Job leads" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Job Leads" })).toBeVisible();
 
     // Add a new posting through the modal
     await page.getByRole("button", { name: "Add lead" }).click();
@@ -233,7 +233,7 @@ test("mobile 390px bottom dock and Job leads page render with zero horizontal ov
     );
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${srv.url}/#leads`);
-    await expect(page.getByRole("heading", { level: 1, name: "Job leads" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Job Leads" })).toBeVisible();
     await expect(page.locator(".rail-link")).toHaveCount(7);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

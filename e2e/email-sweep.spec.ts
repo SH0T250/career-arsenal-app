@@ -155,7 +155,7 @@ test.describe("War Room Email sweep page", () => {
       );
 
       await page.goto(`${harness.baseUrl}/#mail`);
-      await expect(page.getByRole("heading", { level: 1, name: "Email sweep" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Email Sweep" })).toBeVisible();
       await expect(page.locator(".mail-kpi")).toHaveCount(4);
       await expect(page.locator(".mail-tab")).toHaveCount(5);
 

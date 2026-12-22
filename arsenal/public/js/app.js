@@ -363,6 +363,23 @@ function route() {
   }
   pageTitle.textContent = label;
   document.title = `${label} | Career Arsenal`;
+  revealCurrentDockLink();
+}
+
+/**
+ * On the phone bottom dock the nav scrolls sideways. Keep the current page's
+ * link in view, the way the live dashboard dock does.
+ */
+function revealCurrentDockLink() {
+  const currentLink = navList.querySelector('a[aria-current="page"]');
+  const rail = navList.parentElement;
+  if (!(currentLink instanceof HTMLElement) || !rail) return;
+  if (rail.scrollWidth <= rail.clientWidth) return;
+  const linkBox = currentLink.getBoundingClientRect();
+  const railBox = rail.getBoundingClientRect();
+  if (linkBox.left < railBox.left || linkBox.right > railBox.right) {
+    rail.scrollLeft += linkBox.left - railBox.left - (railBox.width - linkBox.width) / 2;
+  }
 }
 
 // Guard app-owned sidebar/dock link clicks BEFORE the hash changes so a

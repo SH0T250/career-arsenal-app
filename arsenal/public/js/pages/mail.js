@@ -160,7 +160,7 @@ export function mountMail(doc, options = {}) {
   // Header
   const header = el(doc, "header", "mail-header");
   const headerCopy = el(doc, "div", "mail-header-copy");
-  const titleEl = el(doc, "h1", "mail-title", "Email sweep");
+  const titleEl = el(doc, "h1", "mail-title", "Email Sweep");
   titleEl.id = "mail-page-title";
   const subtitleEl = el(doc, "p", "mail-subtitle", "Loading email sweep log...");
   headerCopy.append(titleEl, subtitleEl);

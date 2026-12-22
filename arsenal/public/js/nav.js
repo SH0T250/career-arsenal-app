@@ -17,11 +17,11 @@
 
 /** @type {readonly Readonly<NavItem>[]} */
 export const NAV_ITEMS = Object.freeze([
-  Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
+  Object.freeze({ id: "overview", label: "War Room", icon: "overview" }),
   Object.freeze({ id: "applications", label: "Applications", icon: "applications" }),
   Object.freeze({ id: "interviews", label: "Interviews", icon: "interviews" }),
-  Object.freeze({ id: "mail", label: "Email sweep", icon: "mail" }),
-  Object.freeze({ id: "leads", label: "Job leads", icon: "leads" }),
+  Object.freeze({ id: "mail", label: "Email Sweep", icon: "mail" }),
+  Object.freeze({ id: "leads", label: "Job Leads", icon: "leads" }),
   Object.freeze({ id: "profile", label: "Profile", icon: "profile" }),
   Object.freeze({ id: "settings", label: "Settings", icon: "settings" }),
 ]);
