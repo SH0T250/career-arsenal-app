@@ -29,6 +29,11 @@ import type { LiveHub } from "./events.ts";
 import { DASHBOARD_HEADER, isSameOrigin } from "./security.ts";
 
 export const MAX_READY_BODY_BYTES = 16_384;
+/**
+ * Approve All sends the reviewed packets with their 64 character signatures, about 100 bytes each,
+ * so it gets a larger cap that still bounds the request (enough for several thousand packets).
+ */
+export const MAX_READY_APPROVE_ALL_BODY_BYTES = 512 * 1024;
 
 export interface ReadyRoutesOptions {
   db: Database;
@@ -122,7 +127,7 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
   const approveAllHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     assertWriteRequest(req);
-    const rawBody = await readJson(req, MAX_READY_BODY_BYTES).catch((err: unknown) => {
+    const rawBody = await readJson(req, MAX_READY_APPROVE_ALL_BODY_BYTES).catch((err: unknown) => {
       if (err instanceof HttpError && err.code === "empty_body") return {};
       throw err;
     });

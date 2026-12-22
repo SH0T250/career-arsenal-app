@@ -141,8 +141,9 @@ function packetSignature(input: SignatureInput): string {
         norm(input.role),
         input.applyUrl.trim(),
         norm(input.location),
-        norm(input.resume),
-        norm(input.cover),
+        // File names stay case-sensitive, because A.pdf and a.pdf can be different files.
+        input.resume.trim(),
+        input.cover.trim(),
         // Posting ids are case-sensitive and kept whole.
         input.postingId.trim(),
       ]),
@@ -400,7 +401,9 @@ function loadFilePackets(
     const location = capText(p.location, 80);
     const resumeRef = buildFileRef(p.resume, existsFn);
     const coverRef = buildFileRef(coverInfo.cover, existsFn);
-    const postingRaw = p.postingId ?? p.jobId ?? p.id;
+    const postingRaw = [p.postingId, p.jobId, p.id].find(
+      (v) => (typeof v === "string" && v.trim() !== "") || typeof v === "number",
+    );
     const sig = packetSignature({
       source: "file",
       packetId: `file-${row}`,
@@ -411,7 +414,11 @@ function loadFilePackets(
       resume: resumeRef?.name ?? "",
       cover: coverRef?.name ?? "",
       postingId:
-        typeof postingRaw === "string" || typeof postingRaw === "number" ? String(postingRaw) : "",
+        typeof postingRaw === "string"
+          ? postingRaw
+          : typeof postingRaw === "number"
+            ? String(postingRaw)
+            : "",
     });
     const saved = decisions.get(row);
     const defDec = typeof p.defaultDecision === "string" ? p.defaultDecision : "";

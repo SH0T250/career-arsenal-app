@@ -504,3 +504,52 @@ describe("ready regressions: review follow-up", () => {
     ]);
   });
 });
+
+describe("ready regressions: large Approve All requests from the page", () => {
+  it("approves more than 200 packets sent in the page format with signatures", async () => {
+    const root = makeTempRoot();
+    writeFileSync(join(root, "output", "demo-cover.pdf"), "%PDF-1.4 demo");
+    const { db, port } = await startReadyServer(root);
+    for (let i = 1; i <= 250; i++) {
+      createReadyPacket(
+        db,
+        readyPacketCreateSchema.parse({
+          company: "Demo Company " + i,
+          role: "Analyst",
+          cover: "demo-cover.pdf",
+        }),
+      );
+    }
+    const payload = getReadyPayload(db, { dataRoot: root });
+    const packets = payload.ready.map((c) => ({ row: c.row, signature: c.signature }));
+    const eligible = payload.ready.map((c) => c.row);
+    const body = JSON.stringify({ packets, eligible });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(16_384);
+
+    const res = await rawRequest(port, {
+      method: "POST",
+      path: "/api/ready/approve-all",
+      headers: writeHeaders(port),
+      body,
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, count: 250, skippedCount: 0 });
+  });
+
+  it("keeps cover file names case-sensitive in signatures and falls back past an empty posting id", () => {
+    const db = openMemDb();
+    const root = makeTempRoot();
+    const base = { row: 1, company: "Northwind Labs", role: "Platform Engineer" };
+    writeQueue(root, [{ ...base, cover: "Cover.pdf" }]);
+    const upper = cardOn(db, 1, root).signature;
+    writeQueue(root, [{ ...base, cover: "cover.pdf" }]);
+    const lower = cardOn(db, 1, root).signature;
+    expect(upper).not.toBe(lower);
+
+    writeQueue(root, [{ ...base, postingId: "", jobId: "J1" }]);
+    const j1 = cardOn(db, 1, root).signature;
+    writeQueue(root, [{ ...base, postingId: "", jobId: "J2" }]);
+    const j2 = cardOn(db, 1, root).signature;
+    expect(j1).not.toBe(j2);
+  });
+});
