@@ -135,6 +135,8 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
       const result = approveAllReady(options.db, {
         ...storeOptions(),
         ...(parsed.data.rows !== undefined ? { rows: parsed.data.rows } : {}),
+        ...(parsed.data.packets !== undefined ? { packets: parsed.data.packets } : {}),
+        ...(parsed.data.eligible !== undefined ? { eligible: parsed.data.eligible } : {}),
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, result);

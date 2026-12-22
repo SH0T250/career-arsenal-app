@@ -374,3 +374,133 @@ describe("ready regressions: Approve All skips incomplete packets", () => {
     expect(cardOn(db, incomplete.row, root).decision).toBe("");
   });
 });
+
+describe("ready regressions: review follow-up", () => {
+  it("accepts decisions for file packets with very long apply links", async () => {
+    const root = makeTempRoot();
+    const longUrl = "https://jobs.example.com/apply?ref=" + "a".repeat(3000);
+    writeQueue(root, [
+      { row: 1, company: "Northwind Labs", role: "Platform Engineer", applyUrl: longUrl },
+    ]);
+    const { db, port } = await startReadyServer(root);
+    const card = cardOn(db, 1, root);
+    expect(card.signature).toMatch(/^[0-9a-f]{64}$/);
+    const res = await rawRequest(port, {
+      method: "POST",
+      path: "/api/ready/decision",
+      headers: writeHeaders(port),
+      body: JSON.stringify({
+        row: 1,
+        decision: "approve",
+        packetId: card.packetId,
+        signature: card.signature,
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(cardOn(db, 1, root).decision).toBe("approve");
+  });
+
+  it("keeps posting ids case-sensitive and whole", () => {
+    const db = openMemDb();
+    const root = makeTempRoot();
+    const base = {
+      row: 2,
+      company: "Northwind Labs",
+      role: "Platform Engineer",
+      applyUrl: "https://jobs.example.com/northwind",
+    };
+    writeQueue(root, [{ ...base, postingId: "ReqA" }]);
+    const upper = cardOn(db, 2, root).signature;
+    writeQueue(root, [{ ...base, postingId: "Reqa" }]);
+    const lower = cardOn(db, 2, root).signature;
+    const prefix = "x".repeat(150);
+    writeQueue(root, [{ ...base, postingId: prefix + "1" }]);
+    const longA = cardOn(db, 2, root).signature;
+    writeQueue(root, [{ ...base, postingId: prefix + "2" }]);
+    const longB = cardOn(db, 2, root).signature;
+    expect(upper).not.toBe(lower);
+    expect(longA).not.toBe(longB);
+  });
+
+  it("treats a folder named like a cover letter as a missing file", () => {
+    const db = openMemDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "output", "folder-cover.pdf"));
+    writeQueue(root, [
+      { row: 1, company: "Northwind Labs", role: "Platform Engineer", cover: "folder-cover.pdf" },
+    ]);
+    const card = cardOn(db, 1, root);
+    expect(card.cover?.exists).toBe(false);
+    expect(card.needsCover).toBe(true);
+    expect(approveAllReady(db, { dataRoot: root }).count).toBe(0);
+  });
+
+  it("never bulk approves a packet that became approvable or was replaced after confirming", async () => {
+    const root = makeTempRoot();
+    writeFileSync(join(root, "output", "northwind-cover.pdf"), "%PDF-1.4 demo");
+    writeQueue(root, [
+      {
+        row: 1,
+        company: "Northwind Labs",
+        role: "Platform Engineer",
+        cover: "northwind-cover.pdf",
+      },
+      {
+        row: 2,
+        company: "Paper Lantern Studio",
+        role: "Product Analyst",
+        cover: "paper-lantern-cover.pdf",
+      },
+      {
+        row: 3,
+        company: "Cedar Ridge Systems",
+        role: "Solutions Analyst",
+        cover: "northwind-cover.pdf",
+      },
+    ]);
+    const { db, port } = await startReadyServer(root);
+    const before = getReadyPayload(db, { dataRoot: root });
+    const reviewed = before.ready.map((x) => ({ row: x.row, signature: x.signature }));
+    const eligible = before.ready.filter((x) => !x.needsCover).map((x) => x.row);
+    expect(eligible).toEqual([1, 3]);
+
+    // Between the two clicks: row 2's cover file appears, and row 3 is replaced by another posting.
+    writeFileSync(join(root, "output", "paper-lantern-cover.pdf"), "%PDF-1.4 demo");
+    writeQueue(root, [
+      {
+        row: 1,
+        company: "Northwind Labs",
+        role: "Platform Engineer",
+        cover: "northwind-cover.pdf",
+      },
+      {
+        row: 2,
+        company: "Paper Lantern Studio",
+        role: "Product Analyst",
+        cover: "paper-lantern-cover.pdf",
+      },
+      {
+        row: 3,
+        company: "Cedar Ridge Systems",
+        role: "Solutions Analyst",
+        applyUrl: "https://jobs.example.com/cedar/new-req",
+        cover: "northwind-cover.pdf",
+      },
+    ]);
+
+    const res = await rawRequest(port, {
+      method: "POST",
+      path: "/api/ready/approve-all",
+      headers: writeHeaders(port),
+      body: JSON.stringify({ packets: reviewed, eligible }),
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, approved: [1], count: 1 });
+    const after = getReadyPayload(db, { dataRoot: root });
+    expect(after.ready.map((x) => [x.row, x.decision])).toEqual([
+      [1, "approve"],
+      [2, ""],
+      [3, ""],
+    ]);
+  });
+});

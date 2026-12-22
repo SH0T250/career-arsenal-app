@@ -299,6 +299,19 @@ export const readyApproveAllSchema = z
   .object({
     // No fixed row cap: the request body byte cap bounds the list, and the update runs in one transaction.
     rows: z.array(z.number().int().min(1)).optional(),
+    /** Packets the user reviewed, with their signatures, so replaced packets are never bulk approved. */
+    packets: z
+      .array(
+        z
+          .object({
+            row: z.number().int().min(1),
+            signature: z.string().min(1).max(128),
+          })
+          .strict(),
+      )
+      .optional(),
+    /** Rows that were approvable when the confirm step started. */
+    eligible: z.array(z.number().int().min(1)).optional(),
   })
   .strict();
 
@@ -314,7 +327,7 @@ export const readyDecisionSchema = z
     signature: z
       .string()
       .min(1, "Packet signature is required.")
-      .max(2000, "Packet signature is too long."),
+      .max(128, "Packet signature is too long."),
   })
   .strict();
 

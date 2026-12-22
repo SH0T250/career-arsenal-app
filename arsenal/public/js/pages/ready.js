@@ -510,7 +510,10 @@ export function mountReady(doc) {
   let lastPayload = null;
   let confirmingApproveAll = false;
   /** @type {number[]} */
-  let confirmApproveRows = [];
+  /** @type {{ row: number; signature: string }[]} */
+  let confirmApprovePackets = [];
+  /** @type {number[]} */
+  let confirmEligibleRows = [];
   let confirmApprovable = 0;
   /** @type {number | null} */
   let confirmTimer = null;
@@ -564,7 +567,8 @@ export function mountReady(doc) {
   function cancelApproveConfirm() {
     if (!confirmingApproveAll) return;
     confirmingApproveAll = false;
-    confirmApproveRows = [];
+    confirmApprovePackets = [];
+    confirmEligibleRows = [];
     confirmApprovable = 0;
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
@@ -680,9 +684,11 @@ export function mountReady(doc) {
     if (!confirmingApproveAll) {
       confirmingApproveAll = true;
       // Send every reviewed row; the server approves the complete ones and skips the rest.
-      confirmApproveRows = lastPayload.ready
-        .filter((c) => c.decision !== "approve")
-        .map((c) => c.row);
+      // Only packets that are approvable right now, bound to the signature shown on screen.
+      const pendingNow = lastPayload.ready.filter((c) => c.decision !== "approve");
+      // Every reviewed pending packet, bound to its signature, plus which of them were approvable.
+      confirmApprovePackets = pendingNow.map((c) => ({ row: c.row, signature: c.signature }));
+      confirmEligibleRows = pendingNow.filter((c) => !c.needsCover).map((c) => c.row);
       confirmApprovable = approvable;
       setApproveNote(
         lastPayload.counts.incompletePending > 0
@@ -697,9 +703,11 @@ export function mountReady(doc) {
       }, 6000);
       return;
     }
-    const rowsToApprove = [...confirmApproveRows];
+    const packetsToApprove = [...confirmApprovePackets];
+    const eligibleRows = [...confirmEligibleRows];
     confirmingApproveAll = false;
-    confirmApproveRows = [];
+    confirmApprovePackets = [];
+    confirmEligibleRows = [];
     confirmApprovable = 0;
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
@@ -707,7 +715,10 @@ export function mountReady(doc) {
     }
     approveAllBtn.disabled = true;
     try {
-      const res = await apiWrite("/api/ready/approve-all", "POST", { rows: rowsToApprove });
+      const res = await apiWrite("/api/ready/approve-all", "POST", {
+        packets: packetsToApprove,
+        eligible: eligibleRows,
+      });
       const out =
         /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; error?: unknown }} */ (
           await res.json().catch(() => ({}))
@@ -1255,7 +1266,8 @@ export function mountReady(doc) {
       if (destroyed || seq !== loadSeq) return;
       lastPayload = null;
       confirmingApproveAll = false;
-      confirmApproveRows = [];
+      confirmApprovePackets = [];
+      confirmEligibleRows = [];
       confirmApprovable = 0;
       approveAllBtn.disabled = true;
       approveAllBtn.hidden = true;

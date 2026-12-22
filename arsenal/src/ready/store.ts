@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Database } from "../db/database.ts";
 import {
@@ -130,18 +130,24 @@ interface SignatureInput {
  */
 function packetSignature(input: SignatureInput): string {
   const norm = (v: string): string => v.trim().toLowerCase();
-  return JSON.stringify([
-    "v2",
-    input.source,
-    input.packetId,
-    norm(input.company),
-    norm(input.role),
-    input.applyUrl.trim(),
-    norm(input.location),
-    norm(input.resume),
-    norm(input.cover),
-    norm(input.postingId),
-  ]);
+  // A fixed-length digest, so even very long apply links or posting ids always fit the request limit.
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "v2",
+        input.source,
+        input.packetId,
+        norm(input.company),
+        norm(input.role),
+        input.applyUrl.trim(),
+        norm(input.location),
+        norm(input.resume),
+        norm(input.cover),
+        // Posting ids are case-sensitive and kept whole.
+        input.postingId.trim(),
+      ]),
+    )
+    .digest("hex");
 }
 
 /** A named cover letter whose file is not in output/ counts as still needed. */
@@ -233,7 +239,7 @@ function makeOutputExistsChecker(dataRoot?: string): (safeName: string) => boole
     if (!clean) return false;
     try {
       const target = realpathSync(join(realOut, clean));
-      return target.startsWith(realOut + sep);
+      return target.startsWith(realOut + sep) && statSync(target).isFile();
     } catch {
       return false;
     }
@@ -405,9 +411,7 @@ function loadFilePackets(
       resume: resumeRef?.name ?? "",
       cover: coverRef?.name ?? "",
       postingId:
-        typeof postingRaw === "string" || typeof postingRaw === "number"
-          ? capText(postingRaw, 120)
-          : "",
+        typeof postingRaw === "string" || typeof postingRaw === "number" ? String(postingRaw) : "",
     });
     const saved = decisions.get(row);
     const defDec = typeof p.defaultDecision === "string" ? p.defaultDecision : "";
@@ -754,7 +758,11 @@ export function saveReadyDecision(
 
 export function approveAllReady(
   db: Database,
-  options: ReadyStoreOptions & { rows?: readonly number[] } = {},
+  options: ReadyStoreOptions & {
+    rows?: readonly number[];
+    packets?: readonly { row: number; signature: string }[];
+    eligible?: readonly number[];
+  } = {},
 ): {
   ok: true;
   approved: number[];
@@ -769,12 +777,23 @@ export function approveAllReady(
   db.exec("BEGIN IMMEDIATE");
   try {
     const payload = getReadyPayload(db, options);
+    // When the page sends the reviewed packets, a row only counts if it still holds the same packet.
+    const reviewed = options.packets
+      ? new Map(options.packets.map((x) => [x.row, x.signature] as const))
+      : null;
     const pending = payload.ready.filter(
-      (c) => c.decision !== "approve" && (allowedRows === null || allowedRows.has(c.row)),
+      (c) =>
+        c.decision !== "approve" &&
+        (allowedRows === null || allowedRows.has(c.row)) &&
+        (reviewed === null || reviewed.get(c.row) === c.signature),
     );
     // Packets that still need a cover letter, or whose cover file is missing, are never bulk approved.
-    const targets = pending.filter((c) => !isIncompletePacket(c));
-    const skipped = pending.filter((c) => isIncompletePacket(c)).map((c) => c.row);
+    // eligible lists the rows that were approvable when the user started confirming.
+    const eligible = options.eligible ? new Set(options.eligible) : null;
+    const canApprove = (c: ReadyPacketCard): boolean =>
+      !isIncompletePacket(c) && (eligible === null || eligible.has(c.row));
+    const targets = pending.filter(canApprove);
+    const skipped = pending.filter((c) => !canApprove(c)).map((c) => c.row);
     if (targets.length === 0) {
       const existingUndo = getApproveAllUndoState(db);
       db.exec("COMMIT");
