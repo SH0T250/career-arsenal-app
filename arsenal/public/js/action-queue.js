@@ -303,10 +303,22 @@ export function mountActionQueue(doc, options = {}) {
   }
 
   /**
+   * True when keyboard focus is nowhere in particular (on the page body), which
+   * happens when a redraw or a disabled button dropped it. If the user moved
+   * focus to another control while a save was pending, it must stay there.
+   * @returns {boolean}
+   */
+  function focusIsUnclaimed() {
+    const active = doc.activeElement;
+    return !active || active === doc.body || active === doc.documentElement;
+  }
+
+  /**
    * @param {FocusAnchor | null} anchor
    */
   function restoreListFocus(anchor) {
     if (!anchor) return;
+    if (!focusIsUnclaimed()) return;
     const attr = `data-aq-${anchor.kind}`;
     const container = anchor.kind === "restore" ? doneList : openList;
     const candidates = [...container.querySelectorAll(`[${attr}]`)].filter(
@@ -674,7 +686,10 @@ export function mountActionQueue(doc, options = {}) {
           busy = false;
           saveBtn.disabled = false;
           render();
-          addButton.focus({ preventScroll: true });
+          // Put focus back on + Add unless the user already moved it elsewhere.
+          if (focusIsUnclaimed() || section.contains(doc.activeElement)) {
+            addButton.focus({ preventScroll: true });
+          }
           return;
         }
         formError.textContent = out.message ?? "Could not add item.";
