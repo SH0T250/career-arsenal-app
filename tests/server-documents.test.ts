@@ -59,7 +59,11 @@ async function createTestServer(
   if (opts.configured !== false) {
     writeRel(dataRoot, "config/profile.yml", "packet_mirror:\n  dir: packets\n");
     writeRel(dataRoot, "packets/Northwind Labs/cv-001-northwind.pdf", "%PDF-1.4 demo resume");
-    writeRel(dataRoot, "packets/Northwind Labs/001-northwind-labs-2026-11-03.md", "# Report\n");
+    writeRel(
+      dataRoot,
+      "packets/Northwind Labs/001-northwind-labs-2026-11-03.md",
+      "# Evaluation Report\n",
+    );
     writeRel(dataRoot, "packets/Northwind Labs/notes.docx", "PK-fake-docx");
     writeRel(dataRoot, "packets/Northwind Labs/bad.html", "<script>alert(1)</script>");
     try {

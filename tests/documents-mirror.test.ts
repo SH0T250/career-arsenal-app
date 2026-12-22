@@ -700,4 +700,91 @@ describe("mirror config, SHA-256 skip, sync promote/demote, and symlink confinem
     expect(classifyDocumentFile("024-zep-cover-david-gitman-2026-11-07.pdf").kind).toBe("cover");
     expect(classifyDocumentFile("001-acme-jd.md").kind).toBe("jd");
   });
+
+  function firstSyncRow(): TrackerRowForMirror {
+    return {
+      id: "1",
+      num: 1,
+      date: "2026-12-20",
+      appliedDate: "2026-12-21",
+      company: "Acme Corp",
+      via: "Direct",
+      role: "Ops Lead",
+      url: "",
+      statusRaw: "Applied",
+      statusId: "applied",
+      statusLabel: "Applied",
+      reportNumbers: '["1"]',
+      reportFile: "reports/001-acme-2026-12-20.md",
+      reportLink: null,
+      reportTarget: null,
+    };
+  }
+
+  function readMirrorState(root: string): Record<string, string> {
+    const p = join(root, ".packet-mirror-state.json");
+    return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as Record<string, string>) : {};
+  }
+
+  it("adopts a pre-existing untracked mirror file that already matches the source on first sync", async () => {
+    const root = makeTempDir("arsenal-doc-first-match-");
+    const mirror = join(root, "packets");
+    mkdirSync(mirror, { recursive: true });
+    writeRel(root, "config/profile.yml", "packet_mirror:\n  dir: packets\n");
+    writeRel(root, "output/cv-001-acme.pdf", "%PDF-1.4 engine resume v1");
+    writeRel(root, "reports/001-acme-2026-12-20.md", "# Report 1");
+    // Mirror folder already holds an identical copy from before state tracking existed.
+    const localCv = writeRel(mirror, "Acme Corp/cv-001-acme.pdf", "%PDF-1.4 engine resume v1");
+    const row = firstSyncRow();
+
+    const first = await syncPackets({ dataRoot: root, tracker: [row] });
+    expect(first.ok).toBe(true);
+    expect(first.errors).toEqual([]);
+    expect(first.actions.some((a) => a.includes("cv-001-acme.pdf"))).toBe(false);
+    expect(readFileSync(localCv, "utf8")).toBe("%PDF-1.4 engine resume v1");
+    expect(readMirrorState(root)["Acme Corp/cv-001-acme.pdf"]).toMatch(/^[a-f0-9]{64}$/);
+
+    // Later engine updates flow cleanly because the file is now tracked.
+    writeRel(root, "output/cv-001-acme.pdf", "%PDF-1.4 engine resume v2");
+    const second = await syncPackets({ dataRoot: root, tracker: [row] });
+    expect(second.ok).toBe(true);
+    expect(second.actions).toContain("update -> Acme Corp/cv-001-acme.pdf");
+    expect(readFileSync(localCv, "utf8")).toBe("%PDF-1.4 engine resume v2");
+  });
+
+  it("keeps a pre-existing untracked mirror file that differs from the source and reports CONFLICT", async () => {
+    const root = makeTempDir("arsenal-doc-first-differ-");
+    const mirror = join(root, "packets");
+    mkdirSync(mirror, { recursive: true });
+    writeRel(root, "config/profile.yml", "packet_mirror:\n  dir: packets\n");
+    writeRel(root, "output/cv-001-acme.pdf", "%PDF-1.4 engine resume");
+    writeRel(root, "reports/001-acme-2026-12-20.md", "# Report 1");
+    // Hand-edited or older copy already in the mirror folder, with no saved hash.
+    const localCv = writeRel(
+      mirror,
+      "Acme Corp/cv-001-acme.pdf",
+      "%PDF-1.4 USER EDITED BEFORE TRACKING",
+    );
+    const row = firstSyncRow();
+
+    const first = await syncPackets({ dataRoot: root, tracker: [row] });
+    expect(first.ok).toBe(false);
+    expect(
+      first.errors.some((e) => e.startsWith("CONFLICT") && e.includes("Acme Corp/cv-001-acme.pdf")),
+    ).toBe(true);
+    expect(readFileSync(localCv, "utf8")).toBe("%PDF-1.4 USER EDITED BEFORE TRACKING");
+    expect(readMirrorState(root)["Acme Corp/cv-001-acme.pdf"]).toBeUndefined();
+
+    // Repeated syncs keep protecting the local file instead of overwriting it later.
+    const again = await syncPackets({ dataRoot: root, tracker: [row] });
+    expect(again.ok).toBe(false);
+    expect(again.errors.some((e) => e.includes("CONFLICT"))).toBe(true);
+    expect(readFileSync(localCv, "utf8")).toBe("%PDF-1.4 USER EDITED BEFORE TRACKING");
+
+    // Once the user resolves it by matching the source, the file is adopted.
+    writeFileSync(localCv, "%PDF-1.4 engine resume");
+    const resolved = await syncPackets({ dataRoot: root, tracker: [row] });
+    expect(resolved.ok).toBe(true);
+    expect(readMirrorState(root)["Acme Corp/cv-001-acme.pdf"]).toMatch(/^[a-f0-9]{64}$/);
+  });
 });

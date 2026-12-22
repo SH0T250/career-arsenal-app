@@ -1057,6 +1057,7 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 - **Symlink and junction confinement**: every read, stream, sync, and Explorer open call resolves `realpath` and verifies device/inode containment (`isInsideByIdentity`) inside the configured mirror root, blocking `..` traversal, absolute paths, NUL bytes, and symlinks or Windows junctions pointing outside the mirror folder.
 - **No shell injection**: Windows folder and file opens pass the confined path via argv or an environment variable with `shell: false`, never interpolating paths into a command string.
 - **No silent file loss**: `syncPackets` is copy/promote/demote only and never removes files it did not mirror.
+- **First-sync safety for existing files**: sync records the SHA-256 of each mirrored file in `.packet-mirror-state.json` beside the data root (git-ignored). If a file already sits in the mirror folder but has no saved hash yet, for example on the first sync after an upgrade or a file placed there by hand, sync adopts it only when it is identical to the engine source. If it differs, sync keeps the local copy, reports `CONFLICT (untracked local file differs from source, kept local)`, and returns HTTP 207 so the user can review it.
 - **Strict CSP and DOM safety**: every element is created through DOM APIs and `textContent` with zero `innerHTML` and zero inline styles.
 
 ### How it is tested

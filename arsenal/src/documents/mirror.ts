@@ -433,7 +433,14 @@ async function copyIfChanged(
         return;
       }
       const baseHash = syncState[destRel];
-      if (baseHash !== undefined && destHash !== baseHash) {
+      if (baseHash === undefined) {
+        // Pre-existing file with no saved sync hash (first sync after upgrade, or
+        // a file placed in the mirror by hand). It may hold user edits, so never
+        // silently overwrite it; report a conflict and keep the local copy.
+        errors.push(`CONFLICT (untracked local file differs from source, kept local): ${destRel}`);
+        return;
+      }
+      if (destHash !== baseHash) {
         // User edited the mirrored file locally; never silently overwrite it.
         if (srcHash !== baseHash) {
           errors.push(`CONFLICT skipping update for ${destRel}: destination has local edits`);
