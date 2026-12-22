@@ -674,6 +674,10 @@ export function mountLeads(doc, options = {}) {
           },
           body: JSON.stringify(bodyPayload),
         });
+        if (destroyed) {
+          isMutating = false;
+          return;
+        }
         if (!response.ok) {
           const err = await readApiError(response, "Could not save job lead.");
           errorBanner.textContent = err.message;
@@ -702,6 +706,10 @@ export function mountLeads(doc, options = {}) {
           restoreFocusId: stillThisDialog ? savedFocusId : undefined,
         });
       } catch {
+        if (destroyed) {
+          isMutating = false;
+          return;
+        }
         errorBanner.textContent = "Could not reach the local server to save this lead.";
         errorBanner.hidden = false;
         submitBtn.disabled = false;
@@ -835,6 +843,10 @@ export function mountLeads(doc, options = {}) {
             terms: termsInput.value.trim(),
           }),
         });
+        if (destroyed) {
+          isMutating = false;
+          return;
+        }
         if (!response.ok) {
           const err = await readApiError(response, "Could not save region filter.");
           errorBanner.textContent = err.message;
@@ -857,6 +869,10 @@ export function mountLeads(doc, options = {}) {
           restoreFocusId: stillThisDialog ? savedRegionFocusId : undefined,
         });
       } catch {
+        if (destroyed) {
+          isMutating = false;
+          return;
+        }
         errorBanner.textContent = "Could not reach the local server to save the region.";
         errorBanner.hidden = false;
         saveBtn.disabled = false;

@@ -95,6 +95,10 @@ describe("leads-model", () => {
       ["Remote, OR hybrid", "", ["OR"], false],
       ["Hybrid, OR remote", "", ["OR"], false],
       ["Work from home OR hybrid", "", ["OR"], false],
+      ["Sweet Home, OR area", "", ["OR"], true],
+      ["Mountain Home ID metro", "", ["ID"], true],
+      ["Remote, WA only", "", ["WA"], true],
+      ["Remote, OR area", "", ["OR"], true],
       ["Hybrid OR remote", "", ["OR"], false],
     ];
     for (const [loc, reg, terms, expected] of parityCases) {

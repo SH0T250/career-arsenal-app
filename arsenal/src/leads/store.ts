@@ -75,16 +75,18 @@ function escapeRegExp(value: string): string {
  * lowercase word, reads as the English word "or" (for example "Remote OR hybrid"), not a state.
  */
 const MODE_WORD_BEFORE_RE =
-  /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|home|wfh)\s+$/i;
+  /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|from home|wfh)\s+$/i;
 const MODE_WORD_BEFORE_COMMA_RE =
-  /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|home|wfh)\s*,\s*$/i;
+  /(?:^|[^A-Za-z])(?:remote|hybrid|onsite|on-site|office|in-person|in office|fully|flexible|either|from home|wfh)\s*,\s*$/i;
+const MODE_WORD_AFTER_RE = /^\s+(?:remote|hybrid|onsite|on-site|office|in-person|wfh)(?![A-Za-z])/i;
 
 /**
  * Finds an uppercase two-letter state code in a location part.
  * The code must be bounded by the start, whitespace, or , ( / - on the left and by the end,
  * whitespace, or , ) . ! - / on the right. A code that follows a work mode word (or starts the
  * part, or a work mode word followed by a comma) and is followed by a lowercase word is skipped,
- * so "Remote OR hybrid" and "Remote, OR hybrid" do not match OR.
+ * so "Remote OR hybrid" and "Remote, OR hybrid" do not match OR. After a comma, the code is only
+ * skipped when a work mode word also follows it, so "Sweet Home, OR area" still matches OR.
  * @param {string} part
  * @param {string} upper
  * @returns {boolean}
@@ -100,7 +102,9 @@ function upperStateCodeMatches(part: string, upper: string): boolean {
     const conjunction =
       spacedBefore &&
       /^\s+[a-z]/.test(after) &&
-      (start === 0 || MODE_WORD_BEFORE_RE.test(before) || MODE_WORD_BEFORE_COMMA_RE.test(before));
+      (start === 0 ||
+        MODE_WORD_BEFORE_RE.test(before) ||
+        (MODE_WORD_BEFORE_COMMA_RE.test(before) && MODE_WORD_AFTER_RE.test(after)));
     if (!conjunction) return true;
     match = re.exec(part);
   }
