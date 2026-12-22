@@ -1,0 +1,605 @@
+// @ts-check
+
+/**
+ * Persistent Action Queue strip shown above the active page.
+ * Mirrors the live War Room strip: expanded on War Room desktop (> 900px),
+ * collapsed to a one-line peek on other pages and narrow viewports.
+ * Pure DOM API, zero HTML strings, zero inline styles (strict CSP).
+ */
+
+import {
+  AUTO_RULE_LABELS,
+  clampDetail,
+  defaultActionQueueOpen,
+  formatItemMeta,
+  formatPeekSummary,
+  formatShortDate,
+  safeActionLink,
+  shouldClampDetail,
+} from "./action-queue-model.js";
+
+/** @typedef {import("./action-queue-model.js").ActionQueueAutoRule} ActionQueueAutoRule */
+/** @typedef {import("./action-queue-model.js").ActionQueueOpenItem} ActionQueueOpenItem */
+/** @typedef {import("./action-queue-model.js").ActionQueueDoneItem} ActionQueueDoneItem */
+/** @typedef {import("./action-queue-model.js").ActionQueuePayload} ActionQueuePayload */
+
+/**
+ * @typedef {object} ActionQueueController
+ * @property {HTMLElement} element
+ * @property {(pageId: string) => void} onPageChange
+ * @property {() => void} onRefresh
+ * @property {() => void} destroy
+ */
+
+/**
+ * @param {Document} doc
+ * @param {{ initialPage?: string; fetchImpl?: typeof fetch; windowRef?: Window }} [options]
+ * @returns {ActionQueueController}
+ */
+export function mountActionQueue(doc, options = {}) {
+  const win = options.windowRef ?? window;
+  const fetchFn = options.fetchImpl ?? win.fetch.bind(win);
+
+  let currentPage = options.initialPage ?? "overview";
+  /** @type {boolean | null} */
+  let userOpen = null;
+  let addFormOpen = false;
+  let busy = false;
+  let routeUnavailable = false;
+  let destroyed = false;
+  let requestSeq = 0;
+
+  /** @type {ActionQueuePayload | null} */
+  let payload = null;
+  /** @type {Set<string>} */
+  const expandedDetails = new Set();
+
+  // Root section
+  const section = doc.createElement("section");
+  section.className = "aq-panel";
+  section.id = "action-queue";
+  section.setAttribute("aria-labelledby", "aq-title");
+  section.hidden = true;
+
+  // Header
+  const header = doc.createElement("div");
+  header.className = "aq-head";
+
+  const headMain = doc.createElement("div");
+  headMain.className = "aq-head-main";
+
+  const heading = doc.createElement("h2");
+  heading.className = "aq-title";
+  heading.id = "aq-title";
+  heading.append(doc.createTextNode("Action Queue "));
+
+  const countBadge = doc.createElement("span");
+  countBadge.className = "aq-count";
+  countBadge.id = "aq-count";
+  countBadge.textContent = "0";
+  heading.append(countBadge);
+
+  const desc = doc.createElement("p");
+  desc.className = "aq-desc";
+  desc.id = "aq-desc";
+  desc.textContent = "Things only you can unblock: a key, a yes, a login.";
+
+  const peek = doc.createElement("p");
+  peek.className = "aq-peek";
+  peek.id = "aq-peek";
+  peek.hidden = true;
+
+  headMain.append(heading, desc, peek);
+
+  const headActions = doc.createElement("div");
+  headActions.className = "aq-head-actions";
+
+  const addButton = doc.createElement("button");
+  addButton.type = "button";
+  addButton.className = "aq-btn aq-add-btn";
+  addButton.id = "aq-add-toggle";
+  addButton.textContent = "+ Add";
+  addButton.setAttribute("aria-expanded", "false");
+  addButton.setAttribute("aria-controls", "aq-add-form");
+
+  const toggleButton = doc.createElement("button");
+  toggleButton.type = "button";
+  toggleButton.className = "aq-btn";
+  toggleButton.id = "aq-toggle";
+  toggleButton.textContent = "Hide";
+  toggleButton.setAttribute("aria-expanded", "true");
+  toggleButton.setAttribute("aria-controls", "aq-rows");
+
+  headActions.append(addButton, toggleButton);
+  header.append(headMain, headActions);
+
+  // Live status / feedback line
+  const feedback = doc.createElement("p");
+  feedback.className = "aq-feedback";
+  feedback.id = "aq-feedback";
+  feedback.setAttribute("role", "status");
+  feedback.setAttribute("aria-live", "polite");
+  feedback.hidden = true;
+
+  // Inline Add Form (collapsed by default)
+  const addForm = doc.createElement("form");
+  addForm.className = "aq-form";
+  addForm.id = "aq-add-form";
+  addForm.hidden = true;
+
+  const formGrid = doc.createElement("div");
+  formGrid.className = "aq-form-grid";
+
+  /**
+   * @param {string} id
+   * @param {string} labelText
+   * @param {HTMLElement} control
+   * @param {boolean} [wide]
+   */
+  function makeField(id, labelText, control, wide = false) {
+    const wrap = doc.createElement("div");
+    wrap.className = wide ? "aq-field aq-field-wide" : "aq-field";
+    const label = doc.createElement("label");
+    label.className = "aq-label";
+    label.setAttribute("for", id);
+    label.textContent = labelText;
+    control.id = id;
+    wrap.append(label, control);
+    return wrap;
+  }
+
+  const titleInput = doc.createElement("input");
+  titleInput.type = "text";
+  titleInput.className = "aq-input";
+  titleInput.name = "title";
+  titleInput.required = true;
+  titleInput.maxLength = 120;
+  titleInput.placeholder = "What needs your go-ahead or key?";
+
+  const byInput = doc.createElement("input");
+  byInput.type = "text";
+  byInput.className = "aq-input";
+  byInput.name = "by";
+  byInput.maxLength = 40;
+  byInput.placeholder = "e.g. Ops or Self";
+
+  const linkInput = doc.createElement("input");
+  linkInput.type = "text";
+  linkInput.className = "aq-input";
+  linkInput.name = "link";
+  linkInput.maxLength = 500;
+  linkInput.placeholder = "#mail or an https link (optional)";
+
+  const autoSelect = doc.createElement("select");
+  autoSelect.className = "aq-input";
+  autoSelect.name = "autoRule";
+  /** @type {readonly [ActionQueueAutoRule, string][]} */
+  const ruleOptions = [
+    ["", "Manual check-off"],
+    ["mail-sweep", "Auto-close when mail sweep <= 3 days old"],
+    ["source-health", "Auto-close when sources are healthy"],
+  ];
+  for (const [val, text] of ruleOptions) {
+    const opt = doc.createElement("option");
+    opt.value = val;
+    opt.textContent = text;
+    autoSelect.append(opt);
+  }
+
+  const detailInput = doc.createElement("textarea");
+  detailInput.className = "aq-input aq-textarea";
+  detailInput.name = "detail";
+  detailInput.rows = 2;
+  detailInput.maxLength = 400;
+  detailInput.placeholder = "Short context so you can unblock it in seconds.";
+
+  formGrid.append(
+    makeField("aq-in-title", "Title", titleInput, true),
+    makeField("aq-in-by", "Added by", byInput),
+    makeField("aq-in-link", "Link", linkInput),
+    makeField("aq-in-auto", "Auto-close rule", autoSelect, true),
+    makeField("aq-in-detail", "Details", detailInput, true),
+  );
+
+  const formActions = doc.createElement("div");
+  formActions.className = "aq-form-actions";
+
+  const formError = doc.createElement("p");
+  formError.className = "aq-form-error";
+  formError.setAttribute("role", "alert");
+  formError.hidden = true;
+
+  const saveBtn = doc.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "aq-btn aq-btn-primary";
+  saveBtn.textContent = "Add item";
+
+  const cancelBtn = doc.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "aq-btn";
+  cancelBtn.textContent = "Cancel";
+
+  formActions.append(formError, cancelBtn, saveBtn);
+  addForm.append(formGrid, formActions);
+
+  // Open items list
+  const openList = doc.createElement("ul");
+  openList.className = "aq-list";
+  openList.id = "aq-rows";
+
+  // Completed items collapsible section
+  const doneBox = doc.createElement("details");
+  doneBox.className = "aq-done";
+  doneBox.id = "aq-done";
+  doneBox.hidden = true;
+
+  const doneSummary = doc.createElement("summary");
+  doneSummary.className = "aq-done-summary";
+  const doneList = doc.createElement("ul");
+  doneList.className = "aq-list";
+  doneBox.append(doneSummary, doneList);
+
+  section.append(header, feedback, addForm, openList, doneBox);
+
+  /**
+   * @param {string} message
+   * @param {boolean} [isError]
+   */
+  function showFeedback(message, isError = false) {
+    feedback.textContent = message;
+    feedback.classList.toggle("is-error", isError);
+    feedback.hidden = !message;
+  }
+
+  /** @returns {boolean} */
+  function isExpanded() {
+    if (userOpen !== null) return userOpen;
+    return defaultActionQueueOpen(currentPage, win.innerWidth);
+  }
+
+  /** @param {ActionQueueOpenItem} item */
+  function buildOpenItem(item) {
+    const li = doc.createElement("li");
+    li.className = "aq-card";
+
+    const mainCol = doc.createElement("div");
+    mainCol.className = "aq-card-main";
+
+    const titleEl = doc.createElement("b");
+    titleEl.className = "aq-card-title";
+    const safeHref = safeActionLink(item.link);
+    if (safeHref) {
+      const link = doc.createElement("a");
+      link.href = safeHref;
+      link.textContent = item.title;
+      if (!safeHref.startsWith("#")) {
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      titleEl.append(link);
+    } else {
+      titleEl.textContent = item.title;
+    }
+    mainCol.append(titleEl);
+
+    if (item.detail) {
+      const detailEl = doc.createElement("small");
+      detailEl.className = "aq-card-detail";
+      const clampable = shouldClampDetail(item.detail);
+      const isDetailOpen = expandedDetails.has(item.id);
+      detailEl.textContent = clampable && !isDetailOpen ? clampDetail(item.detail) : item.detail;
+      mainCol.append(detailEl);
+
+      if (clampable) {
+        const moreBtn = doc.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "aq-more-btn";
+        moreBtn.textContent = isDetailOpen ? "Show less" : "Show more";
+        moreBtn.setAttribute("aria-expanded", String(isDetailOpen));
+        moreBtn.addEventListener("click", () => {
+          if (expandedDetails.has(item.id)) expandedDetails.delete(item.id);
+          else expandedDetails.add(item.id);
+          render();
+        });
+        mainCol.append(moreBtn);
+      }
+    }
+
+    if (item.autoRule) {
+      const ruleChip = doc.createElement("span");
+      ruleChip.className = "aq-chip aq-chip-auto";
+      ruleChip.textContent = AUTO_RULE_LABELS[item.autoRule];
+      mainCol.append(ruleChip);
+    }
+
+    const sideCol = doc.createElement("div");
+    sideCol.className = "aq-side";
+
+    const metaText = formatItemMeta(item);
+    if (metaText) {
+      const metaChip = doc.createElement("span");
+      metaChip.className = "aq-chip";
+      metaChip.textContent = metaText;
+      sideCol.append(metaChip);
+    }
+
+    const checkBtn = doc.createElement("button");
+    checkBtn.type = "button";
+    checkBtn.className = "aq-btn aq-check";
+    checkBtn.textContent = "Check off";
+    checkBtn.title = "Check this off. You can restore it from Completed.";
+    checkBtn.disabled = busy;
+    checkBtn.setAttribute("data-aq-done", item.id);
+    checkBtn.addEventListener("click", () => {
+      void toggleItemDone(item.id, true, item.version);
+    });
+    sideCol.append(checkBtn);
+
+    li.append(mainCol, sideCol);
+    return li;
+  }
+
+  /** @param {ActionQueueDoneItem} item */
+  function buildDoneItem(item) {
+    const li = doc.createElement("li");
+    li.className = "aq-card aq-card-done";
+
+    const mainCol = doc.createElement("div");
+    mainCol.className = "aq-card-main";
+
+    const titleEl = doc.createElement("b");
+    titleEl.className = "aq-card-title";
+    titleEl.textContent = item.title;
+    mainCol.append(titleEl);
+
+    const shortDone = formatShortDate(item.doneAt);
+    if (shortDone) {
+      const meta = doc.createElement("small");
+      meta.className = "aq-card-detail";
+      meta.textContent = `Checked off ${shortDone}`;
+      mainCol.append(meta);
+    }
+
+    const sideCol = doc.createElement("div");
+    sideCol.className = "aq-side";
+
+    const restoreBtn = doc.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "aq-btn aq-check";
+    restoreBtn.textContent = "Restore";
+    restoreBtn.disabled = busy;
+    restoreBtn.setAttribute("data-aq-restore", item.id);
+    restoreBtn.addEventListener("click", () => {
+      void toggleItemDone(item.id, false, item.version);
+    });
+    sideCol.append(restoreBtn);
+
+    li.append(mainCol, sideCol);
+    return li;
+  }
+
+  function render() {
+    if (destroyed) return;
+    const items = payload?.items ?? [];
+    const doneItems = payload?.done ?? [];
+    const hasAnything = items.length > 0 || doneItems.length > 0 || addFormOpen;
+
+    section.hidden = routeUnavailable || !hasAnything;
+    if (section.hidden) return;
+
+    const open = isExpanded() || addFormOpen;
+    section.classList.toggle("is-closed", !open);
+
+    countBadge.textContent = String(items.length);
+    desc.hidden = !open;
+    peek.hidden = open;
+    peek.textContent = formatPeekSummary(items, doneItems.length);
+
+    toggleButton.textContent = open ? "Hide" : "Show all";
+    toggleButton.setAttribute("aria-expanded", String(open));
+
+    addButton.setAttribute("aria-expanded", String(addFormOpen));
+    addForm.hidden = !addFormOpen;
+    addButton.hidden = !open && !addFormOpen;
+
+    openList.hidden = !open;
+    openList.replaceChildren();
+    if (items.length === 0) {
+      const emptyLi = doc.createElement("li");
+      emptyLi.className = "aq-card aq-empty";
+      emptyLi.textContent = "Nothing open. Nice.";
+      openList.append(emptyLi);
+    } else {
+      for (const item of items) {
+        openList.append(buildOpenItem(item));
+      }
+    }
+
+    const wasDoneOpen = doneBox.open;
+    doneBox.hidden = !open || doneItems.length === 0;
+    doneSummary.textContent = `Completed (${doneItems.length})`;
+    doneList.replaceChildren();
+    for (const item of doneItems) {
+      doneList.append(buildDoneItem(item));
+    }
+    doneBox.open = wasDoneOpen;
+  }
+
+  async function load() {
+    const seq = ++requestSeq;
+    try {
+      const res = await fetchFn("/api/action-queue", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (destroyed || seq !== requestSeq) return;
+      if (res.status === 404) {
+        routeUnavailable = true;
+        payload = null;
+        render();
+        return;
+      }
+      if (!res.ok) {
+        if (payload !== null) showFeedback("Could not refresh Action Queue.", true);
+        return;
+      }
+      /** @type {ActionQueuePayload} */
+      const data = await res.json();
+      if (destroyed || seq !== requestSeq) return;
+      routeUnavailable = false;
+      payload = data;
+      render();
+    } catch {
+      if (destroyed || seq !== requestSeq) return;
+      if (payload !== null) showFeedback("The local server did not answer.", true);
+    }
+  }
+
+  /**
+   * @param {string} id
+   * @param {boolean} done
+   * @param {number} version
+   */
+  async function toggleItemDone(id, done, version) {
+    if (busy || destroyed) return;
+    busy = true;
+    render();
+    try {
+      const res = await fetchFn("/api/action-queue/check", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify({ id, done, version }),
+      });
+      const out = /** @type {{ ok?: boolean; label?: string; message?: string }} */ (
+        await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }))
+      );
+      if (destroyed) return;
+      if (res.ok && out.ok) {
+        showFeedback(out.label ? `${out.label}.` : done ? "Checked off." : "Restored.", false);
+        await load();
+      } else {
+        showFeedback(out.message ? `Not saved: ${out.message}` : "Could not update item.", true);
+      }
+    } catch {
+      if (!destroyed) showFeedback("The local server did not answer.", true);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  toggleButton.addEventListener("click", () => {
+    const nextOpen = !isExpanded();
+    userOpen = nextOpen;
+    if (!nextOpen) addFormOpen = false;
+    render();
+  });
+
+  addButton.addEventListener("click", () => {
+    addFormOpen = !addFormOpen;
+    if (addFormOpen) {
+      userOpen = true;
+      formError.hidden = true;
+      formError.textContent = "";
+    }
+    render();
+    if (addFormOpen) titleInput.focus();
+  });
+
+  cancelBtn.addEventListener("click", () => {
+    addFormOpen = false;
+    formError.hidden = true;
+    formError.textContent = "";
+    addForm.reset();
+    render();
+    addButton.focus();
+  });
+
+  addForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (busy || destroyed) return;
+    const title = titleInput.value.trim();
+    const detail = detailInput.value.trim();
+    const by = byInput.value.trim();
+    const link = linkInput.value.trim();
+    const autoRule = /** @type {ActionQueueAutoRule} */ (autoSelect.value);
+
+    if (!title) {
+      formError.textContent = "Title is required.";
+      formError.hidden = false;
+      titleInput.focus();
+      return;
+    }
+    if (link && !safeActionLink(link)) {
+      formError.textContent = "Link must be a #page hash or an https URL.";
+      formError.hidden = false;
+      linkInput.focus();
+      return;
+    }
+
+    formError.hidden = true;
+    formError.textContent = "";
+    busy = true;
+    saveBtn.disabled = true;
+
+    void (async () => {
+      try {
+        const res = await fetchFn("/api/action-queue", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Dashboard": "1",
+          },
+          body: JSON.stringify({ title, detail, by, link, autoRule }),
+        });
+        const out = /** @type {{ ok?: boolean; item?: { title?: string }; message?: string }} */ (
+          await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }))
+        );
+        if (destroyed) return;
+        if (res.ok && out.ok) {
+          addForm.reset();
+          addFormOpen = false;
+          showFeedback(`Added: ${out.item?.title ?? title}.`, false);
+          await load();
+        } else {
+          formError.textContent = out.message ?? "Could not add item.";
+          formError.hidden = false;
+        }
+      } catch {
+        if (!destroyed) {
+          formError.textContent = "The local server did not answer.";
+          formError.hidden = false;
+        }
+      } finally {
+        busy = false;
+        saveBtn.disabled = false;
+        render();
+      }
+    })();
+  });
+
+  const onResize = () => {
+    if (userOpen === null) render();
+  };
+  win.addEventListener("resize", onResize);
+
+  void load();
+
+  return {
+    element: section,
+    onPageChange: (pageId) => {
+      currentPage = pageId;
+      render();
+    },
+    onRefresh: () => {
+      void load();
+    },
+    destroy: () => {
+      destroyed = true;
+      win.removeEventListener("resize", onResize);
+    },
+  };
+}

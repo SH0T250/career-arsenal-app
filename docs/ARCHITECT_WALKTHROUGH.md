@@ -976,7 +976,20 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 11. Action queue
 
-Not started. This section will be written when that pull request is built.
+### What was built
+
+- Added SQLite migration `arsenal/src/db/migrations/007_action_queue.sql` with the `action_queue_items` table storing items only the user can unblock (a key, a yes, a login), including optimistic concurrency (`version`), safe link storage, optional `auto_rule` (`mail-sweep` or `source-health`), and non-destructive completion fields (`status`, `prev_status`, `done_at`, `checked_by`).
+- Added strict Zod schemas (`arsenal/src/action-queue/schema.ts`), pure resolver and SQLite store (`arsenal/src/action-queue/store.ts`), and local HTTP routes (`arsenal/src/server/action-queue-routes.ts`) serving `GET/POST/PATCH/DELETE /api/action-queue` and `POST /api/action-queue/check`.
+- Integrated the `mail-sweep` auto-close rule directly with `email_sweep_meta.scanned_at`: an item with `autoRule: "mail-sweep"` closes itself automatically while the latest Email Sweep is 3 days old or newer, and appends the last run date when stale.
+- Built the persistent War Room **Action Queue** strip (`arsenal/public/js/action-queue-model.js`, `arsenal/public/js/action-queue.js`, `arsenal/public/css/action-queue.css`) mounted above the active view across every page. It expands by default on War Room desktop (> 900px), collapses to a one-line peek strip on other pages and mobile viewports, clamps long details behind a Show more / Show less toggle, moves checked-off items into a collapsed Completed list with Restore (never deleting them), and provides an inline Add item form with strict CSP compliance.
+
+### Data ownership and backup note
+
+`action_queue_items` is app-owned state stored inside the workspace SQLite database (`.arsenal/arsenal.db`). Stop the server cleanly before copying `.arsenal/arsenal.db` into a backup.
+
+### How to explain it in an interview
+
+"I built the Action Queue as a persistent, non-destructive strip across the whole War Room shell. Checking off an item transitions its status in SQLite with optimistic concurrency instead of deleting it, so Restore is one click away. Auto-close rules join against local SQLite state (like the latest Email Sweep timestamp) so stale-data reminders clear themselves as soon as the underlying work is done."
 
 ## PR 12. Ready to send
 

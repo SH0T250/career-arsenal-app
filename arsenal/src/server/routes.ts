@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
+import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -21,6 +22,7 @@ const BRAND_MARK_FILE = "career-arsenal-mark.svg";
 export interface AppRoutesOptions {
   liveHub?: LiveHub;
   getStatus?: () => StatusResponse;
+  actionQueue?: ActionQueueRoutesOptions;
   applications?: ApplicationsRoutesOptions;
   interviews?: InterviewsRoutesOptions;
   leads?: LeadsRoutesOptions;
@@ -103,6 +105,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
       path: "/api/events",
       handler: (req, res) => liveHub.handleEvents(req, res),
     });
+  }
+  if (options.actionQueue) {
+    routes.push(...actionQueueRoutes(options.actionQueue));
   }
   if (options.applications) {
     routes.push(...applicationsRoutes(options.applications));

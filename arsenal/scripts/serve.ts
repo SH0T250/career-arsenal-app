@@ -351,6 +351,10 @@ const server = await startServer({
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    actionQueue: {
+      db: workspaceDb.db,
+      liveHub,
+    },
     applications: {
       db: workspaceDb.db,
       workspace: {
