@@ -49,6 +49,9 @@ export function mountActionQueue(doc, options = {}) {
   let userOpen = null;
   let addFormOpen = false;
   let busy = false;
+  // Set when the user moves keyboard focus while a save is pending, so the
+  // finished save does not pull focus back to where the save started.
+  let focusMovedWhileBusy = false;
   let loaded = false;
   let routeUnavailable = false;
   let destroyed = false;
@@ -318,7 +321,7 @@ export function mountActionQueue(doc, options = {}) {
    */
   function restoreListFocus(anchor) {
     if (!anchor) return;
-    if (!focusIsUnclaimed()) return;
+    if (!focusIsUnclaimed() || focusMovedWhileBusy) return;
     const attr = `data-aq-${anchor.kind}`;
     const container = anchor.kind === "restore" ? doneList : openList;
     const candidates = [...container.querySelectorAll(`[${attr}]`)].filter(
@@ -579,6 +582,7 @@ export function mountActionQueue(doc, options = {}) {
     if (busy || destroyed) return;
     pendingFocus = captureListFocus();
     busy = true;
+    focusMovedWhileBusy = false;
     for (const btn of section.querySelectorAll(".aq-check")) {
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
     }
@@ -617,6 +621,9 @@ export function mountActionQueue(doc, options = {}) {
   });
 
   addButton.addEventListener("click", () => {
+    // Keep the form as it is while a save is pending, so a late response
+    // cannot close or reset a form the user reopened.
+    if (busy) return;
     addFormOpen = !addFormOpen;
     if (addFormOpen) {
       userOpen = true;
@@ -661,7 +668,9 @@ export function mountActionQueue(doc, options = {}) {
     formError.hidden = true;
     formError.textContent = "";
     busy = true;
+    focusMovedWhileBusy = false;
     saveBtn.disabled = true;
+    cancelBtn.disabled = true;
 
     void (async () => {
       try {
@@ -685,9 +694,10 @@ export function mountActionQueue(doc, options = {}) {
           await load();
           busy = false;
           saveBtn.disabled = false;
+          cancelBtn.disabled = false;
           render();
           // Put focus back on + Add unless the user already moved it elsewhere.
-          if (focusIsUnclaimed() || section.contains(doc.activeElement)) {
+          if (focusIsUnclaimed() && !focusMovedWhileBusy) {
             addButton.focus({ preventScroll: true });
           }
           return;
@@ -703,11 +713,19 @@ export function mountActionQueue(doc, options = {}) {
         if (busy) {
           busy = false;
           saveBtn.disabled = false;
+          cancelBtn.disabled = false;
           render();
         }
       }
     })();
   });
+
+  const onFocusIn = (/** @type {FocusEvent} */ event) => {
+    if (!busy) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && target !== doc.body) focusMovedWhileBusy = true;
+  };
+  doc.addEventListener("focusin", onFocusIn);
 
   const onResize = () => {
     if (userOpen === null) render();
@@ -728,6 +746,7 @@ export function mountActionQueue(doc, options = {}) {
     destroy: () => {
       destroyed = true;
       win.removeEventListener("resize", onResize);
+      doc.removeEventListener("focusin", onFocusIn);
     },
   };
 }
