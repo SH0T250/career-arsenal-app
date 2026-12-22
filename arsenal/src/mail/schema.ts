@@ -244,22 +244,39 @@ export const mailMetaUpdateSchema = z
       .record(z.string(), z.number().int().min(0).max(999_999))
       .optional()
       .default({})
+      .superRefine((record, ctx) => {
+        // Reject instead of silently dropping labels, so a save never reports
+        // success while leaving some label counts out.
+        const names = new Set<string>();
+        for (const rawKey of Object.keys(record)) {
+          const key = cleanLine(rawKey);
+          if (!key) continue;
+          if (key === "__proto__" || key === "constructor" || key === "prototype") {
+            ctx.addIssue({ code: "custom", message: "That mailbox label name is not allowed." });
+            continue;
+          }
+          if (key.length > 60) {
+            ctx.addIssue({
+              code: "custom",
+              message: "Mailbox label names must be 60 characters or fewer.",
+            });
+          }
+          names.add(key);
+        }
+        const count = names.size;
+        if (count > 20) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Use 20 mailbox labels or fewer (you entered " + String(count) + ").",
+          });
+        }
+      })
       .transform((record) => {
         const cleaned: Record<string, number> = {};
-        let count = 0;
         for (const [rawKey, value] of Object.entries(record)) {
           const key = cleanLine(rawKey);
-          if (
-            !key ||
-            key.length > 60 ||
-            key === "__proto__" ||
-            key === "constructor" ||
-            key === "prototype"
-          )
-            continue;
-          if (count >= 20) break;
+          if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
           cleaned[key] = value;
-          count += 1;
         }
         return cleaned;
       }),

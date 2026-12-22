@@ -547,4 +547,220 @@ test.describe("War Room Action Queue strip", () => {
       await harness.close();
     }
   });
+
+  test("keeps a failed Add error after Hide, leaves cleared focus alone, and moves focus to Show all when the strip collapses", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedActionQueueServer();
+    const longDetail =
+      "Review the public demo portfolio URL and confirm the summary text matches the latest build before sharing it with any external recruiter or hiring manager during active outreach this week.";
+    for (const title of ["Confirm demo portfolio link", "Review demo portfolio summary"]) {
+      createActionQueueItem(
+        harness.wsDb.db,
+        actionQueueCreateSchema.parse({
+          title,
+          detail: longDetail,
+          addedDate: "2026-12-18",
+          by: "Ops",
+        }),
+      );
+    }
+
+    const gate: { release: (() => void) | null } = { release: null };
+    let holdWrites = false;
+    let failWrites = false;
+    let writeSeen = false;
+    await page.route("**/api/action-queue**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        (path === "/api/action-queue/check" || path === "/api/action-queue")
+      ) {
+        writeSeen = true;
+        if (holdWrites) {
+          await new Promise<void>((resolve) => {
+            gate.release = resolve;
+          });
+        }
+        if (failWrites) {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ ok: false, message: "Test failure." }),
+          });
+          return;
+        }
+      }
+      await route.continue();
+    });
+    const release = async () => {
+      gate.release?.();
+      gate.release = null;
+      holdWrites = false;
+    };
+    const activeInfo = () =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return "body";
+        return el.id || el.getAttribute("data-aq-more") || el.tagName.toLowerCase();
+      });
+    const blurActive = () =>
+      page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(harness.baseUrl + "/#overview", { waitUntil: "networkidle" });
+      await expect(page.locator("#aq-count")).toHaveText("2");
+
+      // Narrowing below desktop width collapses the strip and moves list focus to Show all.
+      await page.locator("[data-aq-done]").first().focus();
+      await page.setViewportSize({ width: 800, height: 900 });
+      await expect(page.locator("#aq-toggle")).toHaveText("Show all");
+      await expect(page.locator("#aq-toggle")).toBeFocused();
+
+      // Add, Refresh, read-only Title, blank space: a successful Add leaves focus cleared.
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Added after clearing focus");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#refresh-button").focus();
+      await page.locator("#aq-in-title").focus();
+      await blurActive();
+      expect(await activeInfo()).toBe("body");
+      await release();
+      await expect(page.locator("#aq-count")).toHaveText("3");
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+
+      // Blank space straight from the saving Add form also leaves focus cleared.
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Added after blank space");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#aq-in-title").focus();
+      await blurActive();
+      await release();
+      await expect(page.locator("#aq-count")).toHaveText("4");
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+
+      // Blank space after Restore fails leaves focus cleared too.
+      await page.locator("[data-aq-done]").first().click();
+      await expect(page.locator("#aq-done")).toBeVisible();
+      await page.locator("#aq-done summary").click();
+      holdWrites = true;
+      failWrites = true;
+      writeSeen = false;
+      await page.locator("[data-aq-restore]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#refresh-button").focus();
+      await blurActive();
+      await release();
+      await expect(page.locator("#aq-feedback")).toContainText("Not saved");
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+      failWrites = false;
+
+      // Check off with the Add form open: moving into the form and then to blank space
+      // does not let a later refresh pull focus back to the old Show more anchor.
+      const moreButtons = page.locator("[data-aq-more]");
+      await moreButtons.first().click();
+      await page.locator("#aq-add-toggle").click();
+      await expect(page.locator("#aq-add-form")).toBeVisible();
+      holdWrites = true;
+      writeSeen = false;
+      await page.locator("[data-aq-done]").first().focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => writeSeen).toBe(true);
+      await moreButtons.last().focus();
+      await expect(page.locator("#aq-add-form")).toBeVisible();
+      await page.locator("#aq-in-title").focus();
+      await blurActive();
+      await release();
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+      const refreshed = page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" && new URL(res.url()).pathname === "/api/action-queue",
+      );
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await refreshed;
+      await page.waitForTimeout(150);
+      expect(await activeInfo()).toBe("body");
+      await page.locator("#aq-add-toggle").click();
+
+      // Add fails after Hide: the strip shows the error, and reopening + Add shows it with the draft.
+      holdWrites = true;
+      failWrites = true;
+      writeSeen = false;
+      await page.locator("#aq-add-toggle").click();
+      await page.locator("#aq-in-title").fill("Draft kept after hidden failure");
+      await page.locator('#aq-add-form button[type="submit"]').click();
+      await expect.poll(() => writeSeen).toBe(true);
+      await page.locator("#aq-toggle").click();
+      await expect(page.locator("#aq-add-form")).toBeHidden();
+      await release();
+      await expect(page.locator("#aq-feedback")).toContainText("Not added: Test failure.");
+      await expect(page.locator("#aq-feedback")).toBeVisible();
+      failWrites = false;
+      await page.locator("#aq-add-toggle").click();
+      await expect(page.locator(".aq-form-error")).toBeVisible();
+      await expect(page.locator(".aq-form-error")).toHaveText("Test failure.");
+      await expect(page.locator("#aq-in-title")).toHaveValue("Draft kept after hidden failure");
+      await expect(page.locator("#aq-feedback")).toBeHidden();
+      await page.locator('#aq-add-form button[type="button"]', { hasText: "Cancel" }).click();
+
+      // Collapsing below desktop width while the Completed summary has focus moves focus to Show all.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(page.locator("#aq-toggle")).toHaveText("Hide");
+      await page.locator("[data-aq-done]").first().click();
+      await expect(page.locator("#aq-done summary")).toBeVisible();
+      await page.locator("#aq-done summary").focus();
+      await page.setViewportSize({ width: 800, height: 900 });
+      await expect(page.locator("#aq-toggle")).toHaveText("Show all");
+      await expect(page.locator("#aq-toggle")).toBeFocused();
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      // Desktop long Added by label keeps Check off inside the card.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      createActionQueueItem(
+        harness.wsDb.db,
+        actionQueueCreateSchema.parse({
+          title: "Review demo filters",
+          addedDate: "2026-12-18",
+          by: "OperationsAutomationCoordinatorTeamFour",
+        }),
+      );
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(page.locator("#aq-rows")).toBeVisible();
+      const layout = await page.evaluate(() => {
+        const chips = [...document.querySelectorAll(".aq-side")];
+        return chips.every((side) => {
+          const card = side.closest(".aq-card");
+          const btn = side.querySelector("[data-aq-done]");
+          if (!card || !btn) return true;
+          const cardRect = card.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          return btnRect.right <= cardRect.right + 1 && btnRect.left >= cardRect.left - 1;
+        });
+      });
+      expect(layout).toBe(true);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      );
+      expect(overflow).toBe(false);
+    } finally {
+      gate.release?.();
+      await harness.close();
+    }
+  });
 });

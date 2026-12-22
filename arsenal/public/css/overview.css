@@ -32,7 +32,8 @@
 .ov-sync-meta {
   margin: 0;
   color: var(--muted);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-small);
 }
 
@@ -139,12 +140,16 @@
   text-transform: uppercase;
 }
 
+/* Outfit numerals, matching the live War Room KPI numbers (Outfit, weight 500,
+   slight negative tracking, tabular digits) instead of dotted-zero monospace. */
 .ov-kpi-value {
   margin: 0;
   color: var(--ink);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-display);
-  font-weight: 700;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
 
@@ -211,7 +216,8 @@
   border-radius: var(--radius-pill);
   background: var(--surface-raised);
   color: var(--muted);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-small);
 }
 
@@ -338,7 +344,8 @@
 .ov-meta-num,
 .ov-meta-date {
   color: var(--faint);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-small);
 }
 
@@ -372,7 +379,8 @@
 
 .ov-breakdown-stats {
   color: var(--muted);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-small);
 }
 
@@ -467,7 +475,8 @@
 
 .ov-activity-date {
   color: var(--faint);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-small);
 }
 

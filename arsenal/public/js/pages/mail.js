@@ -20,6 +20,7 @@ import {
   formatLabelsFooter,
   hashForMailTab,
   isValidMailTab,
+  labelLimitError,
   parseLabelsText,
   relativeDay,
   serializeLabelsText,
@@ -465,6 +466,8 @@ export function mountMail(doc, options = {}) {
   let itemSaving = false;
   let metaSaving = false;
   let deleteSaving = false;
+  /** @type {string[]} */
+  let deleteFallbackKeys = ["header:add"];
   /** @type {readonly string[]} */
   let pendingFocusFallbacks = [];
 
@@ -609,6 +612,9 @@ export function mountMail(doc, options = {}) {
     dialogSessionId += 1;
     returnFocusEl = trigger;
     deletingItem = item;
+    // Record neighboring rows now, while the row is still on the page. A live
+    // refresh could remove it before the delete response arrives.
+    deleteFallbackKeys = neighborFocusKeysAfterDelete(trigger, item.id);
     deleteError.textContent = "";
     deleteSaving = false;
     deleteConfirmBtn.disabled = false;
@@ -616,6 +622,53 @@ export function mountMail(doc, options = {}) {
     deleteDesc.textContent = `Remove "${label}" from your email sweep log? This cannot be undone.`;
     if (!deleteDialog.open) deleteDialog.showModal();
     deleteCancelBtn.focus();
+  }
+
+  /**
+   * Focus keys to try after a delete removes the row that held the Delete button:
+   * the next row's Delete button, then the previous row's, then + Add. This keeps
+   * keyboard focus near the deleted row instead of jumping up to Search.
+   * @param {HTMLElement | null} trigger
+   * @param {string} itemId
+   * @returns {string[]}
+   */
+  function neighborFocusKeysAfterDelete(trigger, itemId) {
+    /** @type {string[]} */
+    const keys = [];
+    const row = trigger?.closest("tr, li") ?? null;
+    if (row) {
+      // A Delete button for the same record (the twin row of a shared tracker
+      // number) disappears in the same delete, so skip it.
+      /** @param {Element} candidate */
+      const survivingDeleteKey = (candidate) => {
+        const btn = candidate.querySelector('[data-focus-key^="del:"]');
+        const key = btn instanceof HTMLElement ? btn.dataset.focusKey : undefined;
+        if (!key || key === `del:${itemId}` || key.startsWith(`del:${itemId}:`)) return undefined;
+        return key;
+      };
+      let sibling = row.nextElementSibling;
+      while (sibling) {
+        const key = survivingDeleteKey(sibling);
+        if (key) {
+          keys.push(key);
+          break;
+        }
+        sibling = sibling.nextElementSibling;
+      }
+      if (keys.length === 0) {
+        sibling = row.previousElementSibling;
+        while (sibling) {
+          const key = survivingDeleteKey(sibling);
+          if (key) {
+            keys.push(key);
+            break;
+          }
+          sibling = sibling.previousElementSibling;
+        }
+      }
+    }
+    keys.push("header:add");
+    return keys;
   }
 
   function restoreTriggerFocus() {
@@ -639,7 +692,29 @@ export function mountMail(doc, options = {}) {
   }
 
   for (const dlg of [itemDialog, metaDialog, deleteDialog]) {
-    dlg.addEventListener("close", restoreTriggerFocus);
+    dlg.addEventListener("close", () => {
+      // After a successful delete the row is gone. If a live refresh already
+      // removed it before the response, go straight to a recorded neighbor
+      // instead of + Add at the top of the page.
+      if (
+        dlg === deleteDialog &&
+        deletingItem === null &&
+        returnFocusEl &&
+        !returnFocusEl.isConnected
+      ) {
+        dialogSessionId += 1;
+        returnFocusEl = null;
+        for (const key of deleteFallbackKeys) {
+          const match = root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+          if (match instanceof HTMLElement && !match.hidden) {
+            match.focus({ preventScroll: true });
+            break;
+          }
+        }
+        return;
+      }
+      restoreTriggerFocus();
+    });
     dlg.addEventListener("click", (event) => {
       if (isBackdropClick(dlg, event)) dlg.close();
     });
@@ -747,6 +822,11 @@ export function mountMail(doc, options = {}) {
       metaError.textContent = parsedLabels.error;
       return;
     }
+    const limitError = labelLimitError(parsedLabels.labels);
+    if (limitError) {
+      metaError.textContent = limitError;
+      return;
+    }
 
     const session = dialogSessionId;
     metaError.textContent = "";
@@ -815,7 +895,7 @@ export function mountMail(doc, options = {}) {
       }
       deletingItem = null;
       deleteDialog.close();
-      pendingFocusFallbacks = ["toolbar:search", "header:add"];
+      pendingFocusFallbacks = deleteFallbackKeys;
       announce("Email sweep item deleted.");
       await loadData();
     } catch {
@@ -873,7 +953,6 @@ export function mountMail(doc, options = {}) {
     if (!payload) return;
     const fallbacks = [
       nextState === "ok" ? `confirm-gap:${row.appNum}` : `confirm-ok:${row.appNum}`,
-      ...(row.item ? [`edit:${row.item.id}`] : []),
       "toolbar:search",
     ];
     if (row.item) {
@@ -1411,9 +1490,19 @@ export function mountMail(doc, options = {}) {
         }
         if (row.item) {
           const existing = row.item;
-          const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}`);
+          // Key by tracker number, company, and role rather than the application id,
+          // because the id changes when a duplicate tracker number becomes unique.
+          const rowKey = row.app
+            ? `:${row.app.num}:${encodeURIComponent(row.app.company)}:${encodeURIComponent(row.app.role)}`
+            : "";
+          const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}${rowKey}`);
           editBtn.addEventListener("click", () => openItemDialog(editBtn, { item: existing }));
-          const delBtn = createButton(doc, "Delete", "mail-btn sm danger", `del:${existing.id}`);
+          const delBtn = createButton(
+            doc,
+            "Delete",
+            "mail-btn sm danger",
+            `del:${existing.id}${rowKey}`,
+          );
           delBtn.addEventListener("click", () => openDeleteDialog(delBtn, existing));
           actWrap.append(editBtn, delBtn);
         }

@@ -186,6 +186,18 @@ export function mailRoutes(options: MailRoutesOptions): Route[] {
     res.setHeader("Cache-Control", "no-store");
     assertWriteRequest(req);
     const rawBody = await readJson(req, MAX_META_BODY_BYTES);
+    // Zod drops an own "__proto__" key before validation, so reject it here
+    // instead of silently saving without that label.
+    if (
+      typeof rawBody === "object" &&
+      rawBody !== null &&
+      "labels" in rawBody &&
+      typeof rawBody.labels === "object" &&
+      rawBody.labels !== null &&
+      Object.prototype.hasOwnProperty.call(rawBody.labels, "__proto__")
+    ) {
+      throw new HttpError(400, "bad_body", "That mailbox label name is not allowed.");
+    }
     const parsed = mailMetaUpdateSchema.safeParse(rawBody);
     if (!parsed.success) {
       throw new HttpError(

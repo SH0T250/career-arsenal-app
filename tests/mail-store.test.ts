@@ -258,4 +258,25 @@ describe("mail schema & store", () => {
       gigTotal: 0,
     });
   });
+
+  it("rejects mailbox labels over 20 entries or 60 character names instead of dropping them", () => {
+    const labels = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => ["Label " + String(i), i]));
+    expect(
+      Object.keys(mailMetaUpdateSchema.parse({ expectedVersion: 1, labels: labels(20) }).labels),
+    ).toHaveLength(20);
+    const tooMany = mailMetaUpdateSchema.safeParse({ expectedVersion: 1, labels: labels(21) });
+    expect(tooMany.success).toBe(false);
+    expect(tooMany.error?.issues.map((issue) => issue.message)).toContain(
+      "Use 20 mailbox labels or fewer (you entered 21).",
+    );
+    const tooLong = mailMetaUpdateSchema.safeParse({
+      expectedVersion: 1,
+      labels: { ["x".repeat(61)]: 1 },
+    });
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error?.issues.map((issue) => issue.message)).toContain(
+      "Mailbox label names must be 60 characters or fewer.",
+    );
+  });
 });

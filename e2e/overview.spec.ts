@@ -121,6 +121,22 @@ test("renders Overview KPIs, breakdown, attention queue, and activity from demo 
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
+
+    // Overview numerals use Outfit like the live War Room, not dotted-zero monospace.
+    const kpiFonts = await page.evaluate(() =>
+      [...document.querySelectorAll(".ov-kpi-value")].map((el) => {
+        const style = getComputedStyle(el);
+        return {
+          outfit: style.fontFamily.startsWith("Outfit"),
+          mono: /mono/i.test(style.fontFamily),
+          numeric: style.fontVariantNumeric,
+        };
+      }),
+    );
+    expect(kpiFonts.length).toBe(4);
+    for (const font of kpiFonts) {
+      expect(font).toEqual({ outfit: true, mono: false, numeric: "tabular-nums" });
+    }
     await expect(page.getByTestId("kpi-active")).toContainText("of 5 total");
     await expect(page.getByTestId("kpi-interviews").locator(".ov-kpi-value")).toHaveText("1");
     await expect(page.getByTestId("kpi-score").locator(".ov-kpi-value")).toHaveText("3.6/5");

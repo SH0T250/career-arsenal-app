@@ -59,7 +59,7 @@ export function mountActionQueue(doc, options = {}) {
 
   /** @type {ActionQueuePayload | null} */
   let payload = null;
-  /** @type {FocusAnchor | null} */
+  /** @type {FocusAnchor | "summary" | null} */
   let pendingFocus = null;
   // True while a save is pending, the user moved focus away from where it
   // started, and that focus later dropped to the page body (for example the
@@ -68,6 +68,13 @@ export function mountActionQueue(doc, options = {}) {
   // True while render() rebuilds the strip. Removing or hiding a focused control
   // fires focusout, and that must not count as the user leaving focus.
   let redrawing = false;
+  // True while an Add is saving. Only an Add in flight treats focus inside the
+  // Add form as part of its own flow; during Check off or Restore the form is
+  // just another place the user moved focus to.
+  let addSavePending = false;
+  // The error from an Add that failed while the form was hidden (for example the
+  // user clicked Hide while it saved). Reopening + Add shows it again.
+  let hiddenAddError = "";
   /** @type {Set<string>} */
   const expandedDetails = new Set();
 
@@ -282,11 +289,14 @@ export function mountActionQueue(doc, options = {}) {
   /**
    * Captures which list item control currently holds keyboard focus so a DOM
    * redraw can put focus right back on the same item or its nearest neighbor.
-   * @returns {FocusAnchor | null}
+   * @returns {FocusAnchor | "summary" | null}
    */
   function captureListFocus() {
     const active = doc.activeElement;
     if (!(active instanceof HTMLElement)) return null;
+    // The Completed summary is not a list control, but collapsing the strip hides
+    // it too, so record it and move focus to Show all when that happens.
+    if (active === doneSummary) return "summary";
     if (!openList.contains(active) && !doneList.contains(active)) return null;
 
     const doneId = active.getAttribute("data-aq-done");
@@ -331,7 +341,11 @@ export function mountActionQueue(doc, options = {}) {
   function settleFocusAfterSave() {
     // If focus already dropped to the page body, keep the control recorded by an
     // earlier redraw instead of forgetting where the user moved.
-    if (focusMovedWhileBusy && !focusIsUnclaimed()) pendingFocus = captureListFocus();
+    if (!focusMovedWhileBusy || focusIsUnclaimed()) return;
+    const anchor = captureListFocus();
+    // The Completed summary is tracked so a collapse during the save can still
+    // move focus to Show all. Save restores ignore it.
+    pendingFocus = anchor;
   }
 
   /** Clears the pending-save focus flag once the save has fully finished. */
@@ -348,11 +362,29 @@ export function mountActionQueue(doc, options = {}) {
   }
 
   /**
-   * @param {FocusAnchor | null} anchor
+   * @param {FocusAnchor | "summary" | null} anchor
    */
   function restoreListFocus(anchor) {
     if (!anchor) return;
+    if (anchor === "summary") {
+      // Only matters when the strip collapsed and hid the Completed summary. A
+      // hidden summary can keep focus in Chromium, so move it unless the user
+      // focused some other control.
+      const active = doc.activeElement;
+      const summaryStillHoldsFocus = active === doneSummary;
+      if (!isExpanded() && (focusIsUnclaimed() || summaryStillHoldsFocus)) {
+        toggleButton.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (!focusIsUnclaimed()) return;
+    // The strip collapsed (for example the window narrowed below desktop width)
+    // and hid the list. Put focus on the visible Show all button instead of
+    // trying to focus a control inside the hidden list.
+    if (!isExpanded()) {
+      toggleButton.focus({ preventScroll: true });
+      return;
+    }
     const attr = `data-aq-${anchor.kind}`;
     const container = anchor.kind === "restore" ? doneList : openList;
     const candidates = [...container.querySelectorAll(`[${attr}]`)].filter(
@@ -533,6 +565,7 @@ export function mountActionQueue(doc, options = {}) {
     const busyAnchor =
       busy &&
       pendingFocus &&
+      pendingFocus !== "summary" &&
       !focusLeftToBodyWhileBusy &&
       (pendingFocus.kind === "more" || pendingFocus.kind === "link")
         ? pendingFocus
@@ -679,6 +712,9 @@ export function mountActionQueue(doc, options = {}) {
     userOpen = nextOpen;
     if (!nextOpen) addFormOpen = false;
     render();
+    // Hiding the strip while a list control or the Add form had focus would drop
+    // focus to the page body, so keep it on the toggle button.
+    if (!nextOpen && focusIsUnclaimed()) toggleButton.focus({ preventScroll: true });
   });
 
   addButton.addEventListener("click", () => {
@@ -688,8 +724,12 @@ export function mountActionQueue(doc, options = {}) {
     addFormOpen = !addFormOpen;
     if (addFormOpen) {
       userOpen = true;
-      formError.hidden = true;
-      formError.textContent = "";
+      // Show the error from an Add that failed while the form was hidden, and
+      // clear the copy shown in the strip status line.
+      formError.textContent = hiddenAddError;
+      formError.hidden = !hiddenAddError;
+      if (hiddenAddError) showFeedback("");
+      hiddenAddError = "";
     }
     render();
     if (addFormOpen) titleInput.focus();
@@ -699,6 +739,7 @@ export function mountActionQueue(doc, options = {}) {
     addFormOpen = false;
     formError.hidden = true;
     formError.textContent = "";
+    hiddenAddError = "";
     addForm.reset();
     render();
     addButton.focus();
@@ -728,7 +769,9 @@ export function mountActionQueue(doc, options = {}) {
 
     formError.hidden = true;
     formError.textContent = "";
+    hiddenAddError = "";
     busy = true;
+    addSavePending = true;
     focusMovedWhileBusy = false;
     focusLeftToBodyWhileBusy = false;
     saveBtn.disabled = true;
@@ -767,20 +810,21 @@ export function mountActionQueue(doc, options = {}) {
           const activeAfterAdd = doc.activeElement;
           const focusLeftInForm =
             activeAfterAdd instanceof HTMLElement && addForm.contains(activeAfterAdd);
-          if ((focusIsUnclaimed() || focusLeftInForm) && !focusMovedWhileBusy) {
+          if (
+            (focusIsUnclaimed() || focusLeftInForm) &&
+            !focusMovedWhileBusy &&
+            !focusLeftToBodyWhileBusy
+          ) {
             addButton.focus({ preventScroll: true });
           }
           finishSaveFocus();
           return;
         }
-        formError.textContent = out.message ?? "Could not add item.";
-        formError.hidden = false;
+        showAddError(out.message ?? "Could not add item.");
       } catch {
-        if (!destroyed) {
-          formError.textContent = "The local server did not answer.";
-          formError.hidden = false;
-        }
+        if (!destroyed) showAddError("The local server did not answer.");
       } finally {
+        addSavePending = false;
         if (busy) {
           // A failed Add redraws too, so follow focus the user moved while it was pending.
           settleFocusAfterSave();
@@ -795,13 +839,31 @@ export function mountActionQueue(doc, options = {}) {
     })();
   });
 
+  /**
+   * Shows an Add error in the form. If the form is hidden (the strip was hidden
+   * or the form closed while the Add saved), the error is also shown in the
+   * strip status line and kept so reopening + Add shows it with the draft.
+   * @param {string} message
+   */
+  function showAddError(message) {
+    formError.textContent = message;
+    formError.hidden = false;
+    if (!addFormOpen || !isExpanded()) {
+      hiddenAddError = message;
+      showFeedback(`Not added: ${message} Open + Add to fix it and try again.`, true);
+    }
+  }
+
   const onFocusIn = (/** @type {FocusEvent} */ event) => {
     if (!busy) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target === doc.body) return;
     // Focus inside the Add form still belongs to the Add flow, so a successful
     // Add can hand focus back to + Add after the form closes.
-    if (addForm.contains(target)) {
+    // Remember the Completed summary while a save is pending, even if the strip
+    // collapses and hides it before the next redraw records focus.
+    if (target === doneSummary) pendingFocus = "summary";
+    if (addForm.contains(target) && addSavePending) {
       // Focus came back into the Add form, so the Add flow owns it again.
       focusMovedWhileBusy = false;
       focusLeftToBodyWhileBusy = false;
@@ -811,12 +873,29 @@ export function mountActionQueue(doc, options = {}) {
     focusLeftToBodyWhileBusy = false;
   };
   const onFocusOut = (/** @type {FocusEvent} */ event) => {
-    if (!busy || !focusMovedWhileBusy || redrawing) return;
-    // relatedTarget is null when focus drops to the page body,
+    if (!busy || redrawing) return;
+    // relatedTarget is null when focus drops to the page body, such as a click
     // on blank space. A redraw that removes the focused control fires no focusout.
-    if (event.relatedTarget === null && !addForm.contains(/** @type {Node} */ (event.target))) {
-      focusLeftToBodyWhileBusy = true;
+    if (event.relatedTarget !== null) return;
+    const target = event.target;
+    // Disabling the focused button while it saves also drops focus to the body.
+    // That is not the user clearing focus.
+    if (target instanceof HTMLButtonElement && target.disabled) return;
+    // Switching to another window or app also drops focus with no relatedTarget.
+    // That is not a click on blank space.
+    if (!doc.hasFocus()) return;
+    if (addForm.contains(/** @type {Node} */ (target))) {
+      // Leaving the Add form for blank space while an Add saves means the user
+      // cleared focus, even if focus came back into the form after visiting
+      // another control. During Check off or Restore, it counts once the user
+      // had already moved focus away from where the save started.
+      if (addSavePending || focusMovedWhileBusy) {
+        focusMovedWhileBusy = true;
+        focusLeftToBodyWhileBusy = true;
+      }
+      return;
     }
+    if (focusMovedWhileBusy) focusLeftToBodyWhileBusy = true;
   };
   doc.addEventListener("focusin", onFocusIn);
   doc.addEventListener("focusout", onFocusOut);
