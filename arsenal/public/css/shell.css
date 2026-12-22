@@ -53,61 +53,63 @@ img {
 .shell {
   display: grid;
   grid-template-areas:
-    "rail topbar"
+    "topbar topbar"
     "rail content";
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   grid-template-rows: minmax(var(--topbar-height), auto) minmax(0, 1fr);
   min-height: 100vh;
 }
 
-/* Top bar. */
+/* Top bar. Full width above the rail, like the live War Room header. */
 
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: 50;
   display: flex;
   flex-wrap: wrap;
   grid-area: topbar;
   align-items: center;
-  gap: var(--space-2) var(--space-4);
+  gap: 10px;
   min-height: var(--topbar-height);
-  padding: var(--space-2) var(--space-6);
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  padding: 0 28px 0 19px;
+  background: linear-gradient(180deg, rgb(10 15 17 / 92%), rgb(10 15 17 / 62%));
+  backdrop-filter: blur(14px);
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 12px;
   min-width: 0;
   min-height: 44px;
+  margin-right: 10px;
   border-radius: var(--radius-sm);
   color: var(--ink);
   text-decoration: none;
 }
 
+/* The logo file is unchanged; this box gives it the live dashboard badge look. */
 .brand-mark {
+  box-sizing: border-box;
   flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
+  width: 46px;
+  height: 46px;
+  padding: 8px;
+  border: 1px solid rgb(255 255 255 / 13%);
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgb(28 36 39), rgb(14 20 22));
+  box-shadow:
+    0 14px 30px -18px rgb(0 0 0),
+    inset 0 1px 0 rgb(255 255 255 / 6%);
 }
 
 .brand-name {
-  font-size: var(--text-title);
+  font-size: 19px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  line-height: 1;
+  letter-spacing: -0.015em;
   overflow-wrap: anywhere;
-}
-
-.page-title {
-  margin: 0;
-  padding-left: var(--space-4);
-  border-left: 1px solid var(--line);
-  color: var(--muted);
-  font-size: var(--text-body);
 }
 
 .topbar-actions {
@@ -177,59 +179,81 @@ img {
   color: var(--accent);
 }
 
-/* Icon rail on wide screens. */
+/* Icon rail on wide screens: 84 px of icon buttons that open to 232 px on hover or keyboard focus. */
 
 .rail {
-  position: sticky;
-  top: 0;
+  position: fixed;
+  top: var(--topbar-height);
+  bottom: 0;
+  left: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
   grid-area: rail;
   width: var(--rail-width);
-  height: 100vh;
-  padding: calc(var(--topbar-height) + var(--space-4)) 0 var(--space-4);
-  border-right: 1px solid var(--line);
-  background: var(--surface);
+  padding: 10px 19px 16px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  transition:
+    width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.2s,
+    box-shadow 0.2s;
+}
+
+.rail::-webkit-scrollbar {
+  display: none;
 }
 
 .rail-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 8px;
   margin: 0;
-  padding: 0 var(--space-2);
+  padding: 0;
   list-style: none;
 }
 
 .rail-link {
   display: flex;
-  flex-direction: column;
+  flex: none;
   align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  min-height: 60px;
-  padding: var(--space-2) var(--space-1);
-  border-radius: var(--radius-md);
+  gap: 14px;
+  width: 46px;
+  height: 46px;
+  padding: 0 0 0 12.5px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: transparent;
   color: var(--muted);
-  font-size: var(--text-small);
-  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.45;
   text-decoration: none;
+  white-space: nowrap;
   transition:
-    background-color 150ms ease,
-    color 150ms ease;
+    width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.15s,
+    color 0.15s,
+    background-color 0.15s;
 }
 
 .rail-link:hover {
-  background: var(--surface-raised);
+  border-color: rgb(255 255 255 / 13%);
+  background: rgb(255 255 255 / 5%);
   color: var(--ink);
 }
 
 .rail-link[aria-current="page"] {
-  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
+  box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .rail-icon {
-  width: 24px;
-  height: 24px;
+  flex: none;
+  width: 19px;
+  height: 19px;
   fill: none;
   stroke: currentcolor;
   stroke-linecap: round;
@@ -237,12 +261,33 @@ img {
   stroke-width: 1.8;
 }
 
+.rail-label {
+  flex: none;
+}
+
+@media (min-width: 901px) {
+  .rail:hover,
+  .rail:has(:focus-visible) {
+    z-index: 45;
+    width: 232px;
+    background: rgb(11 16 18);
+    box-shadow: 40px 0 70px -40px rgb(0 0 0);
+    transition-delay: 0.12s;
+  }
+
+  .rail:hover .rail-link,
+  .rail:has(:focus-visible) .rail-link {
+    width: 100%;
+    transition-delay: 0.12s;
+  }
+}
+
 /* Content column. */
 
 .content {
   grid-area: content;
   min-width: 0;
-  padding: var(--space-8) var(--space-6);
+  padding: var(--space-4) 28px 44px 16px;
 }
 
 /* The skip link focuses this element. Keep the ring for keyboard use, drawn inside so the screen edge does not clip it. */
@@ -251,8 +296,8 @@ img {
 }
 
 .page {
-  max-width: 1120px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
 }
 
 .page-eyebrow {
@@ -303,7 +348,7 @@ img {
   color: var(--ink);
 }
 
-/* Bottom dock at 900 px and under. */
+/* Bottom dock at 900 px and under: a sideways scrolling row of 66 x 54 px icon-over-label buttons. */
 
 @media (max-width: 900px) {
   .shell {
@@ -314,58 +359,74 @@ img {
   }
 
   .topbar {
-    padding: var(--space-2) var(--space-4);
+    /* The live phone header scrolls away with the page and has no backdrop. */
+    position: static;
+    padding: 12px 16px;
+    background: none;
+    backdrop-filter: none;
+  }
+
+  .brand-mark {
+    width: 40px;
+    height: 40px;
+    padding: 7px;
+    border-radius: 12px;
   }
 
   .rail {
     position: fixed;
-    top: auto;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 20;
-    width: 100%;
-    height: var(--dock-height);
-    padding: 0 var(--space-2);
-    border-top: 1px solid var(--line);
-    border-right: 0;
+    inset: auto 0 0;
+    z-index: 30;
+    width: auto;
+    min-height: var(--dock-height);
+    padding: 8px 12px;
+    overflow: auto hidden;
+    border-top: 1px solid rgb(255 255 255 / 13%);
+    background: rgb(10 15 17 / 90%);
+    box-shadow: 0 -20px 40px -24px rgb(0 0 0);
+    backdrop-filter: blur(16px);
   }
 
   .rail-list {
     flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    height: 100%;
-    padding: 0;
-  }
-
-  .rail-list > li {
-    flex: 1 1 0;
-    max-width: 96px;
-    min-width: 0;
+    gap: 4px;
+    width: max-content;
+    min-width: 100%;
+    justify-content: safe center;
   }
 
   .rail-link {
-    min-width: 0;
-    min-height: 52px;
-    padding: var(--space-1) 2px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    width: auto;
+    min-width: 66px;
+    height: 54px;
+    padding: 7px 6px 5px;
+    overflow: visible;
+    border-color: transparent;
+    background: none;
+    font-size: 11.5px;
+    line-height: 1;
+    text-align: center;
+  }
+
+  .rail-link:hover {
+    background: none;
+  }
+
+  .rail-link[aria-current="page"] {
+    border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: none;
   }
 
   .rail-label {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .content {
     padding: var(--space-6) var(--space-4) calc(var(--dock-height) + var(--space-6));
-  }
-}
-
-@media (max-width: 600px) {
-  .page-title {
-    display: none;
   }
 }
 

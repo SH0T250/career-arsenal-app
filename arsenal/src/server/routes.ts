@@ -5,6 +5,7 @@ import { HttpError, sendJson, type Route } from "./app.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
+import { mailRoutes, type MailRoutesOptions } from "./mail-routes.ts";
 import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
@@ -23,6 +24,7 @@ export interface AppRoutesOptions {
   applications?: ApplicationsRoutesOptions;
   interviews?: InterviewsRoutesOptions;
   leads?: LeadsRoutesOptions;
+  mail?: MailRoutesOptions;
   profile?: ProfileRoutesOptions;
 }
 
@@ -110,6 +112,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.leads) {
     routes.push(...leadsRoutes(options.leads));
+  }
+  if (options.mail) {
+    routes.push(...mailRoutes(options.mail));
   }
   if (options.profile) {
     routes.push(...profileRoutes(options.profile));

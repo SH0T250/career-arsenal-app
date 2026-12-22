@@ -13,6 +13,7 @@ import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
 import { mountInterviews } from "./pages/interviews.js";
 import { mountLeads } from "./pages/leads.js";
+import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -45,7 +46,6 @@ function requireElement(id) {
 const navList = requireElement("nav-list");
 const view = requireElement("view");
 const main = requireElement("main");
-const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
 const liveStatus = requireElement("live-status");
 const liveStatusLabel = requireElement("live-status-label");
@@ -219,6 +219,21 @@ function mountPage(parsed) {
       destroy: () => controller.destroy(),
     };
   }
+  if (parsed.page === "mail") {
+    const controller = mountMail(document, {
+      initialTab: parsed.mailTab ?? "action",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "mail",
+      onRoute: (next) => controller.onRoute(next.mailTab),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
   if (parsed.page === "leads") {
     const controller = mountLeads(document, {
       initialTab: parsed.leadsTab ?? "postings",
@@ -345,8 +360,27 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
-  pageTitle.textContent = label;
   document.title = `${label} | Career Arsenal`;
+  revealCurrentDockLink();
+}
+
+/**
+ * On the phone bottom dock the nav scrolls sideways. Keep the current page's
+ * link in view, the way the live dashboard dock does.
+ */
+function revealCurrentDockLink() {
+  const currentLink = navList.querySelector('a[aria-current="page"]');
+  const rail = navList.parentElement;
+  if (!(currentLink instanceof HTMLElement) || !rail) return;
+  if (rail.scrollWidth <= rail.clientWidth) return;
+  // Never scroll a link the keyboard user is on out of view during a refresh.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && rail.contains(focused) && focused !== currentLink) return;
+  const linkBox = currentLink.getBoundingClientRect();
+  const railBox = rail.getBoundingClientRect();
+  if (linkBox.left < railBox.left || linkBox.right > railBox.right) {
+    rail.scrollLeft += linkBox.left - railBox.left - (railBox.width - linkBox.width) / 2;
+  }
 }
 
 // Guard app-owned sidebar/dock link clicks BEFORE the hash changes so a

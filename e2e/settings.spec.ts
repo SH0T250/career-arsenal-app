@@ -291,7 +291,7 @@ test.describe("Settings layout and touch on mobile", () => {
     await page.goto("/#settings");
     const rail = await page.locator("nav.rail").boundingBox();
     expect(rail?.width).toBe(390);
-    expect(rail?.height).toBe(64);
+    expect(rail?.height).toBe(71);
     const mintBox = await page.getByTestId("accent-option-mint").boundingBox();
     const iceBox = await page.getByTestId("accent-option-ice").boundingBox();
     expect((iceBox?.y ?? 0) > (mintBox?.y ?? 0)).toBe(true);

@@ -36,8 +36,8 @@ const ROOT_TOKENS: Readonly<Record<string, string>> = {
   "--text-title": "1.125rem",
   "--text-display": "1.75rem",
   "--rail-width": "84px",
-  "--dock-height": "64px",
-  "--topbar-height": "64px",
+  "--dock-height": "71px",
+  "--topbar-height": "72px",
 };
 
 const ACCENTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {

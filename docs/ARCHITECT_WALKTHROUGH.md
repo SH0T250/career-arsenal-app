@@ -956,7 +956,23 @@ This pull request adds the **Job leads** inbox (`#leads`) to the War Room shell,
 
 ## PR 10. Email sweep
 
-Not started. This section will be written when that pull request is built.
+### What was built
+
+- Added SQLite migration `arsenal/src/db/migrations/006_email_sweep.sql` with two app-owned `STRICT` tables:
+  - `email_sweep_meta`: singleton row storing the last sweep date (`scanned_at`), optional mailbox label counts (`labels_json`), notes, and an optimistic concurrency `version`.
+  - `email_sweep_items`: stores action items, replies, application confirmations (with a partial unique index per `app_num`), recruiter outreach, and gig-platform entries, each with its own `version` counter.
+- Added strict Zod schemas (`arsenal/src/mail/schema.ts`), SQLite store (`arsenal/src/mail/store.ts`), and local HTTP routes (`arsenal/src/server/mail-routes.ts`) serving `GET/POST/PATCH/DELETE /api/mail` and `PUT /api/mail/meta`.
+- Built the War Room **Email sweep** page (`#mail` and `#mail/<tab>`) in `arsenal/public/js/mail-model.js`, `arsenal/public/js/pages/mail.js`, and `arsenal/public/css/mail.css` with 4 KPI tiles, 5 filter tabs (Needs action, Replies, Confirmations, Recruiters, Gig platforms), live search, grouped due-date rows, live tracker confirmation joins, expandable details, quick triage, accessible modals, live SSE refresh with focus preservation, and stacked mobile rows.
+
+- **Live dashboard shell match (sidebar follow-up).** The left rail, top bar, and phone dock now follow the live War Room dashboard. On desktop the rail is 84 px wide and shows only 46 x 46 px icon buttons under a full-width 72 px top bar. Hovering it, or moving keyboard focus into it, opens it to 232 px with icon and label on one line. The phone dock is a sideways scrolling row of 66 x 54 px icon-over-label buttons, and the current page scrolls into view. The menu labels use the live dashboard casing: **War Room** (the Overview page, still at `#overview`), Applications, Interviews, **Email Sweep**, **Job Leads**, Profile, and Settings. The Email Sweep and Job Leads page headings use the same casing. The War Room menu icon is the house outline from the live dashboard. The logo file is unchanged; CSS draws the rounded badge around it. Inactive rail icons stay borderless until hovered or active, the top bar omits a page breadcrumb, the content column uses the full viewport width, KPI cards use neutral borders with Outfit numerals, inactive tabs sit flat inside a single pill bar, table and group headers use sentence case, and long detail cells fold behind a Show more / Show less toggle.
+
+### Data ownership and backup note
+
+Unlike `applications`, which is a rebuildable index of `data/applications.md`, `email_sweep_meta` and `email_sweep_items` live only inside the workspace SQLite database (`.arsenal/arsenal.db`). Stop the server cleanly (so SQLite checkpoints WAL writes) before copying `.arsenal/arsenal.db` into your backup.
+
+### How to explain it in an interview
+
+"I kept the Email sweep log strictly local-first in SQLite with optimistic concurrency (`expectedVersion` returning `409` on stale writes) and strict Zod schemas at every API boundary. The Confirmations tab joins the live `applications` table against logged confirmations in SQLite so missing confirmations surface automatically without touching the markdown tracker."
 
 ## PR 11. Action queue
 

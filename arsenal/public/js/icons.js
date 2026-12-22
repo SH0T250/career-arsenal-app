@@ -7,16 +7,11 @@
  */
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @typedef {"overview" | "applications" | "interviews" | "leads" | "profile" | "settings"} IconName */
+/** @typedef {"overview" | "applications" | "interviews" | "mail" | "leads" | "profile" | "settings"} IconName */
 
 /** @type {Readonly<Record<IconName, readonly string[]>>} */
 const ICON_PATHS = Object.freeze({
-  overview: [
-    "M4 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
-    "M13 5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
-    "M13 13a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z",
-    "M4 17a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z",
-  ],
+  overview: ["M4 11l8-6.5 8 6.5v8.5H4z", "M10 19.5v-5h4v5"],
   applications: ["M8 6h12", "M8 12h12", "M8 18h12", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
   interviews: [
     "M7 3v3",
@@ -24,6 +19,10 @@ const ICON_PATHS = Object.freeze({
     "M4 8h16",
     "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
     "M8 13h3v3H8z",
+  ],
+  mail: [
+    "M3.5 7.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
+    "M4 7.5l8 6 8-6",
   ],
   leads: ["M4 13.5l2.5-8h11l2.5 8v6H4z", "M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"],
   profile: ["M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M5 20a7 7 0 0 1 14 0"],

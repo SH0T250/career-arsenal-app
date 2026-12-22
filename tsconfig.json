@@ -25,6 +25,7 @@
     "tests/overview-ui.test.ts",
     "tests/interviews-model.test.ts",
     "tests/leads-model.test.ts",
+    "tests/mail-model.test.ts",
     "tests/profile-model.test.ts",
     "tests/router.test.ts",
     "tests/settings-model.test.ts",
