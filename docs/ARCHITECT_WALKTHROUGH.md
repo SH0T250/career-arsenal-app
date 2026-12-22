@@ -1041,7 +1041,30 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 13. Documents and packet mirror
 
-Not started. This section will be written when that pull request is built.
+### What this change adds
+
+- **Packet mirror backend** (`arsenal/src/documents/schema.ts`, `arsenal/src/documents/artifacts.ts`, `arsenal/src/documents/mirror.ts`): reads `packet_mirror.dir` and `packet_mirror.staging` (default `Not Yet Applied`) from `config/profile.yml`, resolves per-row packet files (tailored CV PDF, cover letter PDF, cover payload JSON, archived JD, evaluation report, and interview prep doc) from `output/`, `jds/`, `reports/`, `interview-prep/`, and `data/pdf-index.tsv`, and mirrors them into per-company folders.
+- **Staging, promotion, and byte-identity sync**: roles in the applied family (`Applied`, `Responded`, `Interview`, `Offer`, `Hired`, `Rejected`) sit in `{dir}/{Company}/`, while evaluated roles not yet applied sit under `{dir}/{staging}/{Company}/`. When a role moves into the applied family, `syncPackets` promotes its packet files automatically (and demotes them back if a role moves out). Copies check both file size and SHA-256 digest before overwriting, and sync never deletes user-created files.
+- **Documents HTTP routes** (`arsenal/src/server/documents-routes.ts`):
+  - `GET /api/documents`: returns the mirror status, counts, and per-row packet cards, or a clean unconfigured state when `packet_mirror.dir` is unset.
+  - `POST /api/documents/sync`: runs an idempotent packet sync (same-origin and `X-Dashboard: 1` protected) and broadcasts an SSE refresh when files change.
+  - `GET /packet?f=` and `HEAD /packet?f=`: streams allowlisted packet types (`.pdf`, `.json`, `.txt`, `.md`, `.docx`) strictly confined inside the mirror folder, with `X-Content-Type-Options: nosniff`, strict CSP, and `Content-Disposition: attachment` for `.docx`.
+  - `POST /api/open-folder` and `POST /api/open-file`: validates the relative path with Zod `.strict()` and `realpath` identity confinement, returns `501` cleanly on Linux and macOS, and on Windows opens the confined path via `execFile` without any shell interpolation.
+- **Documents page UI** (`arsenal/public/js/documents-model.js`, `arsenal/public/js/pages/documents.js`, `arsenal/public/css/documents.css`): adds `Documents` to the left rail and mobile bottom dock, renders filter chips (`All`, `Applied`, `Not yet applied`, `Has interview prep`), search, sort (`Most recent activity`, `Company A to Z`), a responsive 3-column card grid (1 column on mobile) with color-coded file links, `Open folder`, `Sync folder`, `Role details`, `Posting`, `Show more` / `Show less`, and clean unconfigured/empty states.
+
+### Security and design guarantees
+
+- **Symlink and junction confinement**: every read, stream, sync, and Explorer open call resolves `realpath` and verifies device/inode containment (`isInsideByIdentity`) inside the configured mirror root, blocking `..` traversal, absolute paths, NUL bytes, and symlinks or Windows junctions pointing outside the mirror folder.
+- **No shell injection**: Windows folder and file opens pass the confined path via argv or an environment variable with `shell: false`, never interpolating paths into a command string.
+- **No silent file loss**: `syncPackets` is copy/promote/demote only and never removes files it did not mirror.
+- **Strict CSP and DOM safety**: every element is created through DOM APIs and `textContent` with zero `innerHTML` and zero inline styles.
+
+### How it is tested
+
+- `tests/documents-model.test.ts`: filter counts, search matching, recent and A-to-Z sorting, compact file filtering, short dates, stage classes, pagination labels, and safe external URL checks.
+- `tests/documents-mirror.test.ts`: mirror config parsing, folder sanitization, `?` employer fallback to `Via`, nested bundle `{NNN}-cv.pdf` collision prevention, SHA-256 byte-identity skip, promote/demote without deleting user files, symlink escape rejection, and sibling-role isolation at the same company.
+- `tests/server-documents.test.ts`: unconfigured response, `GET`/`HEAD /packet?f=` MIME allowlist, `attachment` header for `.docx`, traversal and symlink blocking, HTML refusal, same-origin and `X-Dashboard: 1` write gates, Zod `.strict()` rejection, `501` on non-Windows, and mocked Windows opener.
+- `e2e/documents.spec.ts`: Playwright tests for unconfigured empty state, desktop 1440px grid, filter chips, search, sort, `Show more`/`Show less`, `Role details` navigation, `/packet?f=` streaming, `501` toast on non-Windows, keyboard focus preservation across SSE refresh, mobile 390px single-column zero overflow, and zero CSP or off-host requests.
 
 ## PR 14. Answers
 

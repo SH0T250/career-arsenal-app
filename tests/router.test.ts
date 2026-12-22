@@ -11,7 +11,7 @@ import {
 } from "../arsenal/public/js/router.js";
 
 describe("nav registry", () => {
-  it("lists only the pages that exist: War Room, Applications, Interviews, Email Sweep, Job Leads, Ready to Send, Profile, and Settings", () => {
+  it("lists only the pages that exist: War Room, Applications, Interviews, Email Sweep, Job Leads, Ready to Send, Documents, Profile, and Settings", () => {
     expect(NAV_ITEMS.map((item) => [item.id, item.label])).toEqual([
       ["overview", "War Room"],
       ["applications", "Applications"],
@@ -19,6 +19,7 @@ describe("nav registry", () => {
       ["mail", "Email Sweep"],
       ["leads", "Job Leads"],
       ["ready", "Ready to Send"],
+      ["documents", "Documents"],
       ["profile", "Profile"],
       ["settings", "Settings"],
     ]);
@@ -29,6 +30,7 @@ describe("nav registry", () => {
       "mail",
       "leads",
       "ready",
+      "documents",
       "profile",
       "settings",
     ]);

@@ -17,6 +17,7 @@ import { mountLeads } from "./pages/leads.js";
 import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
+import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
@@ -257,6 +258,15 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "ready",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "documents") {
+    const controller = mountDocuments(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "documents",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
