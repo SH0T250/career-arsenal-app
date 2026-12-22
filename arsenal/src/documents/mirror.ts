@@ -42,6 +42,30 @@ import {
 /** Maximum profile.yml bytes read when resolving packet_mirror config. */
 const MAX_PROFILE_YAML_BYTES = 256 * 1024;
 
+const GENERIC_COMPANY_WORDS = new Set([
+  "labs",
+  "data",
+  "corp",
+  "group",
+  "tech",
+  "inc",
+  "llc",
+  "ltd",
+  "systems",
+  "solutions",
+  "studio",
+  "works",
+  "partners",
+  "services",
+  "analytics",
+  "dynamics",
+  "networks",
+  "ventures",
+  "software",
+  "company",
+  "technologies",
+]);
+
 export interface TrackerRowForMirror {
   id: string;
   num: number;
@@ -77,6 +101,7 @@ export type MirrorPathResult =
 
 /**
  * Reads packet_mirror configuration from <dataRoot>/config/profile.yml.
+ * Validates the original YAML object strictly with Zod .strict().
  * Returns null when unconfigured, unreadable, or invalid.
  * Relative packet_mirror.dir values resolve against dataRoot.
  */
@@ -90,16 +115,8 @@ export function readMirrorConfig(dataRoot: string): MirrorConfig | null {
     const doc = parseYaml(raw) as unknown;
     if (!doc || typeof doc !== "object") return null;
     const pm = (doc as Record<string, unknown>).packet_mirror;
-    if (!pm || typeof pm !== "object") return null;
-    const pmObj = pm as Record<string, unknown>;
-    if (typeof pmObj.dir !== "string" || !pmObj.dir.trim()) return null;
-    const parsed = mirrorConfigSchema.safeParse({
-      dir: pmObj.dir,
-      staging:
-        typeof pmObj.staging === "string" && pmObj.staging.trim()
-          ? pmObj.staging
-          : DEFAULT_STAGING_FOLDER,
-    });
+    if (!pm || typeof pm !== "object" || Array.isArray(pm)) return null;
+    const parsed = mirrorConfigSchema.safeParse(pm);
     if (!parsed.success) return null;
     const resolvedDir = isAbsolute(parsed.data.dir)
       ? resolve(parsed.data.dir)
@@ -131,7 +148,7 @@ export async function resolveConfinedMirrorPath(
     return { ok: false, code: "outside_mirror", message: "Path is outside the packet folder." };
   }
   const segments = normalizedInput ? normalizedInput.split("/").filter(Boolean) : [];
-  if (segments.some((seg) => seg === "." || seg === "..")) {
+  if (segments.some((seg) => seg === "." || seg === ".." || seg.includes(":"))) {
     return { ok: false, code: "outside_mirror", message: "Path is outside the packet folder." };
   }
   if (kind === "file" && segments.length === 0) {
@@ -208,6 +225,13 @@ async function assertNoEscapingSymlink(realRoot: string, targetPath: string): Pr
   return true;
 }
 
+function slugifyPart(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 /**
  * Computes all mirrorable artifacts for one tracker row. Nested output bundle
  * files (for example applications/{slug}/cv.pdf) are prefixed with the padded
@@ -216,7 +240,15 @@ async function assertNoEscapingSymlink(realRoot: string, targetPath: string): Pr
 export function packetFilesFor(
   row: Pick<
     TrackerRowForMirror,
-    "num" | "company" | "via" | "reportNumbers" | "reportFile" | "reportLink" | "reportTarget"
+    | "id"
+    | "num"
+    | "company"
+    | "role"
+    | "via"
+    | "reportNumbers"
+    | "reportFile"
+    | "reportLink"
+    | "reportTarget"
   >,
   sources: {
     artifacts?: ArtifactLinks | undefined;
@@ -254,13 +286,19 @@ export function packetFilesFor(
   if (report) files.push({ kind: "report", src: ["reports", report], name: report });
 
   const prepList = sources.prep ?? [];
-  const slug = report?.replace(/^\d+-/, "").replace(/-\d{4}-\d{2}-\d{2}\.md$/i, "");
-  if (slug && prepList.includes(`${slug}.md`)) {
-    files.push({
-      kind: "prep",
-      src: ["interview-prep", `${slug}.md`],
-      name: `interview-prep-${slug}.md`,
-    });
+  const reportSlug = report?.replace(/^\d+-/, "").replace(/-\d{4}-\d{2}-\d{2}\.md$/i, "");
+  const companyRoleSlug =
+    row.company && row.role ? `${slugifyPart(rowCompanyName(row))}-${slugifyPart(row.role)}` : "";
+  const prepCandidates = [companyRoleSlug, reportSlug].filter((s): s is string => Boolean(s));
+  for (const slug of prepCandidates) {
+    if (prepList.includes(`${slug}.md`)) {
+      files.push({
+        kind: "prep",
+        src: ["interview-prep", `${slug}.md`],
+        name: `interview-prep-${slug}.md`,
+      });
+      break;
+    }
   }
 
   return files.length > 0 ? { repNum, files } : null;
@@ -276,18 +314,39 @@ async function listDirSafe(dirPath: string): Promise<string[]> {
 
 /**
  * Matches an existing company folder in the mirror root (allowing informal
- * names like "Northwind" for "Northwind Labs") or mints a sanitized name.
+ * prefix names like "Northwind" for "Northwind Labs", while refusing generic
+ * single-word stopwords like "Data" or "Labs"), or mints a sanitized name.
  */
-export function resolveCompanyFolder(existingDirs: readonly string[], company: string): string {
+export function resolveCompanyFolder(
+  existingDirs: readonly string[],
+  company: string,
+  stagingName = DEFAULT_STAGING_FOLDER,
+): string {
   const key = normalizeCompany(company);
-  if (!key) return sanitizeFolder(company);
+  if (!key) return sanitizeFolder(company, stagingName);
+
   const exact = existingDirs.find((d) => normalizeCompany(d) === key);
   if (exact) return exact;
+
+  const keyWords = key.split(" ").filter(Boolean);
   const fuzzy = existingDirs.find((d) => {
     const dk = normalizeCompany(d);
-    return (dk.length >= 4 && key.includes(dk)) || (key.length >= 4 && dk.includes(key));
+    if (!dk) return false;
+    const dWords = dk.split(" ").filter(Boolean);
+    const [shorter, longer] =
+      dWords.length <= keyWords.length ? [dWords, keyWords] : [keyWords, dWords];
+    if (shorter.length === 0) return false;
+    // Must match at whole-word prefix boundary, and single-word matches must
+    // be distinctive (>= 5 chars and not a generic stopword like "Labs" or "Data").
+    if (shorter.length === 1) {
+      const word = shorter[0] ?? "";
+      if (word.length < 5 || GENERIC_COMPANY_WORDS.has(word)) return false;
+      return longer[0] === word;
+    }
+    return shorter.every((w, idx) => longer[idx] === w);
   });
-  return fuzzy ?? sanitizeFolder(company);
+
+  return fuzzy ?? sanitizeFolder(company, stagingName);
 }
 
 async function sha256File(filePath: string): Promise<string> {
@@ -317,12 +376,13 @@ async function copyIfChanged(
   dest: string,
   realRoot: string,
   actions: string[],
+  errors: string[],
   dryRun: boolean,
 ): Promise<void> {
   try {
     if (!existsSync(src)) return;
     if (!(await assertNoEscapingSymlink(realRoot, dest))) {
-      actions.push(`BLOCKED outside mirror: ${relative(realRoot, dest)}`);
+      errors.push(`BLOCKED outside mirror: ${relative(realRoot, dest)}`);
       return;
     }
     const existed = existsSync(dest);
@@ -336,7 +396,7 @@ async function copyIfChanged(
     );
   } catch (error) {
     const msg = error instanceof Error ? error.message : "copy failed";
-    actions.push(`ERROR copying ${posix.basename(src)}: ${msg}`);
+    errors.push(`ERROR copying ${posix.basename(src)}: ${msg}`);
   }
 }
 
@@ -344,7 +404,7 @@ export async function loadPackets(
   dataRoot: string,
   tracker: readonly TrackerRowForMirror[],
   options: { requireSource?: boolean } = {},
-): Promise<{ outDir: string; packets: Map<number, RowPacketSpec> }> {
+): Promise<{ outDir: string; packets: Map<string, RowPacketSpec> }> {
   const requireSource = options.requireSource ?? true;
   const outDir = resolve(dataRoot, "output");
   const [outputFiles, jds, reports, prep, indexText] = await Promise.all([
@@ -361,48 +421,55 @@ export async function loadPackets(
     exists: requireSource ? (rel) => existsSync(resolve(outDir, ...rel.split("/"))) : () => true,
   });
 
-  const packets = new Map<number, RowPacketSpec>();
+  const packets = new Map<string, RowPacketSpec>();
   for (const row of tracker) {
     const spec = packetFilesFor(row, {
-      artifacts: artifacts[row.num],
+      artifacts: artifacts[row.id],
       jds,
       reports,
       prep,
     });
-    if (spec) packets.set(row.num, spec);
+    if (spec) packets.set(row.id, spec);
   }
   return { outDir, packets };
 }
 
-const inflightByRoot = new Map<string, Promise<SyncPacketsResult>>();
+const inflightLiveByRoot = new Map<string, Promise<SyncPacketsResult>>();
 
 /**
  * Idempotent sync of every packet into the mirror folder. Promotes staged files
  * into the company folder when a row reaches the Applied family, and demotes
- * back to staging if a row moves back. Copy/promote only: never deletes user
- * files.
+ * back to staging if a row moves back. Files shared by sibling roles on both
+ * sides (for example a shared interview prep doc) are copied to both sides
+ * instead of oscillating. Never deletes user files or overwrites conflicting
+ * edits during promotion.
  */
 export function syncPackets(options: {
   dataRoot: string;
   tracker: readonly TrackerRowForMirror[];
   dryRun?: boolean;
 }): Promise<SyncPacketsResult> {
-  const key = resolve(options.dataRoot);
-  const existing = inflightByRoot.get(key);
-  if (existing) return existing;
-
   const dryRun = options.dryRun ?? false;
+  const key = resolve(options.dataRoot);
+  if (!dryRun) {
+    const existing = inflightLiveByRoot.get(key);
+    if (existing) return existing;
+  }
+
   const job = (async (): Promise<SyncPacketsResult> => {
     const cfg = readMirrorConfig(options.dataRoot);
     const actions: string[] = [];
-    if (!cfg) return { ok: false, disabled: true, actions };
+    const errors: string[] = [];
+    if (!cfg) return { ok: false, disabled: true, actions, errors };
     if (!existsSync(cfg.dir)) {
-      return { ok: false, actions: [`mirror dir missing: ${cfg.dir}`] };
+      return { ok: false, actions, errors: [`mirror dir missing: ${cfg.dir}`] };
     }
 
     const realRoot = await realpath(cfg.dir);
+    // requireSource: false so surviving mirrored files whose original output/
+    // source was cleaned up are still promoted when a row moves to Applied.
     const { outDir, packets } = await loadPackets(options.dataRoot, options.tracker, {
-      requireSource: true,
+      requireSource: false,
     });
 
     const rootEntries = await listDirSafe(realRoot);
@@ -417,11 +484,29 @@ export function syncPackets(options: {
 
     const stageRoot = join(realRoot, cfg.staging);
 
+    // Track files needed on each side per company folder so a file shared by an
+    // Applied row and a Staged row is copied to both instead of oscillating.
+    const neededMain = new Map<string, Set<string>>();
+    const neededStage = new Map<string, Set<string>>();
+    const rowFolders = new Map<string, { folder: string; applied: boolean }>();
+
     for (const row of options.tracker) {
-      const packet = packets.get(row.num);
+      const packet = packets.get(row.id);
       if (!packet) continue;
-      const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row));
+      const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row), cfg.staging);
       const applied = isAppliedFamilyStatus(row.statusRaw, row.statusId);
+      rowFolders.set(row.id, { folder, applied });
+      const map = applied ? neededMain : neededStage;
+      const set = map.get(folder) ?? new Set<string>();
+      for (const file of packet.files) set.add(file.name);
+      map.set(folder, set);
+    }
+
+    for (const row of options.tracker) {
+      const packet = packets.get(row.id);
+      const meta = rowFolders.get(row.id);
+      if (!packet || !meta) continue;
+      const { folder, applied } = meta;
       const mainDir = join(realRoot, folder);
       const stageDir = join(stageRoot, folder);
       const destDir = applied ? mainDir : stageDir;
@@ -430,15 +515,18 @@ export function syncPackets(options: {
         !(await assertNoEscapingSymlink(realRoot, mainDir)) ||
         !(await assertNoEscapingSymlink(realRoot, stageDir))
       ) {
-        actions.push(`BLOCKED symlink outside mirror for ${folder}`);
+        errors.push(`BLOCKED symlink outside mirror for ${folder}`);
         continue;
       }
 
       const [fromDir, toDir, verb] = applied
         ? [stageDir, mainDir, "promote"]
         : [mainDir, stageDir, "demote"];
+      const neededOnFromSide =
+        (applied ? neededStage : neededMain).get(folder) ?? new Set<string>();
 
       let moved = 0;
+      const conflictedFiles = new Set<string>();
       for (const file of packet.files) {
         const srcPath = join(fromDir, file.name);
         const destPath = join(toDir, file.name);
@@ -447,20 +535,55 @@ export function syncPackets(options: {
           !(await assertNoEscapingSymlink(realRoot, srcPath)) ||
           !(await assertNoEscapingSymlink(realRoot, destPath))
         ) {
-          actions.push(`BLOCKED symlink outside mirror: ${file.name}`);
+          errors.push(`BLOCKED symlink outside mirror: ${file.name}`);
           continue;
         }
-        if (!dryRun) {
-          await mkdir(toDir, { recursive: true });
-          try {
-            await rename(srcPath, destPath);
-          } catch {
-            await copyFile(srcPath, destPath);
-            await unlink(srcPath);
-          }
+
+        // If another sibling row at the same company still needs this file on
+        // the source side, copy instead of moving so neither row loses it.
+        if (neededOnFromSide.has(file.name)) {
+          await copyIfChanged(srcPath, destPath, realRoot, actions, errors, dryRun);
+          continue;
         }
-        moved += 1;
-        actions.push(`${verb} -> ${relative(realRoot, destPath).split("\\").join("/")}`);
+
+        // Never overwrite an existing different file at destPath during promotion
+        // or demotion (protects user edits).
+        if (existsSync(destPath)) {
+          if (await isCurrentCopy(srcPath, destPath)) {
+            if (!dryRun) {
+              try {
+                await unlink(srcPath);
+              } catch (error) {
+                const msg = error instanceof Error ? error.message : "unlink failed";
+                errors.push(`ERROR removing duplicate ${file.name}: ${msg}`);
+              }
+            }
+            moved += 1;
+          } else {
+            conflictedFiles.add(file.name);
+            errors.push(
+              `CONFLICT skipping ${verb} for ${relative(realRoot, destPath).split("\\").join("/")}: destination has different content`,
+            );
+          }
+          continue;
+        }
+
+        try {
+          if (!dryRun) {
+            await mkdir(toDir, { recursive: true });
+            try {
+              await rename(srcPath, destPath);
+            } catch {
+              await copyFile(srcPath, destPath);
+              await unlink(srcPath);
+            }
+          }
+          moved += 1;
+          actions.push(`${verb} -> ${relative(realRoot, destPath).split("\\").join("/")}`);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "move failed";
+          errors.push(`ERROR ${verb} ${file.name}: ${msg}`);
+        }
       }
 
       if (!dryRun && moved > 0 && fromDir !== realRoot && fromDir !== stageRoot) {
@@ -474,20 +597,21 @@ export function syncPackets(options: {
       }
 
       for (const file of packet.files) {
+        if (conflictedFiles.has(file.name)) continue;
         const srcPath =
           file.src[0] === "output"
             ? resolve(outDir, ...file.src.slice(1))
             : resolve(options.dataRoot, ...file.src);
-        await copyIfChanged(srcPath, join(destDir, file.name), realRoot, actions, dryRun);
+        await copyIfChanged(srcPath, join(destDir, file.name), realRoot, actions, errors, dryRun);
       }
     }
 
-    return { ok: true, actions };
+    return { ok: errors.length === 0, actions, errors };
   })().finally(() => {
-    inflightByRoot.delete(key);
+    if (!dryRun) inflightLiveByRoot.delete(key);
   });
 
-  inflightByRoot.set(key, job);
+  if (!dryRun) inflightLiveByRoot.set(key, job);
   return job;
 }
 
@@ -601,9 +725,9 @@ export async function listDocuments(options: {
 
   const claimedByFolder = new Map<string, Set<string>>();
   for (const row of tracker) {
-    const packet = packets.get(row.num);
+    const packet = packets.get(row.id);
     if (!packet) continue;
-    const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row));
+    const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row), cfg.staging);
     const applied = isAppliedFamilyStatus(row.statusRaw, row.statusId);
     const loc = applied ? folder : posix.join(cfg.staging, folder);
     const set = claimedByFolder.get(loc) ?? new Set<string>();
@@ -615,8 +739,8 @@ export async function listDocuments(options: {
   for (const row of tracker) {
     const repNum = reportNumOf(row);
     if (!repNum) continue;
-    const packet = packets.get(row.num);
-    const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row));
+    const packet = packets.get(row.id);
+    const folder = resolveCompanyFolder(rootDirs, rowCompanyName(row), cfg.staging);
     const applied = isAppliedFamilyStatus(row.statusRaw, row.statusId);
     const loc = applied ? folder : posix.join(cfg.staging, folder);
     const folderDiskPath = applied ? join(realRoot, folder) : join(realRoot, cfg.staging, folder);
@@ -654,9 +778,16 @@ export async function listDocuments(options: {
     const hasPrepFile = matchedNames.some((n) => classifyDocumentFile(n).kind === "prep");
     if (!hasPrepFile) {
       const reportFile = matchedNames.find((n) => classifyDocumentFile(n).kind === "report");
-      const slug = reportFile?.replace(/^\d+-/, "").replace(/-\d{4}-\d{2}-\d{2}\.md$/i, "");
-      if (slug && present.has(`interview-prep-${slug}.md`)) {
-        matchedNames.push(`interview-prep-${slug}.md`);
+      const reportSlug = reportFile?.replace(/^\d+-/, "").replace(/-\d{4}-\d{2}-\d{2}\.md$/i, "");
+      const companyRoleSlug =
+        row.company && row.role
+          ? `${slugifyPart(rowCompanyName(row))}-${slugifyPart(row.role)}`
+          : "";
+      for (const slug of [companyRoleSlug, reportSlug].filter((s): s is string => Boolean(s))) {
+        if (present.has(`interview-prep-${slug}.md`)) {
+          matchedNames.push(`interview-prep-${slug}.md`);
+          break;
+        }
       }
     }
 

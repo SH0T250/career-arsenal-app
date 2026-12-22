@@ -433,12 +433,7 @@ export function mountDocuments(doc) {
       hint.append(
         " to mirror tailored resumes, cover letters, job descriptions, evaluation reports, and interview prep into per-company folders.",
       );
-      const settingsLink = el(doc, "a", {
-        className: "doc-btn sm",
-        text: "Open Settings",
-        attrs: { href: "#settings" },
-      });
-      box.append(hint, settingsLink);
+      box.append(hint);
       bodyHost.replaceChildren(box);
       return;
     }

@@ -259,6 +259,19 @@ describe("Documents HTTP routes", () => {
     expect(opened).toHaveLength(2);
     expect(opened[1]?.kind).toBe("file");
 
+    // Disallowed executable/HTML file types rejected on open-file
+    const badHtml = await rawRequest(winSrv.port, {
+      method: "POST",
+      path: "/api/open-file",
+      headers: {
+        Origin: `http://127.0.0.1:${winSrv.port}`,
+        "X-Dashboard": "1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ rel: "Northwind Labs/bad.html" }),
+    });
+    expect(badHtml.status).toBe(403);
+
     // Traversal on open-file rejected
     const badFile = await rawRequest(winSrv.port, {
       method: "POST",

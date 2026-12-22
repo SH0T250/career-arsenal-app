@@ -16,11 +16,13 @@ export const DEFAULT_STAGING_FOLDER = "Not Yet Applied";
 
 /**
  * Statuses whose packets live in the main company folder (submitted roles,
- * including later rejections). Everything else sits under the staging folder.
+ * including assessments, interviews, offers, and later rejections). Everything
+ * else sits under the staging folder.
  */
 export const APPLIED_FAMILY_STATUSES: ReadonlySet<string> = new Set([
   "applied",
   "responded",
+  "assessment",
   "interview",
   "offer",
   "hired",
@@ -43,10 +45,8 @@ export function normalizeCompany(name: string): string {
     .trim();
 }
 
-/**
- * Strips Windows and POSIX forbidden filename characters so a company name
- * becomes a single safe directory segment.
- */
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
 function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     if (text.charCodeAt(i) < 32) return true;
@@ -62,13 +62,22 @@ function stripControlChars(text: string): string {
   return out;
 }
 
-export function sanitizeFolder(name: string): string {
+/**
+ * Strips Windows and POSIX forbidden filename characters so a company name
+ * becomes a single safe directory segment. Avoids Windows reserved device
+ * names and collisions with the configured staging folder name.
+ */
+export function sanitizeFolder(name: string, stagingName = DEFAULT_STAGING_FOLDER): string {
   const cleaned = stripControlChars(name)
     .replace(/[<>:"/\\|?*]/g, "")
     .replace(/\s+/g, " ")
     .replace(/[. ]+$/g, "")
     .trim();
   if (!cleaned || cleaned === "." || cleaned === "..") return "Unknown";
+  if (WINDOWS_RESERVED_NAMES.test(cleaned)) return `${cleaned}_company`;
+  if (cleaned.toLowerCase() === stagingName.trim().toLowerCase()) {
+    return `${cleaned} (Company)`;
+  }
   return cleaned;
 }
 
@@ -90,6 +99,7 @@ export function isSafeSingleSegment(name: string): boolean {
   if (name === "." || name === "..") return false;
   if (hasControlChars(name) || /[/\\<>:"|?*]/.test(name)) return false;
   if (/[. ]$/.test(name)) return false;
+  if (WINDOWS_RESERVED_NAMES.test(name)) return false;
   return true;
 }
 
@@ -234,6 +244,7 @@ export const syncPacketsResultSchema = z
     ok: z.boolean(),
     disabled: z.boolean().optional(),
     actions: z.array(z.string()),
+    errors: z.array(z.string()),
   })
   .strict();
 

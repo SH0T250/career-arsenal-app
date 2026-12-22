@@ -2,8 +2,10 @@ import { posix } from "node:path";
 import { normalizeCompany, rowCompanyName } from "./schema.ts";
 
 export interface ArtifactRowInput {
+  id: string;
   num: number;
   company: string;
+  role?: string;
   via: string;
   reportNumbers?: string;
   reportFile?: string | null;
@@ -21,27 +23,42 @@ export interface ArtifactLinks {
  * Strips leading zeros from a report number so "001" and "1" match as keys.
  */
 export function normalizeReportNum(raw: string): string {
-  const stripped = raw.trim().replace(/^0+/, "");
+  const stripped = raw.trim().replace(/^0+(?=\d)/, "");
   return stripped || "0";
 }
 
 /**
  * Extracts the report number for a tracker row from its stored report fields.
+ * SQLite stores report_numbers as a JSON array of strings (e.g. ["1","2"]).
  */
 export function reportNumOf(row: ArtifactRowInput): string | null {
-  if (row.reportNumbers) {
-    const first = row.reportNumbers
-      .split(",")
-      .map((s) => s.trim())
-      .find((s) => /^\d+$/.test(s));
-    if (first) return normalizeReportNum(first);
-  }
   for (const candidate of [row.reportFile, row.reportTarget, row.reportLink]) {
     if (!candidate) continue;
     const fileMatch = /(?:^|[/\\])(\d{1,4})-[^/\\]+\.md/i.exec(candidate);
     if (fileMatch?.[1]) return normalizeReportNum(fileMatch[1]);
     const bracketMatch = /\[(\d{1,4})\]/.exec(candidate);
     if (bracketMatch?.[1]) return normalizeReportNum(bracketMatch[1]);
+  }
+  if (row.reportNumbers) {
+    const trimmed = row.reportNumbers.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            const text = String(item ?? "").trim();
+            if (/^\d+$/.test(text)) return normalizeReportNum(text);
+          }
+        }
+      } catch {
+        // Fall through to CSV split.
+      }
+    }
+    const first = trimmed
+      .split(",")
+      .map((s) => s.trim())
+      .find((s) => /^\d+$/.test(s));
+    if (first) return normalizeReportNum(first);
   }
   return null;
 }
@@ -52,18 +69,25 @@ export function padBoundary(paddedNum: string): RegExp {
 
 function sanitizeOutputRel(raw: string | undefined): string | null {
   if (!raw) return null;
-  const trimmed = raw.trim().replace(/\\/g, "/");
+  let trimmed = raw.trim().replace(/\\/g, "/");
   if (!trimmed || trimmed === "-" || trimmed.includes("\0")) return null;
-  if (trimmed.startsWith("/") || /^[a-zA-Z]:/.test(trimmed)) return null;
-  const normalized = posix.normalize(trimmed);
+  if (trimmed.startsWith("output/")) {
+    trimmed = trimmed.slice("output/".length);
+  }
+  if (!trimmed || trimmed.startsWith("/") || /^[a-zA-Z]:/.test(trimmed)) return null;
+  const parts = trimmed.split("/").filter(Boolean);
+  if (parts.some((seg) => seg === "." || seg === ".." || seg.includes(":"))) return null;
+  const normalized = posix.normalize(parts.join("/"));
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return null;
   return normalized;
 }
 
 /**
  * Parses data/pdf-index.tsv into a map keyed by normalized report number.
- * Supports headered TSVs (report, cv, cover, payload or kind + path) as well
- * as simple 2-column or 4-column positional TSVs.
+ * Supports:
+ *   1. The engine's 6-column format: report \t pdf \t html \t format \t date \t kind
+ *      (where pdf/html start with "output/" and kind is "cv" or "cover")
+ *   2. Headered TSVs (report, cv, cover, payload or kind + path)
  */
 export function parseArtifactIndex(tsvText: string): Map<string, Partial<ArtifactLinks>> {
   const index = new Map<string, Partial<ArtifactLinks>>();
@@ -76,6 +100,7 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
   let colPayload = -1;
   let colKind = -1;
   let colPath = -1;
+  let isEngineSixCol = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]?.trim();
@@ -84,9 +109,13 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
 
     if (
       i === 0 &&
-      cols.some((c) => /^(report|report_num|num|cv|cover|payload|path|kind)$/i.test(c))
+      cols.some((c) => /^(report|report_num|num|pdf|cv|cover|payload|path|kind)$/i.test(c))
     ) {
       const lower = cols.map((c) => c.toLowerCase());
+      if (lower[0] === "report" && lower[1] === "pdf") {
+        isEngineSixCol = true;
+        continue;
+      }
       colReport = lower.findIndex((c) => c === "report" || c === "report_num" || c === "num");
       colCv = lower.findIndex((c) => c === "cv" || c === "cv_pdf" || c === "resume");
       colCover = lower.findIndex((c) => c === "cover" || c === "cover_pdf");
@@ -116,6 +145,20 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
         else if (kind === "cover" || kind === "cover-pdf") entry.cover = rel;
         else if (kind === "payload" || kind === "cover-payload") entry.payload = rel;
       }
+    } else if (isEngineSixCol || cols.length >= 5 || (cols[1] ?? "").startsWith("output/")) {
+      // Engine format: report \t pdf \t html \t format \t date \t kind
+      const pdfRel = sanitizeOutputRel(cols[1]);
+      const htmlOrPayload = cols[2] ?? "";
+      const kind = (cols[5] ?? "").toLowerCase();
+      if (kind === "cover") {
+        if (pdfRel) entry.cover = pdfRel;
+        if (/\.json$/i.test(htmlOrPayload)) {
+          const payloadRel = sanitizeOutputRel(htmlOrPayload);
+          if (payloadRel) entry.payload = payloadRel;
+        }
+      } else if (pdfRel) {
+        entry.cv = pdfRel;
+      }
     } else if (cols.length >= 2) {
       if (cols.length === 2) {
         const rel = sanitizeOutputRel(cols[1]);
@@ -143,23 +186,40 @@ export function parseArtifactIndex(tsvText: string): Map<string, Partial<Artifac
   return index;
 }
 
+function tokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
 function coverNameMatches(fileName: string, row: ArtifactRowInput): boolean {
+  const companyTokens = tokens(rowCompanyName(row));
+  if (companyTokens.join("").length < 4) return false;
+  if (row.role && row.role.trim()) {
+    const own = new Set([...companyTokens, ...tokens(row.role)]);
+    const rep = reportNumOf(row);
+    const stem = fileName.replace(/\.pdf$/i, "").replace(/\d{4}-\d{2}-\d{2}/g, " ");
+    const fileTokens = new Set(
+      tokens(stem).filter(
+        (t) => t !== "cover" && !(rep && /^\d+$/.test(t) && normalizeReportNum(t) === rep),
+      ),
+    );
+    return fileTokens.size === own.size && [...fileTokens].every((t) => own.has(t));
+  }
   const stem = fileName
     .replace(/-cover\.pdf$/i, "")
     .replace(/[^a-z0-9]+/gi, " ")
     .trim()
     .toLowerCase();
   const companyKey = normalizeCompany(rowCompanyName(row));
-  if (!stem || !companyKey) return false;
-  const firstWord = companyKey.split(" ")[0] ?? "";
-  if (stem.includes(companyKey)) return true;
-  return firstWord.length >= 4 && stem.startsWith(firstWord);
+  return Boolean(stem && companyKey && stem.includes(companyKey));
 }
 
 /**
- * Resolves output/-relative CV, cover letter, and cover payload paths per
- * tracker row. Files claimed by the manifest are never reassigned to another
- * row by a filename guess.
+ * Resolves output/-relative CV, cover letter, and cover payload paths keyed
+ * by stable row.id. Files claimed by the manifest are never reassigned to
+ * another row by a filename guess.
  */
 export function resolveArtifacts(
   rows: readonly ArtifactRowInput[],
@@ -168,7 +228,7 @@ export function resolveArtifacts(
     outputFiles?: readonly string[];
     exists?: (rel: string) => boolean;
   },
-): Record<number, ArtifactLinks> {
+): Record<string, ArtifactLinks> {
   const outputFiles = options.outputFiles ?? [];
   const exists = options.exists ?? (() => true);
   const live = (rel: string | null | undefined): string | null => (rel && exists(rel) ? rel : null);
@@ -183,18 +243,18 @@ export function resolveArtifacts(
   const unclaimedCovers = outputFiles.filter(
     (f) => /-cover\.pdf$/i.test(f) && !/^cv-/i.test(f) && !claimed.has(f),
   );
-  const coverOwners = new Map<string, number[]>();
+  const coverOwners = new Map<string, string[]>();
   for (const row of rows) {
     for (const file of unclaimedCovers) {
       if (coverNameMatches(file, row)) {
         const list = coverOwners.get(file) ?? [];
-        list.push(row.num);
+        list.push(row.id);
         coverOwners.set(file, list);
       }
     }
   }
 
-  const out: Record<number, ArtifactLinks> = {};
+  const out: Record<string, ArtifactLinks> = {};
   for (const row of rows) {
     const rep = reportNumOf(row);
     const linked = (rep ? options.index.get(normalizeReportNum(rep)) : undefined) ?? {};
@@ -220,7 +280,7 @@ export function resolveArtifacts(
     if (!cover) {
       const mine = unclaimedCovers.filter((f) => {
         const owners = coverOwners.get(f) ?? [];
-        return owners.length === 1 && owners[0] === row.num;
+        return owners.length === 1 && owners[0] === row.id;
       });
       cover = mine.length === 1 ? (mine[0] ?? null) : null;
     }
@@ -234,7 +294,7 @@ export function resolveArtifacts(
     }
 
     if (cv || cover || payload) {
-      out[row.num] = { cv, cover, payload };
+      out[row.id] = { cv, cover, payload };
     }
   }
 

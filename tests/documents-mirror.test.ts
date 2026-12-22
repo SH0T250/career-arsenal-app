@@ -100,20 +100,20 @@ describe("documents schema & artifact resolution", () => {
     ].join("\n");
     const index = parseArtifactIndex(tsv);
     const rows = [
-      { num: 1, company: "Acme", via: "Direct", reportNumbers: "42" },
-      { num: 2, company: "Acme", via: "Direct", reportNumbers: "43" },
+      { id: "1", num: 1, company: "Acme", role: "Ops", via: "Direct", reportNumbers: '["42"]' },
+      { id: "2", num: 2, company: "Acme", role: "Analyst", via: "Direct", reportNumbers: '["43"]' },
     ];
     const resolved = resolveArtifacts(rows, {
       index,
       outputFiles: ["acme-ops-cover.pdf", "acme-analyst-cover.pdf"],
       exists: () => true,
     });
-    expect(resolved[1]).toEqual({
+    expect(resolved["1"]).toEqual({
       cv: "applications/acme-ops/cv.pdf",
       cover: "acme-ops-cover.pdf",
       payload: "applications/acme-ops/payload.json",
     });
-    expect(resolved[2]).toEqual({
+    expect(resolved["2"]).toEqual({
       cv: null,
       cover: "acme-analyst-cover.pdf",
       payload: null,
@@ -127,7 +127,7 @@ describe("documents schema & artifact resolution", () => {
         reportTarget: null,
       },
       {
-        artifacts: resolved[1],
+        artifacts: resolved["1"],
         jds: ["042-acme-ops.md"],
         reports: ["042-acme-ops-2026-11-03.md"],
         prep: ["acme-ops.md"],
@@ -148,6 +148,7 @@ describe("documents schema & artifact resolution", () => {
     expect(resolveCompanyFolder(["Kindling"], "Blue Heron Analytics")).toBe("Blue Heron Analytics");
     expect(
       reportNumOf({
+        id: "1",
         num: 1,
         company: "A",
         via: "Direct",
@@ -343,5 +344,160 @@ describe("mirror config, SHA-256 skip, sync promote/demote, and symlink confinem
     } finally {
       wsDb.close();
     }
+  });
+
+  it("parses the engine 6-column pdf-index.tsv with output/ prefix and rejects drive segments", () => {
+    const tsv = [
+      "report\tpdf\thtml\tformat\tdate\tkind",
+      "001\toutput/applications/northwind/cv.pdf\toutput/applications/northwind/cv.html\tletter\t2026-11-03\tcv",
+      "001\toutput/northwind-cover.pdf\toutput/cover-payload-001.json\tletter\t2026-11-03\tcover",
+      "002\toutput/foo/D:/evil.pdf\t-\tletter\t2026-11-03\tcv",
+    ].join("\n");
+    const idx = parseArtifactIndex(tsv);
+    expect(idx.get("1")).toEqual({
+      cv: "applications/northwind/cv.pdf",
+      cover: "northwind-cover.pdf",
+      payload: "cover-payload-001.json",
+    });
+    expect(idx.get("2")).toBeUndefined();
+  });
+
+  it("keys packets by stable row.id so duplicate tracker numbers never cross-contaminate", async () => {
+    const root = makeTempDir("arsenal-doc-dupid-");
+    const mirror = join(root, "packets");
+    mkdirSync(mirror, { recursive: true });
+    writeRel(root, "config/profile.yml", "packet_mirror:\n  dir: packets\n");
+    writeRel(root, "reports/001-alpha-2026-11-03.md", "# Alpha");
+    writeRel(root, "reports/002-beta-2026-11-04.md", "# Beta");
+
+    const rows: TrackerRowForMirror[] = [
+      {
+        id: "1~aaa",
+        num: 1,
+        date: "2026-11-03",
+        appliedDate: null,
+        company: "Alpha Co",
+        via: "Direct",
+        role: "Engineer",
+        url: "",
+        statusRaw: "Applied",
+        statusId: "applied",
+        statusLabel: "Applied",
+        reportNumbers: '["1"]',
+        reportFile: "reports/001-alpha-2026-11-03.md",
+        reportLink: null,
+        reportTarget: null,
+      },
+      {
+        id: "1~bbb",
+        num: 1,
+        date: "2026-11-04",
+        appliedDate: null,
+        company: "Beta Co",
+        via: "Direct",
+        role: "Analyst",
+        url: "",
+        statusRaw: "Assessment",
+        statusId: "assessment",
+        statusLabel: "Assessment",
+        reportNumbers: '["2"]',
+        reportFile: "reports/002-beta-2026-11-04.md",
+        reportLink: null,
+        reportTarget: null,
+      },
+    ];
+
+    const res = await syncPackets({ dataRoot: root, tracker: rows });
+    expect(res.ok).toBe(true);
+    expect(existsSync(join(mirror, "Alpha Co", "001-alpha-2026-11-03.md"))).toBe(true);
+    expect(existsSync(join(mirror, "Alpha Co", "002-beta-2026-11-04.md"))).toBe(false);
+    // Assessment stays in main company folder (applied family), not staged
+    expect(existsSync(join(mirror, "Beta Co", "002-beta-2026-11-04.md"))).toBe(true);
+    expect(existsSync(join(mirror, "Not Yet Applied", "Beta Co"))).toBe(false);
+  });
+
+  it("does not oscillate shared interview-prep files across sibling Applied and Staged rows and protects conflicting user edits", async () => {
+    const root = makeTempDir("arsenal-doc-sibling-");
+    const mirror = join(root, "packets");
+    mkdirSync(mirror, { recursive: true });
+    writeRel(root, "config/profile.yml", "packet_mirror:\n  dir: packets\n");
+    writeRel(root, "reports/010-acme-ops-2026-11-03.md", "# Report 10");
+    writeRel(root, "reports/011-acme-ops-2026-11-04.md", "# Report 11");
+    writeRel(root, "interview-prep/acme-ops.md", "# Shared Prep");
+
+    const rows: TrackerRowForMirror[] = [
+      {
+        id: "10",
+        num: 10,
+        date: "2026-11-03",
+        appliedDate: "2026-11-03",
+        company: "Acme Corp",
+        via: "Direct",
+        role: "Ops Lead",
+        url: "",
+        statusRaw: "Applied",
+        statusId: "applied",
+        statusLabel: "Applied",
+        reportNumbers: '["10"]',
+        reportFile: "reports/010-acme-ops-2026-11-03.md",
+        reportLink: null,
+        reportTarget: null,
+      },
+      {
+        id: "11",
+        num: 11,
+        date: "2026-11-04",
+        appliedDate: null,
+        company: "Acme Corp",
+        via: "Direct",
+        role: "Ops Lead II",
+        url: "",
+        statusRaw: "Evaluated",
+        statusId: "evaluated",
+        statusLabel: "Evaluated",
+        reportNumbers: '["11"]',
+        reportFile: "reports/011-acme-ops-2026-11-04.md",
+        reportLink: null,
+        reportTarget: null,
+      },
+    ];
+
+    const first = await syncPackets({ dataRoot: root, tracker: rows });
+    expect(first.ok).toBe(true);
+    expect(existsSync(join(mirror, "Acme Corp", "interview-prep-acme-ops.md"))).toBe(true);
+    expect(
+      existsSync(join(mirror, "Not Yet Applied", "Acme Corp", "interview-prep-acme-ops.md")),
+    ).toBe(true);
+
+    // Second sync must be a complete no-op (zero oscillation)
+    const second = await syncPackets({ dataRoot: root, tracker: rows });
+    expect(second.actions).toEqual([]);
+    expect(second.errors).toEqual([]);
+
+    // Conflicting user edit at promotion target is preserved and reported
+    writeRel(mirror, "Acme Corp/011-acme-ops-2026-11-04.md", "USER EDITED VERSION");
+    const promoteConflict = await syncPackets({
+      dataRoot: root,
+      tracker: [
+        rows[0]!,
+        { ...rows[1]!, statusRaw: "Applied", statusId: "applied", statusLabel: "Applied" },
+      ],
+    });
+    expect(promoteConflict.ok).toBe(false);
+    expect(promoteConflict.errors.some((e) => e.includes("CONFLICT"))).toBe(true);
+    expect(readFileSync(join(mirror, "Acme Corp", "011-acme-ops-2026-11-04.md"), "utf8")).toBe(
+      "USER EDITED VERSION",
+    );
+  });
+
+  it("rejects unknown packet_mirror YAML keys and generic folder name false matches", () => {
+    const root = makeTempDir("arsenal-doc-strictcfg-");
+    writeRel(root, "config/profile.yml", "packet_mirror:\n  dir: packets\n  unknown_key: true\n");
+    expect(readMirrorConfig(root)).toBeNull();
+
+    expect(resolveCompanyFolder(["Data", "Labs"], "Databricks")).toBe("Databricks");
+    expect(resolveCompanyFolder(["Northwind"], "Northwind Labs")).toBe("Northwind");
+    expect(sanitizeFolder("CON")).toBe("CON_company");
+    expect(sanitizeFolder("Not Yet Applied", "Not Yet Applied")).toBe("Not Yet Applied (Company)");
   });
 });

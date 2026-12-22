@@ -38,6 +38,8 @@ const PACKET_CONTENT_TYPES: Readonly<Record<string, PacketMimeSpec>> = Object.fr
   },
 });
 
+const TEXT_EXTENSIONS = new Set([".md", ".json", ".txt"]);
+
 export interface DocumentsRoutesOptions {
   db: Database;
   dataRoot: string;
@@ -49,21 +51,41 @@ export interface DocumentsRoutesOptions {
 }
 
 /**
- * Opens a confined folder or file on Windows without any shell interpolation.
- * Paths are passed via argv or an environment variable so special characters
- * (quotes, $, backticks, semicolons) can never execute commands.
+ * Opens a confined folder or allowlisted document file on Windows without any
+ * shell interpolation.
+ * - explorer.exe commonly exits with status 1 even when the window opened
+ *   cleanly, so exit codes 0 and 1 are treated as success.
+ * - Text formats open directly in notepad.exe (argv array, no shell).
+ * - Other allowlisted formats (.pdf, .docx) use Start-Process -FilePath via
+ *   $env:CA_OPEN_TARGET so special characters can never execute commands.
  */
 async function defaultWindowsOpen(targetPath: string, kind: "file" | "folder"): Promise<void> {
   if (kind === "folder") {
-    await execFileAsync("explorer.exe", [targetPath], {
-      windowsHide: true,
+    try {
+      await execFileAsync("explorer.exe", [targetPath], {
+        windowsHide: true,
+        timeout: 15_000,
+      });
+    } catch (error: unknown) {
+      const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : null;
+      if (code === 1) return;
+      throw error;
+    }
+    return;
+  }
+
+  const ext = extname(targetPath).toLowerCase();
+  if (TEXT_EXTENSIONS.has(ext)) {
+    await execFileAsync("notepad.exe", [targetPath], {
+      windowsHide: false,
       timeout: 15_000,
     });
     return;
   }
+
   await execFileAsync(
     "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -LiteralPath $env:CA_OPEN_TARGET"],
+    ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:CA_OPEN_TARGET"],
     {
       windowsHide: true,
       timeout: 15_000,
@@ -105,10 +127,11 @@ export function documentsRoutes(options: DocumentsRoutesOptions): Route[] {
       tracker,
       dryRun: parsed.data.dryRun,
     });
-    if (result.ok && !parsed.data.dryRun && result.actions.length > 0) {
+    if (!parsed.data.dryRun && result.actions.length > 0) {
       options.liveHub?.broadcastRefresh();
     }
-    sendJson(res, result.disabled ? 404 : result.ok ? 200 : 400, result);
+    const status = result.disabled ? 404 : result.ok ? 200 : 207;
+    sendJson(res, status, result);
   };
 
   const packetHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -187,6 +210,17 @@ export function documentsRoutes(options: DocumentsRoutesOptions): Route[] {
       if (!confined.ok) {
         const status = confined.code === "not_found" ? 404 : 400;
         throw new HttpError(status, confined.code, confined.message);
+      }
+
+      if (kind === "file") {
+        const ext = extname(confined.realPath).toLowerCase();
+        if (!PACKET_CONTENT_TYPES[ext]) {
+          throw new HttpError(
+            403,
+            "unsupported_file_type",
+            "This file type cannot be opened here.",
+          );
+        }
       }
 
       if (platform !== "win32") {
