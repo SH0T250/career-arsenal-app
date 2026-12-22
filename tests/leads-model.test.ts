@@ -90,7 +90,11 @@ describe("leads-model", () => {
       ["Salem OR, remote ok", "", ["OR"], true],
       ["Seattle WA metro", "", ["WA"], true],
       ["Bend, OR area", "", ["OR"], true],
-      ["Remote, OR hybrid", "", ["OR"], true],
+      ["Seattle WA hybrid", "", ["WA"], true],
+      ["Denver CO remote", "", ["CO"], true],
+      ["Remote, OR hybrid", "", ["OR"], false],
+      ["Hybrid, OR remote", "", ["OR"], false],
+      ["Work from home OR hybrid", "", ["OR"], false],
       ["Hybrid OR remote", "", ["OR"], false],
     ];
     for (const [loc, reg, terms, expected] of parityCases) {

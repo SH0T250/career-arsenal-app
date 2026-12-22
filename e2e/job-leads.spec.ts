@@ -265,11 +265,16 @@ test("keeps keyboard focus on lead controls and filter chips across a Refresh re
     const card = page.locator(".ld-card", { hasText: "Northwind Grid" });
     await expect(card).toBeVisible();
 
+    // Marks the focused control before Refresh. The redraw replaces every node, so the mark is
+    // gone only after the rebuild, which proves the redraw finished before focus is checked.
     const refreshAndWait = async () => {
+      await page.evaluate(() => {
+        document.activeElement?.setAttribute("data-before-refresh", "1");
+      });
       const done = page.waitForResponse((res) => res.url().endsWith("/api/leads"));
       await page.locator("#refresh-button").evaluate((btn) => (btn as HTMLButtonElement).click());
       await done;
-      await page.waitForTimeout(150);
+      await expect(page.locator("[data-before-refresh]")).toHaveCount(0);
     };
 
     for (const name of ["Remote only", "Show dismissed"]) {

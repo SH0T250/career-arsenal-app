@@ -686,13 +686,15 @@ export function mountLeads(doc, options = {}) {
           return;
         }
         isMutating = false;
+        if (destroyed) return;
+        const savedFocusId = existing ? `edit:${existing.id}` : dialogTriggerFocusId;
+        const stillThisDialog = activeDialog === dialog;
+        // Only the dialog that started this save may switch tabs or change the address.
         const nextTab = tabForKind(selectedKind);
-        if (nextTab !== activeTab) {
+        if (stillThisDialog && nextTab !== activeTab) {
           activeTab = nextTab;
           options.onNavigateHash?.(hashForLeadTab(activeTab));
         }
-        const savedFocusId = existing ? `edit:${existing.id}` : dialogTriggerFocusId;
-        const stillThisDialog = activeDialog === dialog;
         if (stillThisDialog) closeActiveDialog({ skipFocus: true });
         announce(existing ? `Updated ${company} lead.` : `Added ${company} lead.`);
         await loadData({
@@ -845,6 +847,7 @@ export function mountLeads(doc, options = {}) {
           return;
         }
         isMutating = false;
+        if (destroyed) return;
         const savedRegionFocusId = dialogTriggerFocusId;
         const stillThisDialog = activeDialog === dialog;
         if (stillThisDialog) closeActiveDialog({ skipFocus: true });
