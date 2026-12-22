@@ -815,6 +815,7 @@ export function mountMail(doc, options = {}) {
       }
       deletingItem = null;
       deleteDialog.close();
+      pendingFocusFallbacks = ["toolbar:search", "header:add"];
       announce("Email sweep item deleted.");
       await loadData();
     } catch {
@@ -1394,14 +1395,14 @@ export function mountMail(doc, options = {}) {
 
         const actTd = doc.createElement("td");
         const actWrap = el(doc, "div", "mail-row-actions");
-        if (row.state !== "ok") {
+        if (!row.duplicateNum && row.state !== "ok") {
           const okBtn = createButton(doc, "Mark found", "mail-btn sm", `confirm-ok:${row.appNum}`);
           okBtn.addEventListener("click", () => {
             void setConfirmationState(row, "ok", okBtn);
           });
           actWrap.append(okBtn);
         }
-        if (row.state !== "gap") {
+        if (!row.duplicateNum && row.state !== "gap") {
           const gapBtn = createButton(doc, "Mark gap", "mail-btn sm", `confirm-gap:${row.appNum}`);
           gapBtn.addEventListener("click", () => {
             void setConfirmationState(row, "gap", gapBtn);
@@ -1412,7 +1413,9 @@ export function mountMail(doc, options = {}) {
           const existing = row.item;
           const editBtn = createButton(doc, "Edit", "mail-btn sm", `edit:${existing.id}`);
           editBtn.addEventListener("click", () => openItemDialog(editBtn, { item: existing }));
-          actWrap.append(editBtn);
+          const delBtn = createButton(doc, "Delete", "mail-btn sm danger", `del:${existing.id}`);
+          delBtn.addEventListener("click", () => openDeleteDialog(delBtn, existing));
+          actWrap.append(editBtn, delBtn);
         }
         actTd.append(actWrap);
 

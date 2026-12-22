@@ -225,6 +225,24 @@ test.describe("War Room Email sweep page", () => {
       await page.getByRole("button", { name: "Delete" }).first().click();
       await page.locator("dialog[open]").getByRole("button", { name: "Delete" }).click();
       await expect(page.locator(".mail-table")).not.toContainText("Send updated portfolio link");
+      const activeAfterDelete = await page.evaluate(() => document.activeElement?.tagName ?? "");
+      expect(activeAfterDelete).not.toBe("BODY");
+
+      // Confirmations tab renders Delete next to Edit for logged confirmation items
+      await page.locator('.mail-tab[data-mail-tab="confirm"]').click();
+      const confirmDeleteBtn = page
+        .locator(".mail-table tbody tr.mail-row")
+        .getByRole("button", { name: "Delete" })
+        .first();
+      await expect(confirmDeleteBtn).toBeVisible();
+      await confirmDeleteBtn.click();
+      await page.locator("dialog[open]").getByRole("button", { name: "Delete" }).click();
+      await expect(confirmDeleteBtn).toHaveCount(0);
+      const activeAfterConfirmDelete = await page.evaluate(
+        () => document.activeElement?.tagName ?? "",
+      );
+      expect(activeAfterConfirmDelete).not.toBe("BODY");
+      await page.locator('.mail-tab[data-mail-tab="action"]').click();
 
       // Log sweep modal updates footer labels
       await page.getByRole("button", { name: "Log sweep" }).click();

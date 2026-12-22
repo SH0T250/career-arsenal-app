@@ -199,6 +199,47 @@ describe("mail-model", () => {
     expect(rows[2]?.detail).toBe("Dec 18 · jobs@example.com");
   });
 
+  it("marks duplicate app numbers without emitting an extra orphan confirmation row", () => {
+    const apps: MailAppRef[] = [
+      {
+        id: "10a",
+        num: 10,
+        company: "Northwind Grid",
+        role: "Implementation Lead",
+        statusId: "applied",
+        statusLabel: "Applied",
+        appliedDate: "2026-12-18",
+        date: "2026-12-18",
+      },
+      {
+        id: "10b",
+        num: 10,
+        company: "Harborline Logistics",
+        role: "Operations Lead",
+        statusId: "applied",
+        statusLabel: "Applied",
+        appliedDate: "2026-12-19",
+        date: "2026-12-19",
+      },
+    ];
+    const items: MailItem[] = [
+      makeItem({
+        id: "dup-c1",
+        kind: "confirmation",
+        appNum: 10,
+        confirmState: "ok",
+        eventDate: "2026-12-19",
+        who: "jobs@example.com",
+        detail: "Confirmation received",
+      }),
+    ];
+
+    const rows = buildConfirmationRows(items, apps);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.duplicateNum && r.state === "new" && r.item === null)).toBe(true);
+    expect(rows.every((r) => r.app !== null)).toBe(true);
+  });
+
   it("filters lists and formats/parses mailbox labels", () => {
     const list = [
       { who: "Northwind Grid", title: "Send references" },

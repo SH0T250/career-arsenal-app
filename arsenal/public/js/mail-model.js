@@ -335,7 +335,7 @@ export function buildConfirmationRows(items, applications) {
 
   for (const app of appliedApps) {
     const isDuplicateNum = (numCounts.get(app.num) ?? 0) > 1;
-    if (!isDuplicateNum) seenNums.add(app.num);
+    seenNums.add(app.num);
     const rec = isDuplicateNum ? null : (byAppNum.get(app.num) ?? null);
     if (!rec) {
       rows.push({
