@@ -342,7 +342,7 @@ export function mountActionQueue(doc, options = {}) {
    */
   function restoreListFocus(anchor) {
     if (!anchor) return;
-    if (!focusIsUnclaimed() || focusMovedWhileBusy) return;
+    if (!focusIsUnclaimed()) return;
     const attr = `data-aq-${anchor.kind}`;
     const container = anchor.kind === "restore" ? doneList : openList;
     const candidates = [...container.querySelectorAll(`[${attr}]`)].filter(
