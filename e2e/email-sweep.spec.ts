@@ -156,6 +156,20 @@ test.describe("War Room Email sweep page", () => {
 
       await page.goto(`${harness.baseUrl}/#mail`);
       await expect(page.getByRole("heading", { level: 1, name: "Email Sweep" })).toBeVisible();
+      // Live parity checks: Outfit numerals, sentence-case headers, flat inactive tabs, neutral KPI borders.
+      const kpiFont = await page
+        .locator(".mail-kpi-value")
+        .first()
+        .evaluate((el) => getComputedStyle(el).fontFamily);
+      expect(kpiFont).toContain("Outfit");
+      await expect(page.locator(".mail-table thead th").first()).toHaveCSS(
+        "text-transform",
+        "none",
+      );
+      await expect(page.locator('.mail-tab[aria-pressed="false"]').first()).toHaveCSS(
+        "border-top-color",
+        "rgba(0, 0, 0, 0)",
+      );
       await expect(page.locator(".mail-kpi")).toHaveCount(4);
       await expect(page.locator(".mail-tab")).toHaveCount(5);
 
@@ -282,9 +296,27 @@ test.describe("War Room Email sweep page", () => {
         }),
       );
 
+      createMailItem(
+        harness.wsDb.db,
+        mailItemCreateSchema.parse({
+          kind: "action",
+          who: "Summit Ridge Systems",
+          eventDate: null,
+          title: "Review technical assessment scope",
+          detail:
+            "Long scope summary for the take-home exercise covering SQLite migrations, local-first HTTP boundary checks, responsive table layout, and keyboard accessibility across desktop and mobile viewports with zero external dependencies.",
+        }),
+      );
+
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${harness.baseUrl}/#mail`);
-      await expect(page.locator(".mail-table tbody tr.mail-row")).toHaveCount(1);
+      await expect(page.locator(".mail-table tbody tr.mail-row")).toHaveCount(2);
+      const showMoreBtn = page.getByRole("button", { name: "Show more" });
+      await expect(showMoreBtn).toBeVisible();
+      await showMoreBtn.click();
+      await expect(page.getByRole("button", { name: "Show less" })).toBeVisible();
+      await page.getByRole("button", { name: "Show less" }).click();
+      await expect(page.getByRole("button", { name: "Show more" })).toBeVisible();
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,

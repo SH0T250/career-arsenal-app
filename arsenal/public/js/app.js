@@ -46,7 +46,6 @@ function requireElement(id) {
 const navList = requireElement("nav-list");
 const view = requireElement("view");
 const main = requireElement("main");
-const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
 const liveStatus = requireElement("live-status");
 const liveStatusLabel = requireElement("live-status-label");
@@ -361,7 +360,6 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
-  pageTitle.textContent = label;
   document.title = `${label} | Career Arsenal`;
   revealCurrentDockLink();
 }

@@ -190,7 +190,7 @@ test.describe("the recorders in this suite really record", () => {
 });
 
 test("header wraps cleanly at 320 px viewport with 32 px zoomed text", async ({ page }) => {
-  // Note: .page-title is hidden below 600 px, so this exercises .brand + .status-chip wrapping.
+  // Exercises .brand + .status-chip wrapping at 320 px with 32 px zoomed text.
   await page.setViewportSize({ width: 320, height: 640 });
   // Append 32 px root text size to the same-origin stylesheet so CSP stays untouched.
   await page.route("**/css/shell.css", async (route) => {
@@ -252,6 +252,11 @@ test.describe("desktop 1280x800", () => {
       "Profile",
       "Settings",
     ]);
+    // No breadcrumb beside Career Arsenal, and inactive rail icons have transparent borders.
+    await expect(page.locator("#page-title")).toHaveCount(0);
+    const inactiveLink = page.locator('.rail-link[data-page="overview"]');
+    await expect(inactiveLink).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    await expect(inactiveLink).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     const mail = page.locator('.rail-link[data-page="mail"]');
     const collapsed = await mail.boundingBox();
     expect(collapsed?.width).toBe(46);
