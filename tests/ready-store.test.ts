@@ -326,6 +326,30 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     expect(payload.rebuild).toEqual([{ row: 99, company: "Old Corp" }]);
   });
 
+  it("keeps auto row numbers monotonic after delete and scopes Approve All to reviewed rows", () => {
+    const db = openMemDb();
+    const p1 = createReadyPacket(
+      db,
+      readyPacketCreateSchema.parse({ company: "Alpha Co", role: "Engineer" }),
+    );
+    deleteReadyPacket(db, { row: p1.row, version: p1.version, packetId: p1.packetId });
+    const p2 = createReadyPacket(
+      db,
+      readyPacketCreateSchema.parse({ company: "Beta Co", role: "Engineer" }),
+    );
+    expect(p2.row).toBeGreaterThan(p1.row);
+
+    const p3 = createReadyPacket(
+      db,
+      readyPacketCreateSchema.parse({ company: "Gamma Co", role: "Analyst" }),
+    );
+    const bulk = approveAllReady(db, { rows: [p2.row] });
+    expect(bulk.approved).toEqual([p2.row]);
+    const payload = getReadyPayload(db);
+    expect(payload.ready.find((c) => c.row === p2.row)?.decision).toBe("approve");
+    expect(payload.ready.find((c) => c.row === p3.row)?.decision).toBe("");
+  });
+
   it("supports creating and deleting local packets and career costs with version checks", () => {
     const db = openMemDb();
     const pkt = createReadyPacket(

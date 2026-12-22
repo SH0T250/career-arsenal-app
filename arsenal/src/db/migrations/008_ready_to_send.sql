@@ -5,6 +5,7 @@
 
 CREATE TABLE main.ready_packets (
   row_num INTEGER PRIMARY KEY NOT NULL CHECK (row_num >= 1),
+  packet_id TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   company TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT '',
@@ -27,11 +28,17 @@ CREATE TABLE main.ready_packets (
 CREATE INDEX main.idx_ready_packets_order
   ON ready_packets(sort_order ASC, row_num ASC);
 
+CREATE TABLE main.ready_sequence (
+  id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+  next_row INTEGER NOT NULL DEFAULT 1 CHECK (next_row >= 1)
+) STRICT;
+
 CREATE TABLE main.ready_decisions (
   row_num INTEGER PRIMARY KEY NOT NULL CHECK (row_num >= 1),
   decision TEXT NOT NULL CHECK (decision IN ('approve', 'skip', 'hold', 'none')),
   decided_at TEXT NOT NULL,
-  bulk_tag TEXT NOT NULL DEFAULT ''
+  bulk_tag TEXT NOT NULL DEFAULT '',
+  packet_sig TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE TABLE main.ready_approve_all_undo (

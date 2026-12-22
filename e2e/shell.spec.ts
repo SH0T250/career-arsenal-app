@@ -303,6 +303,7 @@ test.describe("mobile 390x844", () => {
       "Interviews",
       "Email Sweep",
       "Job Leads",
+      "Ready to Send",
       "Profile",
       "Settings",
     ]);

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -165,6 +165,21 @@ describe("Ready to Send HTTP routes", () => {
       expect((await rawRequest(server.port, { path: "/pdf/..%2Fsecret.pdf" })).status).toBe(400);
       expect((await rawRequest(server.port, { path: "/pdf/cover.docx" })).status).toBe(400);
       expect((await rawRequest(server.port, { path: "/doc/resume.pdf" })).status).toBe(400);
+      expect(
+        (await rawRequest(server.port, { path: "/doc/missing.docx" })).headers[
+          "content-disposition"
+        ],
+      ).toBeUndefined();
+
+      // Symlink pointing outside output/ must be refused
+      const outside = join(dataRoot, "secret.pdf");
+      writeFileSync(outside, "secret");
+      try {
+        symlinkSync(outside, join(dataRoot, "output", "escape.pdf"));
+        expect((await rawRequest(server.port, { path: "/pdf/escape.pdf" })).status).toBe(404);
+      } catch {
+        // Windows without symlink privilege skips link creation.
+      }
 
       const badBulk = await rawRequest(server.port, {
         method: "POST",

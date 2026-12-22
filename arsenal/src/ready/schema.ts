@@ -143,6 +143,7 @@ export function splitReplyDraft(text: unknown): { parts: DraftSegment[]; blanks:
 
 export interface ReadyPacketCard {
   row: number;
+  packetId: string;
   version: number;
   source: "db" | "file";
   company: string;
@@ -288,6 +289,12 @@ const safeFileField = z
 
 export const readyEmptyBodySchema = z.object({}).strict();
 
+export const readyApproveAllSchema = z
+  .object({
+    rows: z.array(z.number().int().min(1)).max(200).optional(),
+  })
+  .strict();
+
 export const readyDecisionSchema = z
   .object({
     row: z.number().int().min(1, "Row must be a positive integer."),
@@ -326,6 +333,7 @@ export const readyPacketDeleteSchema = z
   .object({
     row: z.number().int().min(1, "Row must be a positive integer."),
     version: z.number().int().min(1, "Version must be a positive integer."),
+    packetId: z.string().trim().max(64).optional(),
   })
   .strict();
 
@@ -385,9 +393,9 @@ export function resolveCareerCosts(
       String(a.nextCharge).localeCompare(String(b.nextCharge)) || a.service.localeCompare(b.service)
     );
   });
-  const dated = items.filter((i) => Boolean(i.nextCharge));
+  const dated = items.filter((i) => isValidIsoDate(i.nextCharge));
   const upcoming = dated.filter((i) => i.nextCharge >= todayStr);
-  const soonest = (upcoming.length ? upcoming : dated)[0] ?? null;
+  const soonest = upcoming[0] ?? null;
   if (soonest) {
     for (const item of items) {
       if (

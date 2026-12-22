@@ -50,6 +50,7 @@ export interface ReadyStoreOptions {
 
 interface PacketRow {
   row_num: number;
+  packet_id: string;
   version: number;
   company: string;
   role: string;
@@ -74,6 +75,7 @@ interface DecisionRow {
   decision: string;
   decided_at: string;
   bulk_tag: string;
+  packet_sig: string;
 }
 
 interface UndoRow {
@@ -103,7 +105,11 @@ interface CostRow {
 
 interface UndoChangeEntry {
   row: number;
-  prev: { decision: string; decided_at: string; bulk_tag: string } | null;
+  prev: { decision: string; decided_at: string; bulk_tag: string; packet_sig: string } | null;
+}
+
+function packetSignature(company: string, role: string): string {
+  return `${company.trim().toLowerCase()}|${role.trim().toLowerCase()}`;
 }
 
 function isReadyDecision(value: string): value is ReadyDecision {
@@ -247,8 +253,9 @@ function resolveOptionalRecruiters(raw: Record<string, unknown> | null): ReadyRe
 function effectiveDecision(
   saved: DecisionRow | undefined,
   defaultDecision: string,
+  sig: string,
 ): "" | ReadyDecision {
-  if (saved) {
+  if (saved && (saved.packet_sig === "" || saved.packet_sig === sig)) {
     if (saved.decision === "none") return "";
     if (isReadyDecision(saved.decision)) return saved.decision;
   }
@@ -257,7 +264,7 @@ function effectiveDecision(
 
 function loadDecisionsMap(db: Database): Map<number, DecisionRow> {
   const rows = db
-    .prepare("SELECT row_num, decision, decided_at, bulk_tag FROM main.ready_decisions")
+    .prepare("SELECT row_num, decision, decided_at, bulk_tag, packet_sig FROM main.ready_decisions")
     .all() as unknown as DecisionRow[];
   const map = new Map<number, DecisionRow>();
   for (const row of rows) map.set(row.row_num, row);
@@ -300,23 +307,28 @@ function loadFilePackets(
 ): ReadyPacketCard[] {
   const packets = Array.isArray(queue?.packets) ? queue.packets : [];
   const cards: ReadyPacketCard[] = [];
+  const seenRows = new Set<number>();
   for (const item of packets) {
     if (!item || typeof item !== "object") continue;
     const p = item as Record<string, unknown>;
     const row = Number(p.row);
     const company = capText(p.company, 80);
-    if (!Number.isInteger(row) || row < 1 || !company) continue;
+    if (!Number.isInteger(row) || row < 1 || !company || seenRows.has(row)) continue;
+    seenRows.add(row);
+    const role = capText(p.role, 120);
+    const sig = packetSignature(company, role);
     const saved = decisions.get(row);
     const defDec = typeof p.defaultDecision === "string" ? p.defaultDecision : "";
-    const decision = effectiveDecision(saved, defDec);
+    const decision = effectiveDecision(saved, defDec, sig);
     const coverInfo = resolvePacketCover(p.cover, p.noCoverNote);
     const fitNum = p.fit === null || p.fit === undefined || p.fit === "" ? null : Number(p.fit);
     cards.push({
       row,
+      packetId: `file-${row}`,
       version: 1,
       source: "file",
       company,
-      role: capText(p.role, 120),
+      role,
       location: capText(p.location, 80),
       pay: capText(p.pay, 80) || "Not listed",
       fit: fitNum !== null && Number.isFinite(fitNum) ? fitNum : null,
@@ -346,7 +358,7 @@ function loadDbPackets(
 ): { cards: ReadyPacketCard[]; latestUpdated: string } {
   const rows = db
     .prepare(
-      `SELECT row_num, version, company, role, location, pay, fit, reason,
+      `SELECT row_num, packet_id, version, company, role, location, pay, fit, reason,
               apply_url, apply_label, resume_file, cover_file, no_cover_note,
               notes_json, default_decision, sort_order, created_at, updated_at
        FROM main.ready_packets
@@ -356,11 +368,13 @@ function loadDbPackets(
   let latestUpdated = "";
   const cards: ReadyPacketCard[] = rows.map((r) => {
     if (r.updated_at > latestUpdated) latestUpdated = r.updated_at;
+    const sig = packetSignature(r.company, r.role);
     const saved = decisions.get(r.row_num);
-    const decision = effectiveDecision(saved, r.default_decision);
+    const decision = effectiveDecision(saved, r.default_decision, sig);
     const coverInfo = resolvePacketCover(r.cover_file, r.no_cover_note);
     return {
       row: r.row_num,
+      packetId: r.packet_id || `db-${r.row_num}`,
       version: r.version,
       source: "db",
       company: r.company,
@@ -448,7 +462,11 @@ function loadCareerCosts(
     if (!Number.isFinite(amount) || amount < 0) continue;
     const taxNum = Number(it.tax);
     const tax = Number.isFinite(taxNum) && taxNum >= 0 ? Math.round(taxNum * 100) / 100 : 0;
-    const nextRaw = Number(it.next_amount);
+    const hasNextRaw =
+      it.next_amount !== null &&
+      it.next_amount !== undefined &&
+      String(it.next_amount).trim() !== "";
+    const nextRaw = hasNextRaw ? Number(it.next_amount) : Number.NaN;
     const nextAmount =
       Number.isFinite(nextRaw) && nextRaw >= 0
         ? Math.round(nextRaw * 100) / 100
@@ -492,8 +510,9 @@ export function getReadyPayload(db: Database, options: ReadyStoreOptions = {}): 
     ? readOptionalJson(join(options.dataRoot, "data", "ready-queue.json"))
     : null;
 
-  const cards =
-    dbPackets.cards.length > 0 ? dbPackets.cards : loadFilePackets(fileQueue, decisions, existsFn);
+  const fileCards = loadFilePackets(fileQueue, decisions, existsFn);
+  const dbRowSet = new Set(dbPackets.cards.map((c) => c.row));
+  const cards = [...dbPackets.cards, ...fileCards.filter((c) => !dbRowSet.has(c.row))];
 
   let replyDraft: ReadyReplyDraft | null = null;
   const rawDraftObj =
@@ -586,49 +605,63 @@ export function saveReadyDecision(
 ): { ok: true; row: number; decision: string; at: string } {
   const now = (options.now ? options.now() : new Date()).toISOString();
   const stored = input.decision === "clear" ? "none" : input.decision;
+  const payload = getReadyPayload(db, options);
+  const card = [...payload.ready, ...payload.held].find((c) => c.row === input.row);
+  const sig = card ? packetSignature(card.company, card.role) : "";
   db.prepare(
-    `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag)
-     VALUES (?, ?, ?, '')
+    `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
+     VALUES (?, ?, ?, '', ?)
      ON CONFLICT(row_num) DO UPDATE SET
        decision = excluded.decision,
        decided_at = excluded.decided_at,
-       bulk_tag = ''`,
-  ).run(input.row, stored, now);
+       bulk_tag = '',
+       packet_sig = excluded.packet_sig`,
+  ).run(input.row, stored, now, sig);
   return { ok: true, row: input.row, decision: input.decision, at: now };
 }
 
 export function approveAllReady(
   db: Database,
-  options: ReadyStoreOptions = {},
+  options: ReadyStoreOptions & { rows?: readonly number[] } = {},
 ): { ok: true; approved: number[]; count: number; canUndo: boolean; at?: string } {
   const at = (options.now ? options.now() : new Date()).toISOString();
+  const allowedRows = options.rows ? new Set(options.rows) : null;
   db.exec("BEGIN IMMEDIATE");
   try {
     const payload = getReadyPayload(db, options);
-    const targets = payload.ready.filter((c) => c.decision !== "approve");
+    const targets = payload.ready.filter(
+      (c) => c.decision !== "approve" && (allowedRows === null || allowedRows.has(c.row)),
+    );
     if (targets.length === 0) {
+      const existingUndo = getApproveAllUndoState(db);
       db.exec("COMMIT");
-      return { ok: true, approved: [], count: 0, canUndo: false };
+      return { ok: true, approved: [], count: 0, canUndo: existingUndo.canUndo };
     }
     const decisions = loadDecisionsMap(db);
     const changed: UndoChangeEntry[] = [];
     const upsert = db.prepare(
-      `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag)
-       VALUES (?, 'approve', ?, 'approve-all')
+      `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
+       VALUES (?, 'approve', ?, 'approve-all', ?)
        ON CONFLICT(row_num) DO UPDATE SET
          decision = 'approve',
          decided_at = excluded.decided_at,
-         bulk_tag = 'approve-all'`,
+         bulk_tag = 'approve-all',
+         packet_sig = excluded.packet_sig`,
     );
     for (const c of targets) {
       const prev = decisions.get(c.row);
       changed.push({
         row: c.row,
         prev: prev
-          ? { decision: prev.decision, decided_at: prev.decided_at, bulk_tag: prev.bulk_tag }
+          ? {
+              decision: prev.decision,
+              decided_at: prev.decided_at,
+              bulk_tag: prev.bulk_tag,
+              packet_sig: prev.packet_sig,
+            }
           : null,
       });
-      upsert.run(c.row, at);
+      upsert.run(c.row, at, packetSignature(c.company, c.role));
     }
     db.prepare(
       `INSERT INTO main.ready_approve_all_undo (id, stamped_at, changed_json)
@@ -656,35 +689,39 @@ export function undoApproveAll(
 ):
   | { ok: true; restored: number[]; kept: number[] }
   | { ok: false; error: string; restored: number[]; kept: number[] } {
-  const snap = db
-    .prepare("SELECT id, stamped_at, changed_json FROM main.ready_approve_all_undo WHERE id = 1")
-    .get() as unknown as UndoRow | undefined;
-  if (!snap) {
-    return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
-  }
-  let changed: UndoChangeEntry[];
-  try {
-    const parsed: unknown = JSON.parse(snap.changed_json);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
-    }
-    changed = parsed as UndoChangeEntry[];
-  } catch {
-    return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
-  }
-
   db.exec("BEGIN IMMEDIATE");
   try {
+    const snap = db
+      .prepare("SELECT id, stamped_at, changed_json FROM main.ready_approve_all_undo WHERE id = 1")
+      .get() as unknown as UndoRow | undefined;
+    if (!snap) {
+      db.exec("COMMIT");
+      return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
+    }
+    let changed: UndoChangeEntry[];
+    try {
+      const parsed: unknown = JSON.parse(snap.changed_json);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        db.exec("COMMIT");
+        return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
+      }
+      changed = parsed as UndoChangeEntry[];
+    } catch {
+      db.exec("COMMIT");
+      return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
+    }
+
     const decisions = loadDecisionsMap(db);
     const restored: number[] = [];
     const kept: number[] = [];
     const upsertPrev = db.prepare(
-      `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(row_num) DO UPDATE SET
          decision = excluded.decision,
          decided_at = excluded.decided_at,
-         bulk_tag = excluded.bulk_tag`,
+         bulk_tag = excluded.bulk_tag,
+         packet_sig = excluded.packet_sig`,
     );
     const delRow = db.prepare("DELETE FROM main.ready_decisions WHERE row_num = ?");
     for (const ch of changed) {
@@ -696,7 +733,13 @@ export function undoApproveAll(
         nowRow.bulk_tag === "approve-all"
       ) {
         if (ch.prev) {
-          upsertPrev.run(ch.row, ch.prev.decision, ch.prev.decided_at, ch.prev.bulk_tag);
+          upsertPrev.run(
+            ch.row,
+            ch.prev.decision,
+            ch.prev.decided_at,
+            ch.prev.bulk_tag,
+            ch.prev.packet_sig ?? "",
+          );
         } else {
           delRow.run(ch.row);
         }
@@ -728,6 +771,9 @@ export function createReadyPacket(
   let rowNum = 1;
   db.exec("BEGIN IMMEDIATE");
   try {
+    const seqRow = db
+      .prepare("SELECT next_row FROM main.ready_sequence WHERE id = 1")
+      .get() as unknown as { next_row: number } | undefined;
     const nextRowQuery = db
       .prepare(
         `SELECT
@@ -740,7 +786,8 @@ export function createReadyPacket(
          )`,
       )
       .get() as unknown as { max_row: number; max_ord: number };
-    rowNum = input.row ?? (nextRowQuery.max_row ?? 0) + 1;
+    const minAutoRow = Math.max((nextRowQuery.max_row ?? 0) + 1, seqRow?.next_row ?? 1);
+    rowNum = input.row ?? minAutoRow;
     const sortOrder = (nextRowQuery.max_ord ?? 0) + 1;
 
     const existing = db
@@ -750,16 +797,24 @@ export function createReadyPacket(
       throw new ReadyStoreError(409, "duplicate_row", `A packet for row ${rowNum} already exists.`);
     }
 
+    const nextSeq = Math.max(minAutoRow, rowNum + 1);
+    db.prepare(
+      `INSERT INTO main.ready_sequence (id, next_row) VALUES (1, ?)
+       ON CONFLICT(id) DO UPDATE SET next_row = excluded.next_row`,
+    ).run(nextSeq);
+
+    const packetId = `pkt-${randomUUID().slice(0, 12)}`;
     // Clear any stale decision for this row so a newly created packet never inherits an old status.
     db.prepare("DELETE FROM main.ready_decisions WHERE row_num = ?").run(rowNum);
     db.prepare(
       `INSERT INTO main.ready_packets (
-         row_num, version, company, role, location, pay, fit, reason,
+         row_num, packet_id, version, company, role, location, pay, fit, reason,
          apply_url, apply_label, resume_file, cover_file, no_cover_note,
          notes_json, default_decision, sort_order, created_at, updated_at
-       ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       rowNum,
+      packetId,
       input.company,
       input.role,
       input.location,
@@ -796,12 +851,16 @@ export function deleteReadyPacket(
   input: ReadyPacketDeleteInput,
 ): { deleted: true; row: number } {
   const existing = db
-    .prepare("SELECT row_num, version FROM main.ready_packets WHERE row_num = ?")
-    .get(input.row) as unknown as { row_num: number; version: number } | undefined;
+    .prepare("SELECT row_num, packet_id, version FROM main.ready_packets WHERE row_num = ?")
+    .get(input.row) as unknown as
+    { row_num: number; packet_id: string; version: number } | undefined;
   if (!existing) {
     throw new ReadyStoreError(404, "not_found", `Packet row ${input.row} was not found.`);
   }
-  if (existing.version !== input.version) {
+  if (
+    existing.version !== input.version ||
+    (input.packetId !== undefined && existing.packet_id !== input.packetId)
+  ) {
     throw new ReadyStoreError(
       409,
       "version_conflict",

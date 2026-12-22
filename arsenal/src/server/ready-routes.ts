@@ -5,6 +5,7 @@ import {
   readyCostCreateSchema,
   readyCostDeleteSchema,
   readyDecisionSchema,
+  readyApproveAllSchema,
   readyEmptyBodySchema,
   safeReadyFileName,
   readyPacketCreateSchema,
@@ -125,13 +126,16 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
       if (err instanceof HttpError && err.code === "empty_body") return {};
       throw err;
     });
-    const parsed = readyEmptyBodySchema.safeParse(rawBody);
+    const parsed = readyApproveAllSchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new HttpError(400, "bad_body", "Approve All body must be an empty JSON object.");
+      throw new HttpError(400, "bad_body", "Approve All body is not valid.");
     }
     ensureOpen(options.db);
     try {
-      const result = approveAllReady(options.db, storeOptions());
+      const result = approveAllReady(options.db, {
+        ...storeOptions(),
+        ...(parsed.data.rows !== undefined ? { rows: parsed.data.rows } : {}),
+      });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, result);
     } catch (error) {
@@ -285,6 +289,7 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
       }
       const outDir = resolve(options.dataRoot, "output");
       if (!(await streamConfinedFile(res, outDir, safe, { strict: true }))) {
+        res.removeHeader("Content-Disposition");
         throw new HttpError(404, "not_found", "File not found.");
       }
     };

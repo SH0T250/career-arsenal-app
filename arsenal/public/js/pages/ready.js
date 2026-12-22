@@ -28,6 +28,7 @@ import {
 /**
  * @typedef {object} ReadyPacketCard
  * @property {number} row
+ * @property {string} packetId
  * @property {number} version
  * @property {"db" | "file"} source
  * @property {string} company
@@ -506,6 +507,8 @@ export function mountReady(doc) {
   /** @type {ReadyPayload | null} */
   let lastPayload = null;
   let confirmingApproveAll = false;
+  /** @type {number[]} */
+  let confirmApproveRows = [];
   /** @type {number | null} */
   let confirmTimer = null;
   /** @type {number | null} */
@@ -521,13 +524,15 @@ export function mountReady(doc) {
    * @param {string} text
    * @param {boolean} [showUndo]
    */
-  function setApproveNote(text, showUndo = false) {
+  function setApproveNote(text, showUndo) {
     if (noteTimer !== null) {
       window.clearTimeout(noteTimer);
       noteTimer = null;
     }
     approveNote.textContent = text;
-    undoBtn.hidden = !showUndo;
+    if (showUndo !== undefined) {
+      undoBtn.hidden = !showUndo;
+    }
   }
 
   function syncUndoBanner() {
@@ -556,6 +561,7 @@ export function mountReady(doc) {
   function cancelApproveConfirm() {
     if (!confirmingApproveAll) return;
     confirmingApproveAll = false;
+    confirmApproveRows = [];
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
@@ -582,7 +588,11 @@ export function mountReady(doc) {
         `.ready-card[data-row="${target.row}"] button[data-decision="${target.decision}"]`,
       );
       if (btn instanceof HTMLElement) {
-        btn.focus();
+        if (heldBox.contains(btn) && !heldBox.hasAttribute("open")) {
+          heldSum.focus();
+        } else {
+          btn.focus();
+        }
         return;
       }
     }
@@ -618,8 +628,9 @@ export function mountReady(doc) {
   /**
    * @param {number} row
    * @param {number} version
+   * @param {string} packetId
    */
-  async function handleDeletePacket(row, version) {
+  async function handleDeletePacket(row, version, packetId) {
     if (pendingDeleteRow !== row) {
       pendingDeleteRow = row;
       restoreFocusTarget = { kind: "remove", row };
@@ -628,7 +639,7 @@ export function mountReady(doc) {
     }
     pendingDeleteRow = null;
     try {
-      const res = await apiWrite("/api/ready/packet", "DELETE", { row, version });
+      const res = await apiWrite("/api/ready/packet", "DELETE", { row, version, packetId });
       const body = /** @type {unknown} */ (await res.json().catch(() => null));
       if (!res.ok) {
         setApproveNote(extractErrorMessage(body, "Could not remove packet."));
@@ -646,6 +657,9 @@ export function mountReady(doc) {
     if (pending <= 0) return;
     if (!confirmingApproveAll) {
       confirmingApproveAll = true;
+      confirmApproveRows = lastPayload.ready
+        .filter((c) => c.decision !== "approve")
+        .map((c) => c.row);
       setApproveNote("Skip and Hold stay as they are.", false);
       syncApproveAll();
       if (confirmTimer !== null) window.clearTimeout(confirmTimer);
@@ -654,14 +668,16 @@ export function mountReady(doc) {
       }, 6000);
       return;
     }
+    const rowsToApprove = [...confirmApproveRows];
     confirmingApproveAll = false;
+    confirmApproveRows = [];
     if (confirmTimer !== null) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
     }
     approveAllBtn.disabled = true;
     try {
-      const res = await apiWrite("/api/ready/approve-all", "POST", {});
+      const res = await apiWrite("/api/ready/approve-all", "POST", { rows: rowsToApprove });
       const out =
         /** @type {{ ok?: boolean; count?: number; canUndo?: boolean; error?: unknown }} */ (
           await res.json().catch(() => ({}))
@@ -698,8 +714,9 @@ export function mountReady(doc) {
       const restored = Array.isArray(out.restored) ? out.restored.length : 0;
       const kept = Array.isArray(out.kept) ? out.kept.length : 0;
       setApproveNote(formatUndoResult(restored, kept), false);
+      if (!approveAllBtn.hidden && !approveAllBtn.disabled) approveAllBtn.focus();
       noteTimer = window.setTimeout(() => {
-        if (!destroyed) setApproveNote("");
+        if (!destroyed) setApproveNote("", false);
       }, 6000);
     } catch {
       setApproveNote("Could not undo Approve All.");
@@ -816,7 +833,7 @@ export function mountReady(doc) {
               pendingDeleteRow === c.row ? "Confirm remove" : "Remove",
             );
             b.addEventListener("click", () => {
-              void handleDeletePacket(c.row, c.version);
+              void handleDeletePacket(c.row, c.version, c.packetId);
             });
             return b;
           })()
@@ -861,8 +878,17 @@ export function mountReady(doc) {
         doc,
         "div",
         { class: "ready-actions" },
-        fileButton(c.resume, "Resume PDF", "No resume"),
-        fileButton(c.cover, "Cover letter PDF", c.coverNote, c.needsCover),
+        fileButton(
+          c.resume,
+          c.resume && /\.docx$/i.test(c.resume.name) ? "Resume DOCX" : "Resume PDF",
+          "No resume",
+        ),
+        fileButton(
+          c.cover,
+          c.cover && /\.docx$/i.test(c.cover.name) ? "Cover letter DOCX" : "Cover letter PDF",
+          c.coverNote,
+          c.needsCover,
+        ),
         applyEl,
         removeBtn,
         seg,
@@ -1058,10 +1084,31 @@ export function mountReady(doc) {
     return el(doc, "article", { class: "ready-card" }, head, soonLine, table, extra);
   }
 
+  /** @returns {FocusTarget | null} */
+  function captureActiveFocus() {
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+    if (active === approveAllBtn) return { kind: "approve-all" };
+    const cardEl = active.closest(".ready-card[data-row]");
+    if (!cardEl) return null;
+    const row = Number(cardEl.getAttribute("data-row"));
+    if (!Number.isInteger(row)) return null;
+    const dec = active.getAttribute("data-decision");
+    if (dec === "approve" || dec === "skip" || dec === "hold") {
+      return { kind: "decision", row, decision: dec };
+    }
+    if (active.getAttribute("data-remove") === "1") {
+      return { kind: "remove", row };
+    }
+    return null;
+  }
+
   /**
    * @param {ReadyPayload} d
    */
   function render(d) {
+    const activeFocus = restoreFocusTarget ?? captureActiveFocus();
+    restoreFocusTarget = null;
     lastPayload = d;
     syncApproveAll();
 
@@ -1165,9 +1212,7 @@ export function mountReady(doc) {
 
     syncUndoBanner();
 
-    const target = restoreFocusTarget;
-    restoreFocusTarget = null;
-    applyFocusTarget(target);
+    applyFocusTarget(activeFocus);
   }
 
   async function load() {
@@ -1180,6 +1225,11 @@ export function mountReady(doc) {
       render(data);
     } catch {
       if (destroyed || seq !== loadSeq) return;
+      lastPayload = null;
+      confirmingApproveAll = false;
+      confirmApproveRows = [];
+      approveAllBtn.disabled = true;
+      approveAllBtn.hidden = true;
       readyList.replaceChildren(
         el(
           doc,
