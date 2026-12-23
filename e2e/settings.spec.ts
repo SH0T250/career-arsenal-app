@@ -252,7 +252,7 @@ test("enters the accent radio group via Tab, switches with ArrowRight, and shows
 }) => {
   await page.goto("/#settings");
   let reachedRadio = false;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 24; i++) {
     await page.keyboard.press("Tab");
     reachedRadio = await page.evaluate(
       () => document.activeElement?.matches('input.accent-radio[name="accent"]') ?? false,

@@ -5,6 +5,7 @@ import { HttpError, sendJson, type Route } from "./app.ts";
 import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
 import { countOpenAnswers } from "../answers/bank.ts";
 import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
+import { learnRoutes, type LearnRoutesOptions } from "./learn-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -34,6 +35,7 @@ export interface AppRoutesOptions {
   profile?: ProfileRoutesOptions;
   documents?: DocumentsRoutesOptions;
   answers?: AnswersRoutesOptions;
+  learn?: LearnRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -150,6 +152,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.answers) {
     routes.push(...answersRoutes(options.answers));
+  }
+  if (options.learn) {
+    routes.push(...learnRoutes(options.learn));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

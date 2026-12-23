@@ -1099,7 +1099,32 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 15. Learn
 
-Not started. This section will be written when that pull request is built.
+### What this change adds
+
+- **Learn database migration** (`arsenal/src/db/migrations/010_learn.sql`): adds `learn_topics` (user learning paths with ordering), `learn_steps` (checkable steps linked to a topic with `https://` URLs, allowed kinds, and completion dates), `learn_cert_statuses` (user status per certification), and `learn_awesome_cache` (weekly cached copy of the `sindresorhus/awesome` index).
+- **Learn core modules** (`arsenal/src/learn/schema.ts`, `arsenal/src/learn/gaps.ts`, `arsenal/src/learn/awesome.ts`, `arsenal/src/learn/store.ts`):
+  - Validates every API action, file input, and response payload with Zod `.strict()` schemas.
+  - Enforces `https://`-only URLs across learning steps, certification links, and awesome-list entries, rejecting `http:`, `javascript:`, `data:`, and `ftp:` links.
+  - Extracts skill gaps directly from confined evaluation reports under `reports/*.md` (supporting both Machine Summary YAML blocks and markdown Gaps sections), filters out skills already listed in `cv.md` or `config/profile.yml`, and caches results by file modification times.
+  - Reads optional `data/certifications.json` and `data/study-plan.json` safely inside `dataRoot`, and imports legacy `data/learning-path.json` once when the SQLite Learn tables start empty.
+  - Caches the `sindresorhus/awesome` README parse in SQLite for 7 days and falls back gracefully to the stale copy or a clear message when offline.
+- **Agent CLI** (`arsenal/scripts/learn.ts`, `npm run learn`): exposes `set-path --topic <id> --file <steps.json>` and `list` subcommands backed by the same local SQLite database as the running server.
+- **Learn HTTP routes** (`arsenal/src/server/learn-routes.ts`):
+  - `GET /api/learn`: returns learning paths, next undone step, skill gaps, certifications with statuses, and optional study block with `Cache-Control: no-store`.
+  - `POST /api/learn`: enforces same-origin, `X-Dashboard: 1`, and `application/json`; accepts `addTopic`, `removeTopic`, `toggleStep`, `certStatus`, and `setPath`; broadcasts an SSE refresh on writes.
+  - `GET /api/learn/index`: returns the cached or refreshed `sindresorhus/awesome` index.
+- **Learn page UI** (`arsenal/public/js/learn-model.js`, `arsenal/public/js/pages/learn.js`, `arsenal/public/css/learn.css`):
+  - Adds `Learn` to the left rail and mobile bottom dock right after `Answers`.
+  - Renders the `Up next` banner (with optional study window and `Mark done` button), two-column `Learning paths` accordion + `Skill gaps in your postings` panel, `Certifications` shortlist with `All` / `Free and low cost` / `Proctored exams` pill filter and status selectors, and searchable `Awesome lists` grid.
+  - Preserves unsaved topic drafts, search queries, open topic state, and active input focus across live SSE refreshes.
+  - Uses strict DOM APIs and CSS classes only, with zero `innerHTML` and zero inline styles.
+
+### How it is tested
+
+- `tests/learn-store.test.ts`: awesome markdown parser, `https://` URL sanitizer, step cleaning, topic/step/cert CRUD, legacy JSON import, skill-gap extraction from reports minus CV/profile skills, weekly awesome-index cache and offline fallback.
+- `tests/learn-model.test.ts`: pure time/date formatting, certification filtering, awesome-list word search, default open topic selection, and external URL safety checks.
+- `tests/server-learn.test.ts`: `GET /api/learn`, `GET /api/learn/index`, `POST /api/learn` security gates (same-origin, `X-Dashboard: 1`, `Content-Type`), full topic/step/cert/setPath lifecycle, error codes, and SSE refresh broadcasts.
+- `e2e/learn.spec.ts`: Playwright browser verification of the full Learn workflow (Up next banner, accordion toggle, step checkbox, add/remove topic, Start a path from skill gap, certification filter pills + status save, awesome-list search, empty state, mobile layout, and zero CSP violations).
 
 ## PR 16. Platforms and websites
 

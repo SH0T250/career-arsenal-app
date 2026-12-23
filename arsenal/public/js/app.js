@@ -18,6 +18,7 @@ import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
 import { mountAnswers } from "./pages/answers.js";
+import { mountLearn } from "./pages/learn.js";
 import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -312,6 +313,15 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "answers",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "learn") {
+    const controller = mountLearn(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "learn",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
