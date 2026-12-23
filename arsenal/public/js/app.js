@@ -188,13 +188,12 @@ function setAnswersBadge(count) {
 
 async function refreshAnswersBadge() {
   try {
-    const res = await fetch("/api/answers", { cache: "no-store" });
+    const res = await fetch("/api/status", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
-    const open =
-      (Array.isArray(data?.needed) ? data.needed.length : 0) +
-      (Array.isArray(data?.review) ? data.review.length : 0);
-    setAnswersBadge(open);
+    if (typeof data?.answersOpenCount === "number") {
+      setAnswersBadge(data.answersOpenCount);
+    }
   } catch {
     // Ignore transient errors on background badge refresh.
   }
@@ -508,6 +507,7 @@ let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
   actionQueue.onRefresh();
+  if (activePage?.id !== "answers") void refreshAnswersBadge();
   // Pages that opt into in-place refresh update their data without tearing down
   // inputs, scroll position, or keyboard focus.
   if (activePage?.onRefresh) {
@@ -523,7 +523,6 @@ window.addEventListener(LIVE_REFRESH_EVENT, () => {
   }
   pendingRefresh = false;
   route();
-  void refreshAnswersBadge();
 });
 
 view.addEventListener("focusout", (event) => {
@@ -557,3 +556,4 @@ window.addEventListener("popstate", () => {
 });
 window.addEventListener("hashchange", route);
 route();
+void refreshAnswersBadge();

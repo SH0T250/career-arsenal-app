@@ -335,4 +335,44 @@ describe("store actions, lookup precedence, and hide", () => {
     const needsField = groups.find((g) => g.question === "Former manager email");
     expect(needsField?.blank).toBe(1);
   });
+
+  it("handles without-requiring-sponsorship, long saved coverage, and empty-qKey questions", () => {
+    expect(
+      topicOf("Are you legally authorized to work without requiring visa sponsorship?")?.id,
+    ).toBe("work_auth");
+
+    const db = createDb();
+    const root = createWorkspace();
+
+    // Long question saved should mark the matching harvested question as covered.
+    const longQuestion =
+      "Please describe your experience with " + "distributed systems ".repeat(15);
+    writeFileSync(
+      join(root, "reports", "004-orbit-2026-11-09.md"),
+      [
+        "# Report",
+        "",
+        "## Application Answers",
+        "",
+        "**Date:** 2026-11-09",
+        "**State:** submitted",
+        "",
+        "### Selections made",
+        "",
+        `1. **${longQuestion}:** 5 years`,
+        "",
+      ].join("\n"),
+    );
+    expect(
+      applyAnswerAction(db, { action: "save", question: longQuestion, answer: "5 years" }).ok,
+    ).toBe(true);
+    const bankAfterLong = buildAnswerBank(db, root);
+    expect(bankAfterLong.learned[0]?.covered).toBe(true);
+
+    // Distinct non-Latin / stopword-only questions must not merge when qKey is empty.
+    expect(applyAnswerAction(db, { action: "need", question: "希望年収は？" }).ok).toBe(true);
+    expect(applyAnswerAction(db, { action: "need", question: "勤務開始可能日は？" }).ok).toBe(true);
+    const bankAfterNonLatin = buildAnswerBank(db, root);
+    expect(bankAfterNonLatin.needed).toHaveLength(2);
+  });
 });

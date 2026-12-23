@@ -77,7 +77,7 @@ export const TOPICS: readonly TopicDefinition[] = [
   {
     id: "work_auth",
     label: "Legally authorized to work in the US",
-    re: /without (visa )?sponsorship/i,
+    re: /without (?:requiring |needing )?(?:visa )?sponsorship/i,
     alias: true,
   },
   {
@@ -241,6 +241,12 @@ const STOP_WORDS = new Set(
     " ",
   ),
 );
+
+function questionKey(topic: string | null, question: string): string {
+  const rawKey = topic ? `topic:${topic}` : `q:${qKey(question)}`;
+  if (rawKey.length <= MAX_KEY_LEN) return rawKey;
+  return `${rawKey.slice(0, MAX_KEY_LEN - 17)}:${createHash("sha256").update(rawKey).digest("hex").slice(0, 16)}`;
+}
 
 export function qKey(question: string): string {
   return String(question || "")
@@ -412,12 +418,8 @@ export function harvestReports(reports: readonly ReportInput[]): HarvestedQuesti
       const a = cleanAnswerText(aRaw);
       if (!q) continue;
       const topic = topicOf(q);
-      const rawKey = topic ? `topic:${topic.id}` : `q:${qKey(q)}`;
-      if (rawKey === "q:") continue;
-      const key =
-        rawKey.length <= MAX_KEY_LEN
-          ? rawKey
-          : `${rawKey.slice(0, MAX_KEY_LEN - 17)}:${createHash("sha256").update(rawKey).digest("hex").slice(0, 16)}`;
+      if (!topic && qKey(q) === "") continue;
+      const key = questionKey(topic?.id ?? null, q);
 
       let group = groups.get(key);
       if (!group) {
@@ -555,6 +557,15 @@ function rowToEntry(row: AnswerRow): AnswerEntry {
   };
 }
 
+export function countOpenAnswers(db: Database): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM main.answer_entries WHERE status IN ('needed', 'review')`,
+    )
+    .get() as { count: number } | undefined;
+  return row?.count ?? 0;
+}
+
 export function listAnswerEntries(db: Database): AnswerEntry[] {
   const rows = db
     .prepare(
@@ -581,7 +592,7 @@ export function buildAnswerBank(db: Database, dataRoot: string): AnswerBankRespo
   const covered = new Set<string>(standing.map((s) => `topic:${s.topic}`));
   const saved = entries.filter((e) => e.status === "saved");
   for (const entry of saved) {
-    covered.add(entry.topic ? `topic:${entry.topic}` : `q:${qKey(entry.question)}`);
+    covered.add(questionKey(entry.topic, entry.question));
   }
 
   const learned: LearnedQuestion[] = harvestReports(readWorkspaceReports(dataRoot))
@@ -779,9 +790,12 @@ export function applyAnswerAction(
       db.exec("BEGIN IMMEDIATE;");
       try {
         const openEntries = listAnswerEntries(db).filter((e) => e.status !== "saved");
-        const existing = openEntries.find(
-          (e) => (topic !== null && e.topic === topic) || qKey(e.question) === key,
-        );
+        const normQ = question.toLowerCase();
+        const existing = openEntries.find((e) => {
+          if (topic !== null && e.topic === topic) return true;
+          if (key !== "") return qKey(e.question) === key;
+          return e.question.trim().toLowerCase() === normQ;
+        });
         if (existing) {
           const mergedWhere = [...whereAdd, ...existing.where].slice(0, 10);
           const nextAnswer = answer || existing.answer;
