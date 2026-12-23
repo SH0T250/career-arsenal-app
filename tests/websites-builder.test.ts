@@ -85,6 +85,17 @@ describe("websites builder", () => {
     expect(isPrivateUrl("http://192.168.1.10/")).toBe(true);
     expect(isPrivateUrl("http://169.254.169.254/")).toBe(true);
     expect(isPrivateUrl("https://printer.local/")).toBe(true);
+    expect(isPrivateUrl("https://drive.google.com/drive/u/0/folders/abc123")).toBe(true);
+    expect(isPrivateUrl("https://drive.google.com/open?id=abc123")).toBe(true);
+    expect(isPrivateUrl("https://docs.google.com/document/u/1/d/abc123/edit")).toBe(true);
+    expect(isPrivateUrl("http://[fe80::1]/")).toBe(true);
+    expect(isPrivateUrl("http://[fd00::1]/")).toBe(true);
+    expect(isPrivateUrl("http://[::]/")).toBe(true);
+    expect(isPrivateUrl("http://[::ffff:127.0.0.1]/")).toBe(true);
+    // Public homepages for general tools remain allowed
+    expect(isPrivateUrl("https://www.notion.so/")).toBe(false);
+    expect(isPrivateUrl("https://www.box.com/")).toBe(false);
+    expect(isPrivateUrl("https://www.icloud.com/")).toBe(false);
     expect(isPrivateUrl("https://www.levels.fyi/")).toBe(false);
   });
 

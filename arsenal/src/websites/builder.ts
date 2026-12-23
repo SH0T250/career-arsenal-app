@@ -15,13 +15,14 @@ import { buildWebsitesXlsx } from "./xlsx.ts";
 const TRACKING_PARAM_RE =
   /^(utm_.*|fpr|ref|trk|ad_id|wa_ref|md|di|fbclid|gclid|required_extension_.*)$/i;
 
-const PRIVATE_CLOUD_HOSTS = new Set([
+const PRIVATE_PATH_CLOUD_HOSTS = new Set([
   "onedrive.live.com",
-  "1drv.ms",
   "icloud.com",
   "www.icloud.com",
   "notion.so",
   "www.notion.so",
+  "box.com",
+  "www.box.com",
 ]);
 
 const SMALL_WORDS = new Set([
@@ -83,26 +84,40 @@ export function isPrivateUrl(raw: string): boolean {
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname.toLowerCase();
 
-  // Loopback, unspecified, local mDNS, IPv6 loopback, and RFC1918 / link-local IPv4
+  // Loopback, unspecified, local mDNS, private/loopback IPv6, and RFC1918 / link-local IPv4
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host === "[::1]" ||
-    host === "::1" ||
     isPrivateIpv4(host)
   ) {
     return true;
   }
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const v6 = host.slice(1, -1);
+    if (
+      v6 === "::" ||
+      v6 === "::1" ||
+      v6.startsWith("fe80:") ||
+      v6.startsWith("fc") ||
+      v6.startsWith("fd") ||
+      v6.startsWith("::ffff:")
+    ) {
+      return true;
+    }
+  }
 
-  // Personal Google Docs, Sheets, Slides, Forms, and Drive folders/files
+  // Personal Google Docs, Sheets, Slides, Forms, and Drive folders/files (with optional /u/<n>)
   if (
     host === "docs.google.com" &&
-    /^\/(document|spreadsheets|presentation|forms)\/d\//.test(path)
+    /^\/(document|spreadsheets|presentation|forms)(?:\/u\/\d+)?\/d\//.test(path)
   ) {
     return true;
   }
-  if (host === "drive.google.com" && /^\/(file|drive\/folders)/.test(path)) {
+  if (
+    host === "drive.google.com" &&
+    /^\/(file|drive(?:\/u\/\d+)?\/folders|open(?:\/|$))/.test(path)
+  ) {
     return true;
   }
 
@@ -117,15 +132,19 @@ export function isPrivateUrl(raw: string): boolean {
     return true;
   }
 
-  // Personal cloud drives and private workspace hosts
+  // Hosts that are always personal/tenant-scoped
   if (
-    PRIVATE_CLOUD_HOSTS.has(host) ||
-    host.endsWith(".sharepoint.com") ||
+    host === "1drv.ms" ||
     host === "sharepoint.com" ||
-    host.endsWith(".box.com") ||
-    host === "box.com" ||
-    host.endsWith(".notion.site")
+    host.endsWith(".sharepoint.com") ||
+    host.endsWith(".notion.site") ||
+    (host.endsWith(".box.com") && host !== "www.box.com")
   ) {
+    return true;
+  }
+
+  // Cloud/workspace hosts whose root homepage is public but non-root paths or query params are personal
+  if (PRIVATE_PATH_CLOUD_HOSTS.has(host) && (path !== "/" || parsed.search !== "")) {
     return true;
   }
 

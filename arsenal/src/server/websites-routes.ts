@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve, sep } from "node:path";
-import { cleanUrl } from "../websites/builder.ts";
+import { cleanUrl, isPrivateUrl } from "../websites/builder.ts";
 import { websitesDirectorySchema } from "../websites/schema.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 
@@ -107,14 +107,15 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
         "Websites directory file has an unexpected shape.",
       );
     }
-    // Sanitize all external URLs to https:// on read as defense-in-depth.
+    // Sanitize all external URLs to https:// and strip private links on read as defense-in-depth.
+    const safePublicUrl = (u: string): string => (u && !isPrivateUrl(u) ? cleanUrl(u) : "");
     const sanitized = {
       ...parsed.data,
       rows: parsed.data.rows.map((row) => ({
         ...row,
-        url: cleanUrl(row.url),
-        demo: cleanUrl(row.demo),
-        noteLinks: row.noteLinks.map((u) => cleanUrl(u)).filter(Boolean),
+        url: safePublicUrl(row.url),
+        demo: safePublicUrl(row.demo),
+        noteLinks: row.noteLinks.map((u) => safePublicUrl(u)).filter(Boolean),
       })),
     };
     sendJson(res, 200, sanitized);
