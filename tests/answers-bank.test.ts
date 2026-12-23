@@ -475,6 +475,7 @@ describe("store actions, lookup precedence, and hide", () => {
       "Are you authorized to work in Australia?",
       "Are you legally authorized to work in Mexico?",
       "Are you authorized to work in Canada without sponsorship?",
+      "Are you legally authorized to work in Taiwan?",
     ]) {
       expect(topicOf(q), q).toBeNull();
     }
@@ -497,6 +498,8 @@ describe("store actions, lookup precedence, and hide", () => {
       "Previous compensation",
       "What was your last salary?",
       "Salary history",
+      "Starting Salary",
+      "Ending Salary",
     ]) {
       expect(topicOf(q), q).toBeNull();
     }
@@ -518,6 +521,7 @@ describe("store actions, lookup precedence, and hide", () => {
       "Was your driver's license ever suspended?",
       "Has your driver's license ever been revoked or restricted?",
       "Do you have any moving violations on your driver's license?",
+      "Have you ever had a driver's license suspension or revocation? If yes, explain.",
     ]) {
       expect(topicOf(q), q).toBeNull();
     }
