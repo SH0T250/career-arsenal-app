@@ -89,9 +89,25 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
         options.dataRoot,
         async () => {
           const listedPresets = await listPresets(options.dataRoot);
-          const state = await readTargetingState(options.dataRoot);
-          // Keep preset controls available even when a summary file is invalid or too large.
+          // Keep the preset list available even when the live files or summary cannot be read.
+          // Without a trustworthy live revision, liveRevision is null and mutations stay disabled.
+          let state: { generation: number; liveRevision: string | null } = {
+            generation: 0,
+            liveRevision: null,
+          };
+          let stateError: string | null = null;
           try {
+            state = await readTargetingState(options.dataRoot);
+          } catch (error) {
+            stateError =
+              error instanceof TargetingError
+                ? error.message
+                : "Could not read the live targeting files.";
+          }
+          try {
+            if (stateError !== null) {
+              return { listed: listedPresets, state, params: null, paramsError: stateError };
+            }
             return {
               listed: listedPresets,
               state,
@@ -99,15 +115,15 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
               paramsError: null as string | null,
             };
           } catch (error) {
-            if (error instanceof TargetingError) {
-              return {
-                listed: listedPresets,
-                state,
-                params: null,
-                paramsError: error.message,
-              };
-            }
-            throw error;
+            return {
+              listed: listedPresets,
+              state,
+              params: null,
+              paramsError:
+                error instanceof TargetingError
+                  ? error.message
+                  : "Could not read the targeting parameter summary.",
+            };
           }
         },
         lockOptions,
@@ -183,6 +199,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
           active: result.active,
           revision: result.revision,
           generation: result.generation,
+          liveRevision: result.liveRevision,
         }),
       );
       options.liveHub?.broadcastRefresh();
@@ -211,6 +228,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
         ...(parsed.data.overwrite !== undefined ? { overwrite: parsed.data.overwrite } : {}),
         expectedActive: parsed.data.expectedActive,
         expectedLiveRevision: parsed.data.expectedLiveRevision,
+        ...(parsed.data.expectedSnapshotRevision !== undefined
+          ? { expectedSnapshotRevision: parsed.data.expectedSnapshotRevision }
+          : {}),
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));

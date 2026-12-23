@@ -26,9 +26,14 @@ const EXCLUDED_HEADING_TEXT_RE = /^stackability\b/i;
 
 function plainMarkdown(value: string): string {
   return String(value)
-    .replace(/\*+|__+|_|`/g, "")
+    .replace(/\*\*|__|`/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .trim();
+}
+
+/** Heading text used only to recognize excluded subsections, with emphasis markers removed. */
+function headingForExclusionCheck(value: string): string {
+  return plainMarkdown(value).replace(/[*_]+/g, "").trim();
 }
 
 const TABLE_HEADER_CELL_RE =
@@ -67,7 +72,7 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     if (subheading) {
       const level = (subheading[1] ?? "").length;
       if (excludedDepth !== null && level > excludedDepth) continue;
-      excludedDepth = EXCLUDED_HEADING_TEXT_RE.test(plainMarkdown(subheading[2] ?? "").trim())
+      excludedDepth = EXCLUDED_HEADING_TEXT_RE.test(headingForExclusionCheck(subheading[2] ?? ""))
         ? level
         : null;
       continue;

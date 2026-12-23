@@ -49,7 +49,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  * can never pair one file's text with another response's baseline.
  *
  * @param {{
- *   load: (name: ParamFileName) => Promise<{ content: string, active: string | null, revision: string, generation: number } | null>,
+ *   load: (name: ParamFileName) => Promise<{ content: string, active: string | null, revision: string, generation: number, liveRevision: string } | null>,
  *   confirm: (message: string) => boolean,
  * }} deps
  */
@@ -59,7 +59,7 @@ export function createParamsEditor({ load, confirm }) {
   let dirty = false;
   let switchSeq = 0;
   let pendingLoads = 0;
-  /** @type {{ active: string | null, revision: string, generation: number } | null} */
+  /** @type {{ active: string | null, revision: string, generation: number, liveRevision: string } | null} */
   let baseline = null;
 
   return {
@@ -79,6 +79,13 @@ export function createParamsEditor({ load, confirm }) {
      */
     setRevision(revision) {
       if (baseline) baseline = { ...baseline, revision };
+    },
+    /**
+     * Records the live-file revision returned by this editor's own save.
+     * @param {string} liveRevision
+     */
+    setLiveRevision(liveRevision) {
+      if (baseline) baseline = { ...baseline, liveRevision };
     },
     /**
      * Follows this tab's own preset save, which changes the active preset but not file bytes.
@@ -135,7 +142,12 @@ export function createParamsEditor({ load, confirm }) {
       baseline =
         result === null
           ? null
-          : { active: result.active, revision: result.revision, generation: result.generation };
+          : {
+              active: result.active,
+              revision: result.revision,
+              generation: result.generation,
+              liveRevision: result.liveRevision,
+            };
       dirty = false;
       return { switched: true, name: loaded, content: result === null ? null : result.content };
     },

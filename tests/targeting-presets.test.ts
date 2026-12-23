@@ -627,9 +627,10 @@ describe("readTargetingParams", () => {
           writeFileSync(targetPath, data);
           return;
         }
-        // Block journal restore too: turn a live file into a directory so it cannot be rewritten.
-        rmSync(join(root, "modes", "_brief.md"), { force: true });
-        mkdirSync(join(root, "modes", "_brief.md"));
+        // Block rollback and journal restore too: turn the snapshot file this step was
+        // writing into a directory so it cannot be rewritten.
+        rmSync(targetPath, { force: true });
+        mkdirSync(targetPath);
         throw Object.assign(new Error("Disk failure"), { code: "EIO" });
       },
       removeFile: async () => {
@@ -640,7 +641,10 @@ describe("readTargetingParams", () => {
       code: "rollback_failed",
     });
     expect(existsSync(journal)).toBe(true);
-    rmSync(join(root, "modes", "_brief.md"), { recursive: true, force: true });
+    rmSync(join(root, "data", "presets", "preset-b", "_brief.md"), {
+      recursive: true,
+      force: true,
+    });
 
     // Once the fault clears, a valid journal is recovered by the next operation.
     writeFileSync(
@@ -657,8 +661,7 @@ describe("readTargetingParams", () => {
           {
             rel: ["modes", "_brief.md"],
             prev: Buffer.from("A-brief", "utf8").toString("base64"),
-            // The test removed the brief directory, so the brief is missing at recovery time.
-            next: paramFileRevision(null),
+            next: paramFileRevision(Buffer.from("A-brief")),
           },
         ],
       }),
@@ -812,5 +815,68 @@ describe("targeting Round 5 hardening", () => {
     await expect(listPresetsLocked(root)).rejects.toMatchObject({ code: "rollback_failed" });
     expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("queries: []\n");
     expect(existsSync(journalPath(root))).toBe(true);
+  });
+});
+
+describe("targeting Round 6 hardening", () => {
+  it("returns 409 and removes the journal when an outside edit hits a later untouched live file", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "B-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "B-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "B-portals", "utf8");
+    await savePreset(root, "Preset B");
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "A-portals", "utf8");
+    await savePreset(root, "Preset A");
+    await switchPreset(root, "preset-b");
+
+    let writes = 0;
+    const interfering: FileWriteOps = {
+      writeAtomic: async (targetPath, data) => {
+        writes += 1;
+        writeFileSync(targetPath, data);
+        if (writes === 1) {
+          // Outside edit to a live file this switch has not reached yet.
+          writeFileSync(join(root, "portals.yml"), "Outside portals", "utf8");
+        }
+      },
+      removeFile: async (targetPath) => {
+        rmSync(targetPath, { force: true });
+      },
+    };
+    await expect(switchPreset(root, "preset-a", { ops: interfering })).rejects.toMatchObject({
+      status: 409,
+      code: "live_files_changed",
+    });
+    expect(existsSync(join(root, "data", "presets", ".targeting-tx.json"))).toBe(false);
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("Outside portals");
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+  });
+
+  it("rejects an overwrite whose destination snapshot changed since the collision", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    writeFileSync(join(root, "modes", "_profile.md"), "B-profile", "utf8");
+    await savePreset(root, "Preset B");
+    await switchPreset(root, "preset-a");
+    const shown = (await listPresetsLocked(root)).presets.find((p) => p.slug === "preset-b");
+    expect(shown?.revision).toMatch(/^[0-9a-f]{32}$/);
+
+    // Another tab switches to B, edits it, and switches back to A, updating B's snapshot.
+    await switchPreset(root, "preset-b");
+    await writeParamFile(root, "modes/_profile.md", "B newer");
+    await switchPreset(root, "preset-a");
+
+    await expect(
+      savePreset(root, "Preset B", {
+        overwrite: true,
+        expectedActive: "preset-a",
+        expectedSnapshotRevision: shown?.revision ?? null,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    await switchPreset(root, "preset-b");
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B newer");
   });
 });

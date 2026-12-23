@@ -17,6 +17,7 @@ export const presetSummarySchema = z
     slug: z.string().min(1).max(40),
     name: z.string().min(1).max(60),
     saved: z.string(),
+    revision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 
@@ -53,7 +54,10 @@ export const presetsResponseSchema = z
     presets: z.array(presetSummarySchema),
     history: z.array(presetHistoryEntrySchema),
     generation: z.number().int().nonnegative(),
-    liveRevision: z.string().regex(/^[0-9a-f]{32}$/),
+    liveRevision: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/)
+      .nullable(),
     params: targetingParamsSchema.nullable(),
     paramsError: z.string().nullable(),
   })
@@ -68,6 +72,7 @@ export const paramFileReadResponseSchema = z
     active: z.string().nullable(),
     revision: z.string().regex(/^[0-9a-f]{32}$/),
     generation: z.number().int().nonnegative(),
+    liveRevision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 
@@ -93,6 +98,7 @@ export const paramFileWriteResponseSchema = z
     active: z.string().nullable(),
     revision: z.string().regex(/^[0-9a-f]{32}$/),
     generation: z.number().int().nonnegative(),
+    liveRevision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 
@@ -107,6 +113,7 @@ export const savePresetBodySchema = z
     overwrite: z.boolean().optional(),
     expectedActive: expectedActiveSchema,
     expectedLiveRevision: expectedLiveRevisionSchema,
+    expectedSnapshotRevision: expectedLiveRevisionSchema.nullable().optional(),
   })
   .strict();
 

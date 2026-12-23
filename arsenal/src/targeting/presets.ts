@@ -568,10 +568,6 @@ function sameRel(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((part, i) => part === b[i]);
 }
 
-function isLiveRel(rel: readonly string[]): boolean {
-  return LIVE_FILE_RELS.some((live) => sameRel(live, rel));
-}
-
 /** Accepts only exact path component arrays, never a single component containing slashes. */
 function allowedJournalRel(rel: unknown): rel is string[] {
   if (!Array.isArray(rel) || !rel.every((part) => typeof part === "string")) return false;
@@ -766,6 +762,12 @@ async function recoverInterruptedTransaction(dataRoot: string, engineDir?: strin
     if (outcome === "conflict") throw journalConflictError();
     if (outcome !== "restored") throw rollbackFailedError();
   }
+  if (state === "committed") {
+    // A committed journal is inert: if it cannot be removed now, reads and changes stay
+    // consistent and removal is retried by the next operation.
+    await removeJournal(dataRoot).catch(() => undefined);
+    return;
+  }
   await removeJournal(dataRoot);
 }
 
@@ -796,24 +798,33 @@ async function applyTransactionalChanges(
   await writeJournal(dataRoot, "pending", entries);
 
   const applied: PlannedFileChange[] = [];
+  // The change whose write or delete was started but did not finish.
+  let attempted: PlannedFileChange | null = null;
   try {
     for (const [index, change] of changes.entries()) {
       const entry = entries[index];
-      if (entry && isLiveRel(entry.rel)) {
+      // Re-read every destination (live files, snapshots, and the manifest) right before
+      // changing it, so an outside edit made after planning is never overwritten.
+      if (entry) {
         const current = await readJournalTarget(dataRoot, entry.rel);
         if (!bytesEqual(current, change.prevBytes)) throw liveFilesChangedError();
       }
+      attempted = change;
       if (change.nextBytes === null) {
         await ops.removeFile(change.targetPath);
       } else {
         await ops.writeAtomic(change.targetPath, change.nextBytes);
       }
       applied.push(change);
+      attempted = null;
     }
   } catch (error) {
+    // Only paths this transaction wrote, deleted, or tried to change are rolled back.
+    // Later paths it never touched may hold outside edits, which are left alone.
+    const touched = attempted && !applied.includes(attempted) ? [...applied, attempted] : applied;
     let rolledBack = true;
-    for (let i = applied.length - 1; i >= 0; i -= 1) {
-      const prev = applied[i];
+    for (let i = touched.length - 1; i >= 0; i -= 1) {
+      const prev = touched[i];
       if (!prev) continue;
       try {
         const rel = await relFromRoot(dataRoot, prev.targetPath);
@@ -834,10 +845,14 @@ async function applyTransactionalChanges(
       }
     }
     if (rolledBack) {
-      // Confirm every journaled path is back to its previous bytes, including paths the
+      // Confirm every touched path is back to its previous bytes, including a path the
       // failed step may have damaged without being recorded as applied.
       try {
-        for (const entry of entries) {
+        for (const change of touched) {
+          const entry = {
+            rel: await relFromRoot(dataRoot, change.targetPath),
+            prev: change.prevBytes === null ? null : change.prevBytes.toString("base64"),
+          };
           const prev = entry.prev === null ? null : Buffer.from(entry.prev, "base64");
           if (!bytesEqual(await readJournalTarget(dataRoot, entry.rel), prev)) rolledBack = false;
         }
@@ -846,8 +861,13 @@ async function applyTransactionalChanges(
       }
     }
     if (!rolledBack) {
-      // Fall back to the journal with the default file operations.
-      rolledBack = (await restoreJournalEntries(dataRoot, entries)) === "restored";
+      // Fall back to the journal with the default file operations, limited to touched paths.
+      const touchedRels = new Set<string>();
+      for (const change of touched) {
+        touchedRels.add((await relFromRoot(dataRoot, change.targetPath)).join("/"));
+      }
+      const touchedEntries = entries.filter((entry) => touchedRels.has(entry.rel.join("/")));
+      rolledBack = (await restoreJournalEntries(dataRoot, touchedEntries)) === "restored";
     }
     if (!rolledBack) throw rollbackFailedError();
     await removeJournal(dataRoot);
@@ -999,15 +1019,39 @@ async function planManifestChange(
   return { targetPath, nextBytes, prevBytes };
 }
 
+/** Revision of a preset's stored snapshot and manifest entry, used to bind overwrite confirmations. */
+async function snapshotRevision(
+  dataRoot: string,
+  slug: string,
+  entry: PresetManifestEntry | undefined,
+): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update(entry ? JSON.stringify([entry.name, entry.saved, entry.files ?? null]) : "no-entry");
+  for (const rel of PRESET_FILES) {
+    const buf = await readConfinedBufferBounded(
+      dataRoot,
+      ["data", "presets", slug, basename(rel)],
+      MAX_PARAM_FILE_BYTES,
+    );
+    hash.update("\0" + rel + "\0" + contentRevision(buf));
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
 export async function listPresets(dataRoot: string): Promise<PresetListResult> {
   const manifest = await readManifest(dataRoot);
-  return {
-    active: manifest.active,
-    presets: Object.entries(manifest.presets).map(([slug, entry]) => ({
+  const presets: PresetSummary[] = [];
+  for (const [slug, entry] of Object.entries(manifest.presets)) {
+    presets.push({
       slug,
       name: entry.name || slug,
       saved: entry.saved,
-    })),
+      revision: await snapshotRevision(dataRoot, slug, entry),
+    });
+  }
+  return {
+    active: manifest.active,
+    presets,
     history: manifest.history.slice(-VISIBLE_HISTORY_LIMIT).reverse(),
   };
 }
@@ -1026,6 +1070,7 @@ export async function savePreset(
     engineDir?: string;
     expectedActive?: string | null;
     expectedLiveRevision?: string;
+    expectedSnapshotRevision?: string | null;
   } = {},
 ): Promise<PresetMutationResult> {
   const now = options.now ?? new Date();
@@ -1062,6 +1107,25 @@ export async function savePreset(
           "preset_changed",
           "The active preset changed since this page loaded. Nothing was changed; review the presets and try again.",
         );
+      }
+      // An overwrite confirmation is bound to the destination snapshot the page showed when
+      // the collision was reported, so an ABA switch that updates the destination meanwhile
+      // cannot be overwritten by a stale confirmation. null means it was not listed.
+      if (overwrite && options.expectedSnapshotRevision !== undefined) {
+        const listed = Object.hasOwn(manifest.presets, slug) ? manifest.presets[slug] : undefined;
+        const currentRevision =
+          listed || (await snapshotFolderExists(dataRoot, slug))
+            ? await snapshotRevision(dataRoot, slug, listed)
+            : null;
+        if (currentRevision !== options.expectedSnapshotRevision) {
+          throw new TargetingError(
+            409,
+            "preset_changed",
+            'Preset "' +
+              slug +
+              '" changed before the overwrite was confirmed. Nothing was changed; review the presets and try again.',
+          );
+        }
       }
       if (Object.prototype.hasOwnProperty.call(manifest.presets, slug) && !overwrite) {
         throw new TargetingError(
@@ -1337,6 +1401,7 @@ export interface ParamFileReadResult {
   active: string | null;
   revision: string;
   generation: number;
+  liveRevision: string;
 }
 
 /**
@@ -1360,6 +1425,7 @@ export async function readParamFile(
     active: manifest.active,
     revision: paramFileRevision(buf),
     generation: manifest.generation,
+    liveRevision: liveFilesRevision(await readLiveFiles(dataRoot)),
   };
 }
 
@@ -1381,7 +1447,13 @@ export async function writeParamFile(
   name: PresetFileName,
   content: string,
   options: { engineDir?: string; expected?: ParamFileExpectation } = {},
-): Promise<{ name: PresetFileName; active: string | null; revision: string; generation: number }> {
+): Promise<{
+  name: PresetFileName;
+  active: string | null;
+  revision: string;
+  generation: number;
+  liveRevision: string;
+}> {
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > MAX_PARAM_FILE_BYTES) {
     throw new TargetingError(400, "content_too_large", "Content must be a string under 500 KB.");
@@ -1440,6 +1512,7 @@ export async function writeParamFile(
         active: manifest.active,
         revision: paramFileRevision(bytes),
         generation: manifest.generation,
+        liveRevision: liveFilesRevision(await readLiveFiles(dataRoot)),
       };
     },
     options.engineDir !== undefined ? { engineDir: options.engineDir } : {},

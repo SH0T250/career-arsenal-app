@@ -23,6 +23,7 @@ import {
  * @property {string} slug
  * @property {string} name
  * @property {string} saved
+ * @property {string} revision
  */
 
 /**
@@ -55,7 +56,7 @@ import {
  * @property {PresetSummary[]} presets
  * @property {PresetHistoryEntry[]} history
  * @property {number} generation
- * @property {string} liveRevision
+ * @property {string | null} liveRevision
  * @property {TargetingParams | null} params
  * @property {string | null} paramsError
  */
@@ -90,6 +91,18 @@ import {
  * @property {ProfileRule[]} profiles
  * @property {AiSortLane[]} lanes
  */
+
+/** Mirrors slugifyPresetName on the server, used only to find a listed preset by name. */
+/** @param {string} name */
+function slugifyPresetNameClient(name) {
+  return String(name)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+}
 
 const WRITE_HEADERS = Object.freeze({
   "Content-Type": "application/json",
@@ -248,11 +261,23 @@ export function mountTargeting(doc) {
     return presetsData && presetsData.ok === true ? (presetsData.active ?? null) : null;
   }
 
-  /** Live-file revision shown with the summary, or null when the summary is not loaded. */
+  /**
+   * Live-file revision of the files this page actually loaded into the editor. Background
+   * refreshes update the summary but never this value, so reset, switch, and save stay bound
+   * to the content the user reviewed.
+   */
   function shownLiveRevision() {
-    return presetsData && presetsData.ok === true && typeof presetsData.liveRevision === "string"
-      ? presetsData.liveRevision
-      : null;
+    const baseline = editor.baseline;
+    return baseline && typeof baseline.liveRevision === "string" ? baseline.liveRevision : null;
+  }
+
+  /** Snapshot revision of a listed preset, or null when it is not listed. */
+  /** @param {string} name */
+  function shownSnapshotRevision(name) {
+    if (!presetsData || presetsData.ok !== true) return null;
+    const slug = slugifyPresetNameClient(name);
+    const match = presetsData.presets.find((item) => item.slug === slug);
+    return match && typeof match.revision === "string" ? match.revision : null;
   }
 
   function isLocked() {
@@ -275,7 +300,7 @@ export function mountTargeting(doc) {
         }
         const json =
           /**
-           * @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown, generation?: unknown }}
+           * @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown, generation?: unknown, liveRevision?: unknown }}
            */ (await res.json());
         if (
           !json ||
@@ -283,6 +308,7 @@ export function mountTargeting(doc) {
           typeof json.content !== "string" ||
           typeof json.revision !== "string" ||
           typeof json.generation !== "number" ||
+          typeof json.liveRevision !== "string" ||
           !(json.active === null || typeof json.active === "string")
         ) {
           editorLoadError = "Server returned an unexpected file response.";
@@ -293,6 +319,7 @@ export function mountTargeting(doc) {
           active: /** @type {string | null} */ (json.active),
           revision: json.revision,
           generation: json.generation,
+          liveRevision: json.liveRevision,
         };
       } catch {
         editorLoadError = "Could not reach the server to load " + name + ".";
@@ -532,6 +559,10 @@ export function mountTargeting(doc) {
       }
       const saved = /** @type {{ revision?: unknown }} */ (await res.json().catch(() => null));
       if (saved && typeof saved.revision === "string") editor.setRevision(saved.revision);
+      const savedLive = /** @type {{ liveRevision?: unknown } | null} */ (saved);
+      if (savedLive && typeof savedLive.liveRevision === "string") {
+        editor.setLiveRevision(savedLive.liveRevision);
+      }
       editor.markSaved();
       showToast("Saved " + target + ".", true);
       await loadSummaryAndRules();
@@ -572,6 +603,8 @@ export function mountTargeting(doc) {
       // active preset captured before the save.
       expectedLiveRevision = shownLiveRevision() ?? expectedLiveRevision;
     }
+    // Bind an overwrite confirmation to the destination snapshot shown when the collision appears.
+    const expectedSnapshotRevision = shownSnapshotRevision(trimmed);
     busy = true;
     syncEditorChrome();
     renderSummary();
@@ -583,7 +616,13 @@ export function mountTargeting(doc) {
           headers: WRITE_HEADERS,
           body: JSON.stringify(
             overwrite
-              ? { name: trimmed, overwrite: true, expectedActive, expectedLiveRevision }
+              ? {
+                  name: trimmed,
+                  overwrite: true,
+                  expectedActive,
+                  expectedLiveRevision,
+                  expectedSnapshotRevision,
+                }
               : { name: trimmed, expectedActive, expectedLiveRevision },
           ),
         });

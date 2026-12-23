@@ -43,7 +43,7 @@ async function currentFileState(
 
 async function currentPresetState(
   server: RunningServer,
-): Promise<{ expectedActive: string | null; expectedLiveRevision: string }> {
+): Promise<{ expectedActive: string | null; expectedLiveRevision: string | null }> {
   const res = await fetch(server.url + "/api/presets");
   const json = (await res.json()) as PresetsResponse;
   return { expectedActive: json.active, expectedLiveRevision: json.liveRevision };
