@@ -332,4 +332,26 @@ describe("websites builder", () => {
       expect(isPrivateUrl(url), url).toBe(false);
     }
   });
+
+  it("drops URL credentials and sensitive query parameters", () => {
+    expect(cleanUrl("https://me:secret@example.com/x")).toBe("");
+    expect(cleanUrl("https://example.com/x?token=abc&api_key=k&sig=s&keep=1&utm_source=z")).toBe(
+      "https://example.com/x?keep=1",
+    );
+  });
+
+  it("treats trailing-dot hosts and additional share links as private", () => {
+    for (const url of [
+      "https://docs.google.com./document/d/abc/edit",
+      "https://localhost./",
+      "https://intranet./",
+      "https://dl.dropbox.com/s/abc/file.pdf",
+      "https://docs.google.com/file/d/abc/edit",
+      "https://docs.google.com/drawings/d/abc/edit",
+      "https://share.icloud.com/photos/abc",
+      "https://www.notion.com/some-page",
+    ]) {
+      expect(isPrivateUrl(url), url).toBe(true);
+    }
+  });
 });

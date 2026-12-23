@@ -1182,7 +1182,17 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - **Duplicate platform ids**: only the first card for each id is shown.
 - **Focus**: after a save, the status select is re-enabled and then refocused. Website result links are restored by category, name, and URL instead of row index.
 - **Private-link filter**: also drops Dropbox share links and `dropboxusercontent.com`, `drive.google.com/uc`, `docs.google.com/a/<domain>/...`, shared Google Photos albums, single-label local hosts, and `100.64.0.0/10`.
-- Migration `011_platforms.sql` keeps its earlier content, so databases created from the previous preview commit keep their checksum.
+- Migration `011_platforms.sql` keeps its original content from the first commit of this branch, so databases created from that commit keep their checksum. It is not `STRICT`; databases created from the intermediate `be1ce39` preview, which briefly changed it, would need a reset.
+
+### Third review round fixes
+
+- **Legacy entries** (`arsenal/src/platforms/store.ts`): a legacy status file with any malformed entry (wrong shape, invalid id, or unknown status) counts as invalid, so it is preserved instead of being partly imported and later overwritten.
+- **Cleared statuses**: clearing a status while the legacy import is pending is remembered in `meta`, so repairing the legacy file later does not bring the cleared status back.
+- **Catalog**: a `gig-platforms.json` containing JSON `null` returns an empty catalog instead of throwing.
+- **Craigslist duplicates**: compared by parsed instant, and a later line wins ties.
+- **Clean links** (`arsenal/src/websites/builder.ts`): URLs with embedded credentials are dropped, and sensitive query parameters such as `token`, `api_key`, `sig`, `auth`, `session`, and `invite` are stripped.
+- **Private-link filter**: trailing-dot hosts are normalized, and Dropbox `dl.` links, `docs.google.com/file` and `/drawings`, `share.icloud.com`, `notion.com` non-root paths, IPv6 link-local `fe80::/10`, and `64:ff9b::` are dropped.
+- **Focus** (`arsenal/public/js/pages/platforms.js`): only the most recent save may restore focus to its select, and focused links are restored by platform id and link role, preferring visible links.
 
 ## PR 17. Targeting
 

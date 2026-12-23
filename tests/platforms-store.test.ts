@@ -295,4 +295,85 @@ describe("platforms store", () => {
       wsDb.db.close();
     }
   });
+
+  it("treats structurally malformed legacy entries as invalid and preserves the file", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({ ai: [{ id: "alpha-ai", name: "Alpha AI" }], local: [] }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    const malformed = JSON.stringify({ status: { "alpha-ai": "active" } });
+    writeFileSync(legacyPath, malformed);
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "watching" }).ok).toBe(
+        true,
+      );
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "applied" }).ok).toBe(
+        true,
+      );
+      expect(readFileSync(legacyPath, "utf8")).toBe(malformed);
+      expect(
+        wsDb.db
+          .prepare("SELECT value FROM meta WHERE key = ?")
+          .get("platforms_legacy_status_imported"),
+      ).toBeUndefined();
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("does not resurrect a status cleared while the legacy import was pending", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({
+        ai: [
+          { id: "alpha-ai", name: "Alpha AI" },
+          { id: "beta-ai", name: "Beta AI" },
+        ],
+        local: [],
+      }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    writeFileSync(legacyPath, "not json");
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "active" }).ok).toBe(
+        true,
+      );
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "" }).ok).toBe(true);
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({
+          status: {
+            "alpha-ai": { status: "watching", at: "2026-12-01" },
+            "beta-ai": { status: "applied", at: "2026-12-02" },
+          },
+        }),
+      );
+      const built = buildPlatforms(wsDb.db, dataRoot);
+      expect(built.ai.find((c) => c.id === "alpha-ai")?.status).toBe("");
+      expect(built.ai.find((c) => c.id === "beta-ai")?.status).toBe("applied");
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("returns an empty catalog when gig-platforms.json is JSON null", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(join(dataRoot, "data", "gig-platforms.json"), "null");
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      const built = buildPlatforms(wsDb.db, dataRoot);
+      expect(built.ai).toEqual([]);
+      expect(built.local).toEqual([]);
+    } finally {
+      wsDb.db.close();
+    }
+  });
 });

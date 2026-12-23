@@ -22,10 +22,15 @@ import { buildWebsitesXlsx } from "./xlsx.ts";
  * - Applies Chicago-style Title Case to names, categories, and link statuses
  */
 
+const SENSITIVE_PARAM_RE =
+  /^(token|access_token|id_token|refresh_token|key|api_key|apikey|sig|signature|auth|authorization|code|session|sessionid|session_id|invite|password|pwd|secret)$/i;
+
 const TRACKING_PARAM_RE =
   /^(utm_.*|fpr|ref|trk|ad_id|wa_ref|md|di|fbclid|gclid|required_extension_.*)$/i;
 
 const PRIVATE_PATH_CLOUD_HOSTS = new Set([
+  "www.notion.com",
+  "notion.com",
   "onedrive.live.com",
   "icloud.com",
   "www.icloud.com",
@@ -92,7 +97,7 @@ export function isPrivateUrl(raw: string): boolean {
   } catch {
     return false;
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   const path = parsed.pathname.toLowerCase();
 
   // Loopback, unspecified, local mDNS, private/loopback IPv6, and RFC1918 / link-local IPv4
@@ -112,7 +117,8 @@ export function isPrivateUrl(raw: string): boolean {
     if (
       v6 === "::" ||
       v6 === "::1" ||
-      v6.startsWith("fe80:") ||
+      /^fe[89ab]/.test(v6) ||
+      v6.startsWith("64:ff9b:") ||
       v6.startsWith("fc") ||
       v6.startsWith("fd") ||
       v6.startsWith("::ffff:")
@@ -124,7 +130,9 @@ export function isPrivateUrl(raw: string): boolean {
   // Personal Google Docs, Sheets, Slides, Forms, and Drive folders/files (with optional /u/<n>)
   if (
     host === "docs.google.com" &&
-    /^\/(?:a\/[^/]+\/)?(document|spreadsheets|presentation|forms)(?:\/u\/\d+)?\/d\//.test(path)
+    /^\/(?:a\/[^/]+\/)?(document|spreadsheets|presentation|forms|file|drawings)(?:\/u\/\d+)?\/d\//.test(
+      path,
+    )
   ) {
     return true;
   }
@@ -147,6 +155,8 @@ export function isPrivateUrl(raw: string): boolean {
     return true;
   }
   if (host === "dropboxusercontent.com" || host.endsWith(".dropboxusercontent.com")) return true;
+  if (host === "dl.dropbox.com") return true;
+  if (host === "share.icloud.com") return true;
   if (
     (host === "elevenlabs.io" || host === "www.elevenlabs.io") &&
     path.startsWith("/app/studio/")
@@ -228,9 +238,11 @@ export function cleanUrl(raw: string): string {
     return "";
   }
   if (parsed.protocol !== "https:") return "";
+  // Drop embedded credentials; a link that needs a login is not a clean public link.
+  if (parsed.username || parsed.password) return "";
   const kept: [string, string][] = [];
   for (const [k, v] of parsed.searchParams.entries()) {
-    if (!TRACKING_PARAM_RE.test(k)) kept.push([k, v]);
+    if (!TRACKING_PARAM_RE.test(k) && !SENSITIVE_PARAM_RE.test(k)) kept.push([k, v]);
   }
   parsed.search = "";
   for (const [k, v] of kept) {

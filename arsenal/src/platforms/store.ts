@@ -33,6 +33,7 @@ const MAX_PLATFORMS_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_STATUS_JSON_BYTES = 256 * 1024;
 const MAX_SCAN_HISTORY_BYTES = 16 * 1024 * 1024;
 const LEGACY_STATUS_IMPORT_META_KEY = "platforms_legacy_status_imported";
+const LEGACY_STATUS_CLEARED_META_KEY = "platforms_legacy_status_cleared";
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/;
@@ -41,6 +42,14 @@ const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/;
 function isUnderRoot(realRoot: string, child: string): boolean {
   const rel = relative(realRoot, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
+}
+
+/** Comparable instant for a first_seen value; date-only values count as UTC midnight. */
+function seenInstant(raw: string): number {
+  const normalized = raw.includes(" ") ? raw.replace(" ", "T") : raw;
+  const withZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : normalized + "Z";
+  const t = Date.parse(ISO_DATE_RE.test(normalized) ? normalized + "T00:00:00Z" : withZone);
+  return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
 }
 
 /** Day part of a YYYY-MM-DD or ISO timestamp value, or null when malformed. */
@@ -198,7 +207,7 @@ export function craigslistRows(
   const today = now.toISOString().slice(0, 10);
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
   const newest = new Map<string, CraigslistRow>();
-  const newestAt = new Map<string, string>();
+  const newestAt = new Map<string, number>();
 
   for (const line of lines) {
     if (!line) continue;
@@ -216,9 +225,9 @@ export function craigslistRows(
       continue;
     }
     if (!/(^|\.)craigslist\.org$/i.test(hostname)) continue;
-    const seenKey = (cols[iSeen] ?? "").trim();
+    const seenKey = seenInstant((cols[iSeen] ?? "").trim());
     const prev = newestAt.get(url);
-    if (prev !== undefined && prev >= seenKey) continue;
+    if (prev !== undefined && prev > seenKey) continue;
     newestAt.set(url, seenKey);
     newest.set(url, {
       url,
@@ -266,6 +275,16 @@ function readLegacyStatuses(realRoot: string | null, dataRoot: string): LegacySt
   const status = (raw as Record<string, unknown>).status;
   if (status === undefined) return { kind: "ok", status: {} };
   if (!status || typeof status !== "object" || Array.isArray(status)) return { kind: "invalid" };
+  // Every entry must be a well-formed record. An entry that cannot be imported (wrong
+  // shape, bad id, or unknown status) makes the whole file invalid, so it is preserved
+  // instead of being silently dropped and later overwritten.
+  for (const [id, entry] of Object.entries(status as Record<string, unknown>)) {
+    if (!platformIdRegex.test(id) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { kind: "invalid" };
+    }
+    const value = (entry as { status?: unknown }).status;
+    if (typeof value !== "string" || !STATE_SET.has(value)) return { kind: "invalid" };
+  }
   return { kind: "ok", status: status as Record<string, unknown> };
 }
 
@@ -319,10 +338,12 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
     }
 
     // Merge legacy records without replacing statuses already saved in SQLite.
+    const cleared = readClearedWhilePending(db);
     const upsert = db.prepare(
       "INSERT OR IGNORE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
     );
     for (const [id, entry] of Object.entries(legacy.status)) {
+      if (cleared.has(id)) continue;
       if (!platformIdRegex.test(id) || !entry || typeof entry !== "object") continue;
       const e = entry as { status?: unknown; at?: unknown };
       const status = typeof e.status === "string" ? e.status : "";
@@ -334,11 +355,43 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
       upsert.run(id, status, at);
     }
     markLegacyImportDone(db);
+    db.prepare("DELETE FROM meta WHERE key = ?").run(LEGACY_STATUS_CLEARED_META_KEY);
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
   }
+}
+
+/** Ids whose status the user cleared while the legacy import was still pending. */
+function readClearedWhilePending(db: Database): Set<string> {
+  const row = db
+    .prepare("SELECT value FROM meta WHERE key = ?")
+    .get(LEGACY_STATUS_CLEARED_META_KEY) as { value: string } | undefined;
+  if (!row) return new Set();
+  try {
+    const parsed: unknown = JSON.parse(row.value);
+    return new Set(
+      Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/** Remembers or forgets an explicit clear made while the legacy import is pending. */
+function recordPendingClear(db: Database, id: string, clearedNow: boolean): void {
+  if (legacyImportDone(db)) return;
+  const cleared = readClearedWhilePending(db);
+  if (clearedNow) cleared.add(id);
+  else cleared.delete(id);
+  if (cleared.size === 0) {
+    db.prepare("DELETE FROM meta WHERE key = ?").run(LEGACY_STATUS_CLEARED_META_KEY);
+    return;
+  }
+  db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(LEGACY_STATUS_CLEARED_META_KEY, JSON.stringify([...cleared].sort()));
 }
 
 /** True when mirroring would overwrite a legacy status file that has not been imported yet. */
@@ -464,6 +517,7 @@ function catalogPlatformIds(realRoot: string | null, dataRoot: string): Set<stri
     {},
   );
   const ids = new Set<string>();
+  if (!cardsRaw || typeof cardsRaw !== "object" || Array.isArray(cardsRaw)) return ids;
   for (const list of [cardsRaw.ai, cardsRaw.local]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
@@ -494,8 +548,10 @@ export function buildPlatforms(
     {},
   );
 
-  const aiList = Array.isArray(cardsRaw.ai) ? cardsRaw.ai : [];
-  const localList = Array.isArray(cardsRaw.local) ? cardsRaw.local : [];
+  const catalog: Record<string, unknown> =
+    cardsRaw && typeof cardsRaw === "object" && !Array.isArray(cardsRaw) ? cardsRaw : {};
+  const aiList = Array.isArray(catalog.ai) ? catalog.ai : [];
+  const localList = Array.isArray(catalog.local) ? catalog.local : [];
 
   const ai = aiList
     .map((entry) => cleanCard(entry, statuses))
@@ -523,9 +579,9 @@ export function buildPlatforms(
     : "";
 
   return {
-    checked: optString(cardsRaw.checked, 40) ?? null,
-    guide: cleanGuide(cardsRaw.guide),
-    note: optString(cardsRaw.note, 1000) ?? "",
+    checked: optString(catalog.checked, 40) ?? null,
+    guide: cleanGuide(catalog.guide),
+    note: optString(catalog.note, 1000) ?? "",
     ai: aiUnique,
     local: localUnique,
     craigslist: craigslistRows(tsv, options.now ? { now: options.now } : {}),
@@ -612,12 +668,20 @@ export function setPlatformStatus(
   importLegacyStatusesOnce(db, realRoot, dataRoot);
 
   const today = (options.now ?? new Date()).toISOString().slice(0, 10);
-  if (status) {
-    db.prepare(
-      "INSERT OR REPLACE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
-    ).run(id, status, today);
-  } else {
-    db.prepare("DELETE FROM platform_statuses WHERE id = ?").run(id);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (status) {
+      db.prepare(
+        "INSERT OR REPLACE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
+      ).run(id, status, today);
+    } else {
+      db.prepare("DELETE FROM platform_statuses WHERE id = ?").run(id);
+    }
+    recordPendingClear(db, id, !status);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
   }
 
   mirrorStatusesToFile(db, dataRoot);

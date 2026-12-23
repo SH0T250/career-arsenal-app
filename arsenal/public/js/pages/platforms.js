@@ -100,6 +100,20 @@ function makeChip(doc, text, tone, title) {
 }
 
 /**
+ * Stable role of a link: its class plus the owning platform card or row identity.
+ * @param {Element} a
+ * @returns {string}
+ */
+function linkRole(a) {
+  const owner = a.closest("[data-pf-card], tr");
+  const ownerKey =
+    owner instanceof HTMLElement
+      ? (owner.dataset.pfCard ?? owner.textContent?.slice(0, 80) ?? "")
+      : "";
+  return a.className + "|" + ownerKey + "|" + (a.textContent ?? "");
+}
+
+/**
  * @param {Document} doc
  * @returns {PlatformsController}
  */
@@ -141,6 +155,8 @@ export function mountPlatforms(doc) {
   let toastTimer = null;
   /** @type {Set<string>} */
   const pendingSaves = new Set();
+  let saveSeq = 0;
+  let focusOwner = 0;
 
   /**
    * @param {string} message
@@ -168,6 +184,8 @@ export function mountPlatforms(doc) {
   async function saveStatus(id, status, selectEl) {
     selectEl.disabled = true;
     pendingSaves.add(id);
+    const mySeq = ++saveSeq;
+    focusOwner = mySeq;
     let saved = false;
     try {
       const response = await fetch("/api/platforms", {
@@ -187,7 +205,7 @@ export function mountPlatforms(doc) {
           // Use default message.
         }
         showToast(message, false);
-        if (!destroyed && data) render(data, focusAfterSave(id));
+        if (!destroyed && data) render(data, mySeq === focusOwner ? focusAfterSave(id) : null);
         return;
       }
       /** @type {{ statusAt?: string | null }} */
@@ -207,17 +225,17 @@ export function mountPlatforms(doc) {
         }
       }
       showToast("Status saved.", true);
-      if (!destroyed && data) render(data, focusAfterSave(id));
+      if (!destroyed && data) render(data, mySeq === focusOwner ? focusAfterSave(id) : null);
     } catch {
       showToast("Could not save status. Check that the local server is running.", false);
-      if (!destroyed && data) render(data, focusAfterSave(id));
+      if (!destroyed && data) render(data, mySeq === focusOwner ? focusAfterSave(id) : null);
     } finally {
       pendingSaves.delete(id);
       const current = body.querySelector('select[data-pf-status="' + CSS.escape(id) + '"]');
       if (current instanceof HTMLSelectElement) {
         current.disabled = false;
         // The redraw above ran while this select was still disabled, so restore focus now.
-        if (!destroyed && focusAfterSave(id) === id) current.focus();
+        if (!destroyed && mySeq === focusOwner && focusAfterSave(id) === id) current.focus();
       }
     }
     if (saved && !destroyed) await loadPlatforms(null);
@@ -243,6 +261,7 @@ export function mountPlatforms(doc) {
    */
   function buildCard(card) {
     const article = el(doc, "article", card.status === "active" ? "pf-card pf-card-on" : "pf-card");
+    article.dataset.pfCard = card.id;
     const head = el(doc, "header", "pf-card-head");
     const h3 = doc.createElement("h3");
     const safeUrl = safeHttpsUrl(card.url);
@@ -353,7 +372,7 @@ export function mountPlatforms(doc) {
   function render(payload, focusSelectId = null) {
     if (destroyed) return;
     // Capture currently focused control so background SSE refreshes never drop keyboard focus.
-    /** @type {{ kind: "status" | "filter" | "link"; key: string; index?: number } | null} */
+    /** @type {{ kind: "status" | "filter" | "link"; key: string; index?: number; role?: string } | null} */
     let capturedFocus = focusSelectId ? { kind: "status", key: focusSelectId } : null;
     if (
       !capturedFocus &&
@@ -370,6 +389,7 @@ export function mountPlatforms(doc) {
           kind: "link",
           key: doc.activeElement.getAttribute("href") || "",
           index: links.indexOf(doc.activeElement),
+          role: linkRole(doc.activeElement),
         };
       }
     }
@@ -472,6 +492,7 @@ export function mountPlatforms(doc) {
     } else {
       for (const c of shown) {
         const tr = doc.createElement("tr");
+        tr.dataset.pfCard = c.id;
 
         const tdName = doc.createElement("td");
         const b = doc.createElement("b");
@@ -604,14 +625,24 @@ export function mountPlatforms(doc) {
     if (capturedFocus) {
       if (capturedFocus.kind === "link") {
         const links = Array.from(body.querySelectorAll("a[href]"));
-        const sameIndex =
-          capturedFocus.index !== undefined ? links[capturedFocus.index] : undefined;
-        const target =
-          sameIndex instanceof HTMLAnchorElement &&
-          sameIndex.getAttribute("href") === capturedFocus.key
-            ? sameIndex
-            : links.find((a) => a.getAttribute("href") === capturedFocus.key);
-        if (target instanceof HTMLElement) target.focus();
+        const visibleLinks = links.filter(
+          (a) => a instanceof HTMLElement && a.getClientRects().length > 0,
+        );
+        const sameRole = visibleLinks.filter(
+          (a) => a.getAttribute("href") === capturedFocus.key && linkRole(a) === capturedFocus.role,
+        );
+        if (sameRole.length === 1 && sameRole[0] instanceof HTMLElement) {
+          sameRole[0].focus();
+        } else {
+          const sameIndex =
+            capturedFocus.index !== undefined ? links[capturedFocus.index] : undefined;
+          const target =
+            sameIndex instanceof HTMLAnchorElement &&
+            sameIndex.getAttribute("href") === capturedFocus.key
+              ? sameIndex
+              : visibleLinks.find((a) => a.getAttribute("href") === capturedFocus.key);
+          if (target instanceof HTMLElement) target.focus();
+        }
       } else {
         const selector =
           capturedFocus.kind === "status"
