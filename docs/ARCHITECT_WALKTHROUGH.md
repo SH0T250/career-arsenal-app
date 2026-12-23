@@ -1273,3 +1273,5 @@ Not started. This section will be written when that pull request is built.
 ## PR 26. Demo mode, docs, and first release
 
 Not started. This section will be written when that pull request is built.
+
+**Copy and capitalization sweep, round 11.** The Parameter Editor tabs now read Profile, Triage Brief, and Portals. The real file names stay on disk because the engine reads them, and the small status line under the editor still shows the real path, such as `modes/_profile.md`. Buttons, headings, and labels use one Title Case style, for example Save File, Reload File, Switch to This, and Reset Live Files to Active Preset. Saved dates use the local day instead of the UTC day. Chip labels keep product names such as Node.js and GitHub, keep small words such as "of" lowercase, and handle punctuation such as "(sre)" and "ml/ai". Server messages shown on the page replace raw file paths with friendly names. A missing file shows Not Created Yet instead of Saved.

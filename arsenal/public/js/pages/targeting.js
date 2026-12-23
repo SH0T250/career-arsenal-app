@@ -10,6 +10,8 @@ import {
   createParamsEditor,
   formatByteSize,
   formatChipLabel,
+  formatExactByteSize,
+  formatProfileIdLabel,
   formatSavedLabel,
   formatShortDate,
   MAX_PARAM_FILE_BYTES,
@@ -134,6 +136,25 @@ function fmt(n) {
 }
 
 /**
+ * Replaces raw file paths and internal identifiers in server messages with
+ * friendly labels before they are shown to the user.
+ * @param {string} message
+ */
+function friendlyServerMessage(message) {
+  return message
+    .replace(/modes\/_profile\.md/g, "Profile file")
+    .replace(/modes\/_brief\.md/g, "Triage Brief file")
+    .replace(/(^|[\s"(])portals\.yml/g, "$1Portals file")
+    .replace(/\bdata\/presets\/presets\.json\b/g, "preset list")
+    .replace(/\bdata\/presets\/\.targeting-tx\.json\b/g, "recovery file")
+    .replace(/\bslug\b/g, "name")
+    .replace(
+      /(\d+)-byte limit/g,
+      (_all, bytes) => String(Math.round(Number(bytes) / 1000)) + " KB limit",
+    );
+}
+
+/**
  * Extracts a safe error message and code from a JSON error response.
  * @param {Response} response
  * @param {string} fallback
@@ -151,7 +172,7 @@ async function readErrorInfo(response, fallback) {
         typeof errObj.message === "string" && errObj.message.trim()
           ? errObj.message.trim()
           : fallback;
-      return { code, message: msg };
+      return { code, message: friendlyServerMessage(msg) };
     }
   } catch {
     // Ignore malformed error body.
@@ -181,6 +202,10 @@ export function mountTargeting(doc) {
   /** @type {string | null} */
   let editorLoadError = null;
   let presetNameDraft = "";
+  /** Whether the file currently shown in the editor exists on disk. */
+  let editorFileExists = true;
+  /** @type {Map<string, boolean>} */
+  const pendingFileExists = new Map();
   /** @type {string | null} */
   let lastSummaryFocusKey = null;
   /** Latest server error message when the presets summary failed to load. @type {string | null} */
@@ -204,7 +229,7 @@ export function mountTargeting(doc) {
     doc,
     "p",
     "tg-page-sub",
-    "Which roles the scan and AI sort look for. Switching a preset changes the rules; new jobs show up after the next scan.",
+    "Choose which roles the scan and AI sort look for. Switching a preset changes the rules, and new jobs appear after the next scan.",
   );
   header.append(title, subtitle);
 
@@ -305,7 +330,7 @@ export function mountTargeting(doc) {
         }
         const json =
           /**
-           * @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown, generation?: unknown, liveRevision?: unknown }}
+           * @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown, generation?: unknown, liveRevision?: unknown, exists?: unknown }}
            */ (await res.json());
         if (
           !json ||
@@ -319,6 +344,7 @@ export function mountTargeting(doc) {
           editorLoadError = "Server returned an unexpected file response.";
           return null;
         }
+        pendingFileExists.set(name, json.exists !== false);
         return {
           content: json.content,
           active: /** @type {string | null} */ (json.active),
@@ -375,7 +401,7 @@ export function mountTargeting(doc) {
       btn.id = tabIdFor(meta.name);
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-controls", "tg-editor-panel");
-      btn.setAttribute("aria-label", meta.label + " (" + meta.name + ")");
+      btn.setAttribute("aria-label", meta.label);
       btn.dataset.file = meta.name;
       const selected = meta.name === selectedFile;
       btn.setAttribute("aria-selected", selected ? "true" : "false");
@@ -504,12 +530,17 @@ export function mountTargeting(doc) {
         editorStateBadge.textContent = "Unsaved Edits";
         editorStateBadge.className = "tg-chip tg-chip-warn";
       } else {
-        editorStateBadge.textContent = "Saved";
-        editorStateBadge.className = "tg-chip tg-chip-acc";
+        editorStateBadge.textContent = editorFileExists ? "Saved" : "Not Created Yet";
+        editorStateBadge.className = editorFileExists
+          ? "tg-chip tg-chip-acc"
+          : "tg-chip tg-chip-muted";
       }
     }
     if (editorMetaEl) {
-      const sizeText = formatByteSize(bytes) + " / 500 KB";
+      const sizeText =
+        bytes > MAX_PARAM_FILE_BYTES
+          ? formatExactByteSize(bytes) + " / 500 KB"
+          : formatByteSize(bytes) + " / 500 KB";
       editorMetaEl.textContent = target ? target + " - " + sizeText : "Not loaded";
     }
   }
@@ -521,6 +552,10 @@ export function mountTargeting(doc) {
   async function openFileInEditor(name, options = {}) {
     const outcome = await editor.switchTo(name, options);
     if (destroyed || outcome.stale || outcome.noop) return;
+    if (outcome.switched && pendingFileExists.has(name)) {
+      editorFileExists = pendingFileExists.get(name) !== false;
+    }
+    pendingFileExists.clear();
     if (!outcome.switched) {
       if (outcome.name) selectedFile = outcome.name;
       syncEditorChrome();
@@ -591,6 +626,7 @@ export function mountTargeting(doc) {
         }
       }
       editor.markSaved();
+      editorFileExists = true;
       showToast("Saved the " + fileLabel(target) + " file.", true);
       await loadSummaryAndRules();
       return true;
@@ -611,7 +647,11 @@ export function mountTargeting(doc) {
    */
   async function handleSavePreset(name) {
     const trimmed = name.trim();
-    if (!trimmed || isLocked()) return;
+    if (isLocked()) return;
+    if (!trimmed) {
+      if (name.length > 0) showToast("Enter a preset name.", false);
+      return;
+    }
     // Bind the save (and any overwrite confirmation) to what this page shows before any await.
     const expectedActive = shownActive();
     let expectedLiveRevision = shownLiveRevision();
@@ -656,7 +696,7 @@ export function mountTargeting(doc) {
 
       let res = await submitSave(false);
       if (res.status === 409) {
-        const conflict = await readErrorInfo(res, "Could not save preset.");
+        const conflict = await readErrorInfo(res, "Could not save the preset.");
         // Only a name collision offers overwrite; other conflicts show their real reason.
         if (conflict.code !== "preset_exists") {
           showToast(conflict.message, false);
@@ -670,7 +710,7 @@ export function mountTargeting(doc) {
         res = await submitSave(true);
       }
       if (!res.ok) {
-        const info = await readErrorInfo(res, "Could not save preset.");
+        const info = await readErrorInfo(res, "Could not save the preset.");
         showToast(info.message, false);
         await loadSummaryAndRules();
         return;
@@ -679,13 +719,15 @@ export function mountTargeting(doc) {
       // active-preset baseline follows this tab's own preset save.
       const savedPreset = /** @type {{ slug?: unknown }} */ (await res.json().catch(() => null));
       if (savedPreset && typeof savedPreset.slug === "string") editor.setActive(savedPreset.slug);
-      presetNameDraft = "";
       const inputEl = doc.getElementById("tg-preset-name");
-      if (inputEl instanceof HTMLInputElement) inputEl.value = "";
+      if (presetNameDraft.trim() === trimmed) {
+        presetNameDraft = "";
+        if (inputEl instanceof HTMLInputElement) inputEl.value = "";
+      }
       showToast('Saved preset "' + trimmed + '".', true);
       await loadSummaryAndRules();
     } catch {
-      showToast("Could not reach the server to save preset.", false);
+      showToast("Could not reach the server to save the preset.", false);
     } finally {
       busy = false;
       if (!destroyed) {
@@ -718,7 +760,7 @@ export function mountTargeting(doc) {
         body: JSON.stringify({ slug, expectedActive, expectedLiveRevision }),
       });
       if (!res.ok) {
-        const info = await readErrorInfo(res, "Could not switch preset.");
+        const info = await readErrorInfo(res, "Could not switch the preset.");
         showToast(info.message, false);
         await loadSummaryAndRules();
         return;
@@ -730,7 +772,7 @@ export function mountTargeting(doc) {
         openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true }),
       ]);
     } catch {
-      showToast("Could not reach the server to switch preset.", false);
+      showToast("Could not reach the server to switch the preset.", false);
     } finally {
       busy = false;
       if (!destroyed) {
@@ -773,7 +815,7 @@ export function mountTargeting(doc) {
         openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true }),
       ]);
     } catch {
-      showToast("Could not reach the server to reset preset.", false);
+      showToast("Could not reach the server to reset the preset.", false);
     } finally {
       busy = false;
       if (!destroyed) {
@@ -830,9 +872,18 @@ export function mountTargeting(doc) {
 
     // Left panel: Active preset + parameter summary (TG2)
     const leftPanel = el(doc, "section", "tg-panel tg-pad");
-    leftPanel.append(el(doc, "div", "tg-sel-sub", "Active preset"));
+    leftPanel.append(el(doc, "div", "tg-sel-sub", "Active Preset"));
     leftPanel.append(
-      el(doc, "h2", "tg-big", activePreset ? activePreset.name : (data.active ?? "None saved")),
+      el(
+        doc,
+        "h2",
+        "tg-big",
+        activePreset
+          ? activePreset.name
+          : data.active
+            ? formatProfileIdLabel(data.active)
+            : "No Active Preset",
+      ),
     );
 
     const kv = el(doc, "dl", "tg-kv");
@@ -864,10 +915,10 @@ export function mountTargeting(doc) {
     }
 
     if (params && params.target_roles.length > 0) {
-      leftPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Target roles"));
+      leftPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Target Roles"));
       const chips = el(doc, "div", "tg-chips");
       for (const role of params.target_roles) {
-        chips.append(el(doc, "span", "tg-chip", role));
+        chips.append(el(doc, "span", "tg-chip", formatChipLabel(role)));
       }
       leftPanel.append(chips);
     }
@@ -953,12 +1004,12 @@ export function mountTargeting(doc) {
     rightPanel.append(resetBtn);
 
     if (data.history.length > 0) {
-      rightPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Recent switches"));
+      rightPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Recent Switches"));
       const histList = el(doc, "ul", "tg-history");
       for (const entry of data.history) {
         const match = data.presets.find((item) => item.slug === entry.slug);
         const li = el(doc, "li");
-        li.append(el(doc, "span", "", match ? match.name : entry.slug));
+        li.append(el(doc, "span", "", match ? match.name : formatProfileIdLabel(entry.slug)));
         li.append(el(doc, "small", "", formatShortDate(entry.at)));
         histList.append(li);
       }
@@ -990,7 +1041,7 @@ export function mountTargeting(doc) {
     const queryChips = el(doc, "div", "tg-chips");
     if (params && params.queries.length > 0) {
       for (const q of params.queries) {
-        const chip = el(doc, "span", "tg-chip tg-chip-ghost", q.name || q.query);
+        const chip = el(doc, "span", "tg-chip tg-chip-ghost", formatChipLabel(q.name || q.query));
         chip.title = q.query;
         queryChips.append(chip);
       }
@@ -1058,25 +1109,25 @@ export function mountTargeting(doc) {
         doc,
         "p",
         "tg-hint",
-        "AI sort reads only the posting's public fields plus the targeting brief below, and assigns a lane and location-policy fit.",
+        "AI sort reads the posting's public details and the Triage Brief below, then assigns a lane and a location fit.",
       ),
     );
 
     // Right: Search profiles
     const profilesPanel = el(doc, "section", "tg-panel tg-pad");
-    profilesPanel.append(el(doc, "div", "tg-sel-sub", "Search profiles"));
+    profilesPanel.append(el(doc, "div", "tg-sel-sub", "Search Profiles"));
     profilesPanel.append(
       el(
         doc,
         "p",
         "tg-hint",
-        "Profiles filter what you see in the workspace; the active preset decides what the scanner hunts.",
+        "Search profiles filter what you see in the workspace. The active preset decides what the scanner looks for.",
       ),
     );
     if (data.profiles.length > 0) {
       for (const pf of data.profiles) {
         const sec = el(doc, "div", "tg-rule-sec");
-        sec.append(el(doc, "h3", "", pf.label));
+        sec.append(el(doc, "h3", "", pf.label === pf.id ? formatProfileIdLabel(pf.id) : pf.label));
         if (pf.description) sec.append(el(doc, "p", "", pf.description));
         if (pf.title_keywords.length > 0) {
           sec.append(el(doc, "div", "tg-sel-sub", "Titles"));
@@ -1115,7 +1166,14 @@ export function mountTargeting(doc) {
         profilesPanel.append(sec);
       }
     } else {
-      profilesPanel.append(el(doc, "p", "tg-empty-inline", "No search profiles configured yet."));
+      profilesPanel.append(
+        el(
+          doc,
+          "p",
+          "tg-empty-inline",
+          "No search profiles yet. Add search profiles to the Profile file in the Parameter Editor.",
+        ),
+      );
     }
 
     twoCol.append(lanesPanel, profilesPanel);
@@ -1123,14 +1181,7 @@ export function mountTargeting(doc) {
 
     // Full-width panel: Triage brief sections
     const briefPanel = el(doc, "section", "tg-panel tg-pad");
-    briefPanel.append(
-      el(
-        doc,
-        "div",
-        "tg-sel-sub",
-        "Triage Brief of the Active Preset (What Role Evaluations and Triage Passes Follow)",
-      ),
-    );
+    briefPanel.append(el(doc, "div", "tg-sel-sub", "Triage Brief of the Active Preset"));
     if (data.brief.length > 0) {
       const grid = el(doc, "div", "tg-rules-grid");
       for (const section of data.brief) {
@@ -1150,7 +1201,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-empty-inline",
-          "No scoring sections found in the Triage Brief yet. Add headings like Target Archetypes or Comp Strategy in the editor above.",
+          "No scoring sections in the Triage Brief yet. Add headings such as Target Archetypes or Comp Strategy in the Parameter Editor.",
         ),
       );
     }

@@ -27,6 +27,8 @@ const EXCLUDED_HEADING_TEXT_RE = /^stackability\b/i;
 function plainMarkdown(value: string): string {
   return String(value)
     .replace(/\*\*|__|`/g, "")
+    .replace(/(^|[\s(])_(\S(?:[^_]*?\S)?)_(?=$|[\s).,;:!?])/g, "$1$2")
+    .replace(/(^|[\s(])\*(\S(?:[^*]*?\S)?)\*(?=$|[\s).,;:!?])/g, "$1$2")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .trim();
 }
@@ -157,19 +159,19 @@ export function aiSortLanes(): AiSortLane[] {
       id: "career_track",
       label: "Career Track",
       description:
-        "Roles matching your target brief, seniority, and location policy. Filterable in Job Leads.",
+        "Roles matching your target brief, seniority, and location policy. You can filter by lane in Job Leads.",
     },
     {
       id: "off_target",
       label: "Off Target",
       description:
-        "Roles outside your target scope, seniority band, or hard dealbreakers. Filterable in Job Leads.",
+        "Roles outside your target scope, seniority band, or hard deal breakers. You can filter by lane in Job Leads.",
     },
     {
       id: "unsorted",
       label: "Unsorted",
       description:
-        "Freshly scanned postings awaiting AI sort or manual triage under the active preset.",
+        "Freshly scanned postings waiting for AI sort or manual triage under the active preset.",
     },
   ];
 }

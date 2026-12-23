@@ -3,6 +3,7 @@ import {
   cleanKeyword,
   createParamsEditor,
   formatChipLabel,
+  formatProfileIdLabel,
   formatSavedLabel,
   PARAM_FILES,
   formatByteSize,
@@ -104,6 +105,19 @@ describe("targeting display labels", () => {
     expect(formatChipLabel("SaaS")).toBe("SaaS");
     expect(formatChipLabel("SRE")).toBe("SRE");
     expect(formatChipLabel("full-stack")).toBe("Full-Stack");
+    expect(formatChipLabel("it support")).toBe("IT Support");
+    expect(formatChipLabel("ml/ai")).toBe("ML/AI");
+    expect(formatChipLabel("ai/ml engineer")).toBe("AI/ML Engineer");
+    expect(formatChipLabel("ui/ux designer")).toBe("UI/UX Designer");
+    expect(formatChipLabel("(sre)")).toBe("(SRE)");
+    expect(formatChipLabel("ai, ml")).toBe("AI, ML");
+    expect(formatChipLabel("gitlab")).toBe("GitLab");
+    expect(formatChipLabel("mongodb")).toBe("MongoDB");
+  });
+
+  it("formats unlabeled profile ids as friendly names", () => {
+    expect(formatProfileIdLabel("platform_ops")).toBe("Platform Ops");
+    expect(formatProfileIdLabel("ai-ml-track")).toBe("AI ML Track");
   });
 });
 

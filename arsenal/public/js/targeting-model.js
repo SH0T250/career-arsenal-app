@@ -19,12 +19,12 @@ export const PARAM_FILES = Object.freeze([
   Object.freeze({
     name: "modes/_profile.md",
     label: "Profile",
-    hint: "Archetypes, narrative, and scoring emphasis used during role evaluation.",
+    hint: "Your target roles, background, and the priorities used to evaluate roles.",
   }),
   Object.freeze({
     name: "modes/_brief.md",
     label: "Triage Brief",
-    hint: "Scoring rules, location policy, and dealbreakers shown below.",
+    hint: "Scoring rules, location preferences, and deal breakers.",
   }),
   Object.freeze({
     name: "portals.yml",
@@ -259,36 +259,60 @@ const CHIP_MINOR_WORDS = new Set([
 ]);
 
 /**
+ * Capitalizes one chip token typed entirely in lowercase, ignoring surrounding
+ * punctuation such as parentheses or commas, and handling slash pairs.
  * @param {string} token
  * @returns {string}
  */
 function capitalizeChipToken(token) {
-  if (token !== token.toLowerCase()) return token;
-  const known = CHIP_CASING.get(token);
-  if (known) return known;
-  // Hyphenated words capitalize each part: full-stack -> Full-Stack.
-  if (token.includes("-")) {
-    return token
-      .split("-")
-      .map((part) => (part ? capitalizeChipToken(part) : part))
-      .join("-");
-  }
-  return token.charAt(0).toUpperCase() + token.slice(1);
+  const match = token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u);
+  if (!match) return token;
+  const lead = match[1] ?? "";
+  const core = match[2] ?? "";
+  const tail = match[3] ?? "";
+  if (!core) return token;
+  return lead + capitalizeChipCore(core) + tail;
 }
 
 /**
- * Display-only capitalization for Titles, Never, and company chips. Strips
- * word:/stem: prefixes, capitalizes words typed entirely in lowercase, keeps
- * known acronyms and product names (SRE, DevOps, Node.js, GitHub), keeps small
- * connecting words lowercase inside a phrase, and leaves words that already
- * have an uppercase letter unchanged. A standalone "it" chip reads "IT"; "it"
- * inside a phrase stays a normal word. The underlying profile file is never modified.
+ * @param {string} core
+ * @returns {string}
+ */
+function capitalizeChipCore(core) {
+  if (core !== core.toLowerCase()) return core;
+  const known = CHIP_CASING.get(core);
+  if (known) return known;
+  if (core.includes("/")) {
+    return core
+      .split("/")
+      .map((part) => (part ? capitalizeChipCore(part) : part))
+      .join("/");
+  }
+  // Hyphenated words capitalize each part: full-stack -> Full-Stack.
+  if (core.includes("-")) {
+    return core
+      .split("-")
+      .map((part) => (part ? capitalizeChipCore(part) : part))
+      .join("-");
+  }
+  return core.charAt(0).toUpperCase() + core.slice(1);
+}
+
+/**
+ * Display-only capitalization for Titles, Never, company, target role, and
+ * search query chips. Strips word:/stem: prefixes, capitalizes words typed
+ * entirely in lowercase, keeps known acronyms and product names (SRE, IT,
+ * DevOps, Node.js, GitHub, CI/CD), keeps small connecting words lowercase
+ * inside a phrase, ignores surrounding punctuation, and leaves words that
+ * already have an uppercase letter unchanged. The underlying files are never modified.
  * @param {string} keyword
  * @returns {string}
  */
 export function formatChipLabel(keyword) {
   const cleaned = cleanKeyword(keyword).trim();
   if (!cleaned) return "";
+  // "it" alone is the IT acronym; inside a phrase it may be an ordinary word.
+  if (cleaned.toLowerCase() === "it" && cleaned === cleaned.toLowerCase()) return "IT";
   // Tokens keep dotted names (node.js) and slash pairs (ci/cd) together.
   const pieces = cleaned.split(/(\s+)/);
   const tokenCount = pieces.filter((piece) => piece.trim() !== "").length;
@@ -298,12 +322,26 @@ export function formatChipLabel(keyword) {
       if (piece.trim() === "") return piece;
       index += 1;
       const lower = piece.toLowerCase();
-      if (tokenCount === 1 && lower === "it") return "IT";
       const isEdge = index === 0 || index === tokenCount - 1;
+      // A leading "it" in a phrase is the IT acronym ("it support"); elsewhere it may be a word.
+      if (index === 0 && tokenCount > 1 && piece === "it") return "IT";
       if (!isEdge && piece === lower && CHIP_MINOR_WORDS.has(lower)) return piece;
       return capitalizeChipToken(piece);
     })
     .join("");
+}
+
+/**
+ * Friendly display label for a profile id used when a search profile has no
+ * label (for example, platform_ops reads "Platform Ops"). Display only.
+ * @param {string} id
+ * @returns {string}
+ */
+export function formatProfileIdLabel(id) {
+  const words = String(id ?? "")
+    .replace(/[_\-.]+/g, " ")
+    .trim();
+  return words ? formatChipLabel(words) : String(id ?? "");
 }
 
 /**
@@ -323,4 +361,15 @@ export function utf8ByteLength(text) {
 export function formatByteSize(bytes) {
   if (bytes < 1000) return String(bytes) + " B";
   return (bytes / 1000).toFixed(1) + " KB";
+}
+
+/**
+ * Exact size for a file over the limit, so 500,010 bytes never reads "500.0 KB / 500 KB".
+ * @param {number} bytes
+ */
+export function formatExactByteSize(bytes) {
+  if (bytes < 1000) return String(bytes) + " B";
+  const kb = bytes / 1000;
+  const rounded = Math.ceil(kb * 100) / 100;
+  return String(rounded) + " KB";
 }

@@ -139,7 +139,7 @@ test.describe("Targeting page", () => {
       await page.goto(`${srv.url}/#targeting`);
       await expect(page).toHaveTitle("Targeting | Career Arsenal");
       await expect(page.locator("#tg-title")).toHaveText("Targeting");
-      await expect(page.locator(".tg-big")).toHaveText("None saved");
+      await expect(page.locator(".tg-big")).toHaveText("No Active Preset");
       await expect(page.locator(".tg-kv")).toContainText("$145k - $180k");
       await expect(page.locator(".tg-kv")).toContainText("Remote US");
       await expect(page.locator(".tg-kv")).toContainText("1 of 2");
@@ -232,12 +232,12 @@ test.describe("Targeting page", () => {
     try {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${srv.url}/#targeting`);
-      await expect(page.locator(".tg-big")).toHaveText("None saved");
+      await expect(page.locator(".tg-big")).toHaveText("No Active Preset");
       await expect(page.locator("#tg-reset-btn")).toBeDisabled();
+      await expect(page.locator(".tg-rules-host")).toContainText("No search profiles yet");
       await expect(page.locator(".tg-rules-host")).toContainText(
-        "No search profiles configured yet",
+        "No scoring sections in the Triage Brief yet",
       );
-      await expect(page.locator(".tg-rules-host")).toContainText("No scoring sections found");
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

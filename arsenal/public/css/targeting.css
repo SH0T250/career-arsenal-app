@@ -126,6 +126,10 @@
   overflow-wrap: anywhere;
 }
 
+.tg-kv[hidden] {
+  display: none;
+}
+
 .tg-kv {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
