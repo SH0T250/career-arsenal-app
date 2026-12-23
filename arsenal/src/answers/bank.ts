@@ -238,7 +238,7 @@ export const TOPICS: readonly TopicDefinition[] = [
  * answered by the US work-authorization default.
  */
 const NON_US_PLACE_RE =
-  /\b(?:canada|canadian|united kingdom|u\.?k\.?|britain|british|england|scotland|wales|ireland|irish|europe|european union|eu|eea|schengen|australia|australian|new zealand|mexico|mexican|germany|german|france|french|spain|spanish|italy|italian|netherlands|dutch|belgium|switzerland|swiss|austria|sweden|norway|denmark|finland|portugal|poland|india|indian|singapore|japan|japanese|china|chinese|hong kong|south korea|taiwan|philippines|malaysia|thailand|vietnam|indonesia|turkey|brazil|argentina|chile|colombia|south africa|israel|united arab emirates|uae|dubai|saudi arabia|qatar)\b/i;
+  /\b(?:canada|canadian|united kingdom|u\.?k\.?|britain|british|england|scotland|wales|ireland|irish|europe|european union|eu|eea|schengen|australia|australian|new zealand|mexico|mexican|germany|german|france|french|spain|spanish|italy|italian|netherlands|dutch|belgium|switzerland|swiss|austria|sweden|norway|denmark|finland|portugal|poland|india|indian|singapore|japan|japanese|china|chinese|hong kong|south korea|taiwan|philippines|malaysia|thailand|vietnam|indonesia|turkey|brazil|argentina|chile|colombia|south africa|israel|united arab emirates|uae|dubai|saudi arabia|qatar|costa rica|panama|guatemala|peru|ecuador|uruguay|nigeria|kenya|egypt|pakistan|bangladesh|morocco)\b/i;
 
 /** US references. The bare abbreviation "US" is case-sensitive so the pronoun "us" never counts. */
 const US_PLACE_RE =
@@ -246,7 +246,7 @@ const US_PLACE_RE =
 
 /** Questions about a past or present salary, which the desired-salary default must not answer. */
 const CURRENT_OR_PAST_PAY_RE =
-  /\b(?:current(?:ly)?|present|previous(?:ly)?|prior|last|former|most recent|recent|starting|ending|final)\b[^?]*\b(?:salary|salaries|compensation|pay|wage|wages|earnings|income)\b|\b(?:salary|compensation|pay|wage)\s+history\b/i;
+  /\b(?:current(?:ly)?|present|previous(?:ly)?|prior|last|former|most recent|recent|starting|ending|final)\b[^?]*\b(?:salary|salaries|compensation|pay|wage|wages|earnings|income)\b|\b(?:salary|compensation|pay|wage)\s+history\b|\b(?:salary|compensation|pay|wage)s?\s+(?:at|on|upon)\s+leaving\b/i;
 
 /** Desired, expected, or target pay wording, which keeps a question on the desired-salary topic. */
 const DESIRED_PAY_RE =
@@ -254,7 +254,7 @@ const DESIRED_PAY_RE =
 
 /** Driver's license number fields and license history questions, not "do you have a license". */
 const LICENSE_DETAIL_RE =
-  /\b(?:number|num)\b|\bno\.|#|\b(?:suspend(?:ed)?|suspension|revok(?:ed|e)|revocation|restrict(?:ed|ion|ions)?|violations?|tickets?|infractions?|points|convict(?:ed|ions?)|dui|dwi|offen[cs]es?)\b/i;
+  /\b(?:number|num)\b|\bno\.|#|\b(?:suspend(?:ed)?|suspensions?|revok(?:ed|e)|revocations?|restrict(?:ed|ion|ions)?|violations?|tickets?|infractions?|points|convict(?:ed|ions?)|dui|dwi|offen[cs]es?)\b/i;
 
 function isOutsideTopic(topicId: string, text: string): boolean {
   if (topicId === "work_auth") {
