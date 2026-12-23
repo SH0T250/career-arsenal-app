@@ -1,7 +1,10 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { z } from "zod";
 import type { Database } from "../db/database.ts";
+import { readConfinedFileText } from "./gaps.ts";
 import {
+  MAX_URL_LEN,
   awesomeListItemSchema,
   type AwesomeIndexResponse,
   type AwesomeListItem,
@@ -13,12 +16,15 @@ export const AWESOME_SOURCE_URL = "https://github.com/sindresorhus/awesome";
 export const AWESOME_REFRESH_MS = 7 * 24 * 3600 * 1000;
 const MIN_EXPECTED_LISTS = 100;
 const MAX_CACHE_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
+const FUTURE_CLOCK_SKEW_MS = 60_000;
 
 export function safeHttps(raw: unknown): string {
   if (typeof raw !== "string") return "";
   try {
     const parsed = new URL(raw.trim());
-    return parsed.protocol === "https:" ? parsed.href : "";
+    if (parsed.protocol !== "https:") return "";
+    return parsed.href.length <= MAX_URL_LEN ? parsed.href : "";
   } catch {
     return "";
   }
@@ -26,7 +32,8 @@ export function safeHttps(raw: unknown): string {
 
 /**
  * Parses the sindresorhus/awesome readme markdown into [{ section, name, url, desc }].
- * Keeps only https:// links, skips Contents and Related sections, strips inline markdown links.
+ * Keeps only https:// links within MAX_URL_LEN, skips Contents and Related sections,
+ * and strips inline markdown links from descriptions.
  */
 export function parseAwesome(md: string): AwesomeListItem[] {
   const out: AwesomeListItem[] = [];
@@ -48,7 +55,8 @@ export function parseAwesome(md: string): AwesomeListItem[] {
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
       .trim()
       .slice(0, 300);
-    out.push({ section, name, url, desc });
+    const validated = awesomeListItemSchema.safeParse({ section, name, url, desc });
+    if (validated.success) out.push(validated.data);
   }
   return out;
 }
@@ -57,6 +65,21 @@ interface CachedAwesome {
   at: string | null;
   source: string;
   lists: AwesomeListItem[];
+}
+
+const legacyAwesomeEnvelopeSchema = z.strictObject({
+  at: z.string().max(40).nullable().optional(),
+  source: z.string().max(MAX_URL_LEN).optional(),
+  lists: z.array(z.unknown()),
+  stale: z.boolean().optional(),
+  error: z.string().max(300).optional(),
+});
+
+function sanitizeTimestamp(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 40) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
 }
 
 function readDbCache(db: Database): CachedAwesome | null {
@@ -70,13 +93,14 @@ function readDbCache(db: Database): CachedAwesome | null {
     const lists: AwesomeListItem[] = [];
     for (const item of rawLists) {
       const parsed = awesomeListItemSchema.safeParse(item);
-      if (parsed.success && safeHttps(parsed.data.url)) {
-        lists.push({ ...parsed.data, url: safeHttps(parsed.data.url) });
+      if (parsed.success) {
+        const cleanUrl = safeHttps(parsed.data.url);
+        if (cleanUrl) lists.push({ ...parsed.data, url: cleanUrl });
       }
     }
     return {
-      at: row.fetched_at,
-      source: row.source || AWESOME_SOURCE_URL,
+      at: sanitizeTimestamp(row.fetched_at),
+      source: safeHttps(row.source) || AWESOME_SOURCE_URL,
       lists,
     };
   } catch {
@@ -98,36 +122,68 @@ function writeDbCache(db: Database, cache: CachedAwesome): void {
 function readLegacyFileCache(dataRoot: string): CachedAwesome | null {
   try {
     const realRoot = realpathSync(resolve(dataRoot));
-    const candidate = join(realRoot, "data", "cache", "awesome-index.json");
-    const ls = lstatSync(candidate);
-    if (!ls.isFile() && !ls.isSymbolicLink()) return null;
-    const real = realpathSync(candidate);
-    if (real !== realRoot && !real.startsWith(realRoot + sep)) return null;
-    const st = statSync(real);
-    if (!st.isFile() || st.size > MAX_CACHE_FILE_BYTES) return null;
-    const parsed: unknown = JSON.parse(readFileSync(real, "utf8"));
-    if (!parsed || typeof parsed !== "object") return null;
-    const obj = parsed as Record<string, unknown>;
-    if (!Array.isArray(obj.lists)) return null;
+    const file = readConfinedFileText(
+      realRoot,
+      join(realRoot, "data", "cache", "awesome-index.json"),
+      MAX_CACHE_FILE_BYTES,
+    );
+    if (!file) return null;
+    const parsedJson: unknown = JSON.parse(file.text);
+    const envelope = legacyAwesomeEnvelopeSchema.safeParse(parsedJson);
+    if (!envelope.success) return null;
     const lists: AwesomeListItem[] = [];
-    for (const item of obj.lists) {
+    for (const item of envelope.data.lists) {
       const check = awesomeListItemSchema.safeParse(item);
-      if (check.success && safeHttps(check.data.url)) {
-        lists.push({ ...check.data, url: safeHttps(check.data.url) });
+      if (check.success) {
+        const cleanUrl = safeHttps(check.data.url);
+        if (cleanUrl) lists.push({ ...check.data, url: cleanUrl });
       }
     }
     return {
-      at: typeof obj.at === "string" ? obj.at : null,
-      source:
-        typeof obj.source === "string" && safeHttps(obj.source)
-          ? safeHttps(obj.source)
-          : AWESOME_SOURCE_URL,
+      at: sanitizeTimestamp(envelope.data.at),
+      source: safeHttps(envelope.data.source) || AWESOME_SOURCE_URL,
       lists,
     };
   } catch {
     return null;
   }
 }
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error("response exceeded size limit");
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error("response exceeded size limit");
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error("response exceeded size limit");
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+const inFlightRefreshes = new WeakMap<Database, Promise<AwesomeIndexResponse>>();
 
 export interface AwesomeIndexOptions {
   force?: boolean;
@@ -136,8 +192,9 @@ export interface AwesomeIndexOptions {
 }
 
 /**
- * Returns the cached sindresorhus/awesome index when fresh (< 7 days),
- * otherwise fetches from GitHub and updates the SQLite cache. Never throws.
+ * Returns the cached sindresorhus/awesome index when fresh (< 7 days and not in the future),
+ * otherwise fetches from GitHub with a 2 MB download cap and updates the SQLite cache.
+ * Coalesces concurrent refreshes per database handle. Never throws.
  */
 export async function getAwesomeIndex(
   db: Database,
@@ -158,7 +215,11 @@ export async function getAwesomeIndex(
 
   if (!force && cached?.at) {
     const cachedMs = Date.parse(cached.at);
-    if (Number.isFinite(cachedMs) && nowMs - cachedMs < AWESOME_REFRESH_MS) {
+    if (
+      Number.isFinite(cachedMs) &&
+      cachedMs <= nowMs + FUTURE_CLOCK_SKEW_MS &&
+      nowMs - cachedMs < AWESOME_REFRESH_MS
+    ) {
       return {
         at: cached.at,
         source: cached.source,
@@ -167,44 +228,54 @@ export async function getAwesomeIndex(
     }
   }
 
+  const existingRefresh = inFlightRefreshes.get(db);
+  if (existingRefresh) return existingRefresh;
+
   const doFetch = options.fetchImpl ?? fetch;
-  try {
-    const response = await doFetch(AWESOME_README_URL, {
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!response.ok) {
-      throw new Error(`GitHub answered ${response.status}`);
-    }
-    const text = await response.text();
-    const lists = parseAwesome(text);
-    if (lists.length < MIN_EXPECTED_LISTS) {
-      throw new Error("index looked incomplete");
-    }
-    const fresh: CachedAwesome = {
-      at: new Date(nowMs).toISOString(),
-      source: AWESOME_SOURCE_URL,
-      lists,
-    };
-    writeDbCache(db, fresh);
-    return {
-      at: fresh.at,
-      source: fresh.source,
-      lists: fresh.lists,
-    };
-  } catch (error) {
-    if (cached && cached.lists.length > 0) {
-      return {
-        at: cached.at,
-        source: cached.source,
-        lists: cached.lists,
-        stale: true,
+  const refreshPromise = (async (): Promise<AwesomeIndexResponse> => {
+    try {
+      const response = await doFetch(AWESOME_README_URL, {
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) {
+        throw new Error(`GitHub answered ${response.status}`);
+      }
+      const text = await readBoundedText(response, MAX_DOWNLOAD_BYTES);
+      const lists = parseAwesome(text);
+      if (lists.length < MIN_EXPECTED_LISTS) {
+        throw new Error("index looked incomplete");
+      }
+      const fresh: CachedAwesome = {
+        at: new Date(nowMs).toISOString(),
+        source: AWESOME_SOURCE_URL,
+        lists,
       };
+      writeDbCache(db, fresh);
+      return {
+        at: fresh.at,
+        source: fresh.source,
+        lists: fresh.lists,
+      };
+    } catch (error) {
+      if (cached && cached.lists.length > 0) {
+        return {
+          at: cached.at,
+          source: cached.source,
+          lists: cached.lists,
+          stale: true,
+        };
+      }
+      const message = error instanceof Error ? error.message : "network error";
+      return {
+        at: null,
+        lists: [],
+        error: `Couldn't load the awesome index: ${message.slice(0, 200)}`,
+      };
+    } finally {
+      inFlightRefreshes.delete(db);
     }
-    const message = error instanceof Error ? error.message : "network error";
-    return {
-      at: null,
-      lists: [],
-      error: `Couldn't load the awesome index: ${message.slice(0, 200)}`,
-    };
-  }
+  })();
+
+  inFlightRefreshes.set(db, refreshPromise);
+  return refreshPromise;
 }

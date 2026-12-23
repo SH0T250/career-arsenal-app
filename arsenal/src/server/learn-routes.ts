@@ -74,11 +74,10 @@ export function learnRoutes(options: LearnRoutesOptions): Route[] {
         parsed.error.issues[0]?.message ?? "Invalid learn action.",
       );
     }
-    const result = applyLearnAction(
-      options.db,
-      parsed.data,
-      options.now ? { now: options.now } : {},
-    );
+    const result = applyLearnAction(options.db, parsed.data, {
+      dataRoot: options.dataRoot,
+      ...(options.now ? { now: options.now } : {}),
+    });
     if (!result.ok) {
       sendJson(res, result.status ?? 400, { ok: false, error: result.error ?? "Request failed." });
       return;

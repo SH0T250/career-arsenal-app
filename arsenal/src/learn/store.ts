@@ -1,15 +1,16 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { safeHttps } from "./awesome.ts";
-import { readSkillGaps } from "./gaps.ts";
+import { readConfinedFileText, readSkillGaps } from "./gaps.ts";
 import {
   LEARN_STEP_KINDS,
   MAX_STEPS_PER_TOPIC,
   MAX_STEP_TITLE_LEN,
   MAX_TOPIC_NAME_LEN,
   MAX_TOPIC_WHY_LEN,
+  MAX_URL_LEN,
   slugIdRegex,
   type LearnCert,
   type LearnCertStatus,
@@ -56,7 +57,7 @@ export function slugTopicId(raw: string): string {
  * Sanitizes an array of raw step inputs:
  * - up to 12 steps
  * - non-empty trimmed title (max 200 chars)
- * - https:// URL only (invalid or non-https becomes "")
+ * - https:// URL only within MAX_URL_LEN (invalid or non-https becomes "")
  * - known kind only (unknown defaults to "course")
  */
 export function cleanSteps(steps: unknown): CleanStep[] | null {
@@ -82,23 +83,23 @@ export function cleanSteps(steps: unknown): CleanStep[] | null {
   return out.length > 0 ? out : null;
 }
 
-function readConfinedJson(dataRoot: string, relPath: string): unknown {
+function readConfinedJson(dataRoot: string, relPath: string): { exists: boolean; data: unknown } {
+  let realRoot: string;
   try {
-    const realRoot = realpathSync(resolve(dataRoot));
-    const candidate = join(realRoot, relPath);
-    const ls = lstatSync(candidate);
-    if (!ls.isFile() && !ls.isSymbolicLink()) return null;
-    const real = realpathSync(candidate);
-    if (real !== realRoot && !real.startsWith(realRoot + sep)) return null;
-    const st = statSync(real);
-    if (!st.isFile() || st.size > MAX_JSON_FILE_BYTES) return null;
-    return JSON.parse(readFileSync(real, "utf8"));
+    realRoot = realpathSync(resolve(dataRoot));
   } catch {
-    return null;
+    return { exists: false, data: null };
+  }
+  const file = readConfinedFileText(realRoot, join(realRoot, relPath), MAX_JSON_FILE_BYTES);
+  if (!file) return { exists: false, data: null };
+  try {
+    return { exists: true, data: JSON.parse(file.text) };
+  } catch {
+    return { exists: true, data: null };
   }
 }
 
-const certCatalogItemSchema = z.object({
+const certCatalogItemSchema = z.strictObject({
   id: z.string().regex(slugIdRegex),
   name: z.string().min(1).max(200),
   issuer: z.string().max(120).optional(),
@@ -107,23 +108,30 @@ const certCatalogItemSchema = z.object({
   format: z.string().max(200).optional(),
   fit: z.string().max(400).optional(),
   plan: z.string().max(300).optional(),
-  url: z.string().max(2048).optional(),
+  url: z.string().max(MAX_URL_LEN).optional(),
 });
 
-const certCatalogFileSchema = z.object({
+const certCatalogEnvelopeSchema = z.strictObject({
+  note: z.string().max(500).optional(),
   checked: z.string().max(40).optional(),
-  certs: z.array(certCatalogItemSchema).optional(),
+  certs: z.array(z.unknown()).optional(),
 });
 
-const studyPlanFileSchema = z.object({
-  blocks: z
-    .array(
-      z.object({
-        start: z.string().min(1).max(20),
-        end: z.string().min(1).max(20),
-      }),
-    )
-    .optional(),
+const studyPlanBlockSchema = z.strictObject({
+  start: z.string().min(1).max(20),
+  end: z.string().min(1).max(20),
+});
+
+const studyPlanEnvelopeSchema = z.strictObject({
+  note: z.string().max(500).optional(),
+  blocks: z.array(z.unknown()).optional(),
+});
+
+const legacyLearningPathSchema = z.strictObject({
+  note: z.string().max(500).optional(),
+  topics: z.array(z.unknown()).optional(),
+  done: z.record(z.string(), z.unknown()).optional(),
+  certs: z.record(z.string(), z.unknown()).optional(),
 });
 
 function hasMetaFlag(db: Database, key: string): boolean {
@@ -149,6 +157,8 @@ function setMetaFlag(db: Database, key: string, value: string): void {
 /**
  * One-time import from legacy data/learning-path.json into SQLite when the
  * SQLite learn tables are empty and the legacy file exists.
+ * Sets the imported marker atomically inside the transaction so a failed or
+ * malformed import never permanently suppresses future retries.
  */
 function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void {
   if (hasMetaFlag(db, LEGACY_IMPORT_META_KEY)) return;
@@ -162,20 +172,14 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
     return;
   }
 
-  const raw = readConfinedJson(dataRoot, join("data", "learning-path.json"));
-  setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
-  if (!raw || typeof raw !== "object") return;
+  const read = readConfinedJson(dataRoot, join("data", "learning-path.json"));
+  if (!read.exists) return;
+  const parsed = legacyLearningPathSchema.safeParse(read.data);
+  if (!parsed.success) return;
 
-  const obj = raw as Record<string, unknown>;
-  const rawTopics = Array.isArray(obj.topics) ? obj.topics : [];
-  const rawDone =
-    obj.done && typeof obj.done === "object" && !Array.isArray(obj.done)
-      ? (obj.done as Record<string, unknown>)
-      : {};
-  const rawCerts =
-    obj.certs && typeof obj.certs === "object" && !Array.isArray(obj.certs)
-      ? (obj.certs as Record<string, unknown>)
-      : {};
+  const rawTopics = parsed.data.topics ?? [];
+  const rawDone = parsed.data.done ?? {};
+  const rawCerts = parsed.data.certs ?? {};
 
   const nowIso = new Date().toISOString();
   const validStatuses = new Set(["planned", "studying", "booked", "passed"]);
@@ -206,17 +210,25 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
       insertTopic.run(rawId, name, why, addedAt, topicOrder);
       topicOrder += 1;
 
-      const cleaned = cleanSteps(t.steps);
-      if (cleaned) {
-        const rawSteps = Array.isArray(t.steps) ? t.steps : [];
-        cleaned.forEach((step, idx) => {
-          const origStep = rawSteps[idx] as Record<string, unknown> | undefined;
-          const origId = typeof origStep?.id === "string" ? origStep.id : step.id;
-          const doneVal = rawDone[`${rawId}/${origId}`] ?? rawDone[`${rawId}/${step.id}`];
-          const doneAt =
-            typeof doneVal === "string" && /^\d{4}-\d{2}-\d{2}$/.test(doneVal) ? doneVal : null;
-          insertStep.run(rawId, step.id, step.title, step.url, step.kind, doneAt, idx);
-        });
+      // Preserve each valid step's original id before re-indexing so skipping an
+      // invalid step never shifts done dates onto the wrong step.
+      const rawSteps = Array.isArray(t.steps) ? t.steps.slice(0, MAX_STEPS_PER_TOPIC) : [];
+      let stepIdx = 0;
+      for (const rawStep of rawSteps) {
+        if (!rawStep || typeof rawStep !== "object") continue;
+        const s = rawStep as Record<string, unknown>;
+        const title = collapseString(s.title, MAX_STEP_TITLE_LEN);
+        if (!title) continue;
+        const newId = `s${stepIdx + 1}`;
+        const origId = typeof s.id === "string" && s.id.length > 0 ? s.id : newId;
+        const url = safeHttps(s.url);
+        const kind: LearnStepKind =
+          typeof s.kind === "string" && KIND_SET.has(s.kind) ? (s.kind as LearnStepKind) : "course";
+        const doneVal = rawDone[`${rawId}/${origId}`] ?? rawDone[`${rawId}/${newId}`];
+        const doneAt =
+          typeof doneVal === "string" && /^\d{4}-\d{2}-\d{2}$/.test(doneVal) ? doneVal : null;
+        insertStep.run(rawId, newId, title, url, kind, doneAt, stepIdx);
+        stepIdx += 1;
       }
     }
 
@@ -232,6 +244,7 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
       insertCert.run(certId, status, at);
     }
 
+    setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -317,12 +330,17 @@ export function buildLearn(db: Database, dataRoot: string): LearnResponse {
     .all() as { cert_id: string; status: LearnCertStatus; updated_at: string }[];
   const certStatusMap = new Map(certStatusRows.map((r) => [r.cert_id, r]));
 
-  const rawCatalog = readConfinedJson(dataRoot, join("data", "certifications.json"));
-  const parsedCatalog = certCatalogFileSchema.safeParse(rawCatalog);
-  const certs: LearnCert[] = (parsedCatalog.success ? (parsedCatalog.data.certs ?? []) : []).map(
-    (c) => {
+  // Validate certifications one at a time so one malformed item never wipes out the catalog.
+  const rawCatalogRead = readConfinedJson(dataRoot, join("data", "certifications.json"));
+  const parsedEnvelope = certCatalogEnvelopeSchema.safeParse(rawCatalogRead.data);
+  const certs: LearnCert[] = [];
+  if (parsedEnvelope.success && parsedEnvelope.data.certs) {
+    for (const rawItem of parsedEnvelope.data.certs) {
+      const parsedItem = certCatalogItemSchema.safeParse(rawItem);
+      if (!parsedItem.success) continue;
+      const c = parsedItem.data;
       const saved = certStatusMap.get(c.id);
-      return {
+      certs.push({
         id: c.id,
         name: c.name,
         issuer: c.issuer ?? "",
@@ -334,18 +352,21 @@ export function buildLearn(db: Database, dataRoot: string): LearnResponse {
         url: safeHttps(c.url),
         status: saved?.status ?? "",
         statusAt: saved?.updated_at ?? null,
-      };
-    },
-  );
+      });
+    }
+  }
   const certsChecked =
-    parsedCatalog.success && parsedCatalog.data.checked ? parsedCatalog.data.checked : null;
+    parsedEnvelope.success && parsedEnvelope.data.checked ? parsedEnvelope.data.checked : null;
 
-  const rawStudy = readConfinedJson(dataRoot, join("data", "study-plan.json"));
-  const parsedStudy = studyPlanFileSchema.safeParse(rawStudy);
-  const firstBlock = parsedStudy.success ? parsedStudy.data.blocks?.[0] : undefined;
-  const study: LearnStudyBlock | null = firstBlock
-    ? { start: firstBlock.start, end: firstBlock.end }
-    : null;
+  const rawStudyRead = readConfinedJson(dataRoot, join("data", "study-plan.json"));
+  const parsedStudy = studyPlanEnvelopeSchema.safeParse(rawStudyRead.data);
+  let study: LearnStudyBlock | null = null;
+  if (parsedStudy.success && parsedStudy.data.blocks?.[0]) {
+    const first = studyPlanBlockSchema.safeParse(parsedStudy.data.blocks[0]);
+    if (first.success) {
+      study = { start: first.data.start, end: first.data.end };
+    }
+  }
 
   return {
     topics,
@@ -359,6 +380,7 @@ export function buildLearn(db: Database, dataRoot: string): LearnResponse {
 
 export interface ApplyLearnOptions {
   now?: () => Date;
+  dataRoot?: string;
 }
 
 export function applyLearnAction(
@@ -366,6 +388,9 @@ export function applyLearnAction(
   action: LearnPostAction,
   options: ApplyLearnOptions = {},
 ): LearnActionResult {
+  if (options.dataRoot) {
+    importLegacyLearningPathIfNeeded(db, options.dataRoot);
+  }
   const now = options.now ? options.now() : new Date();
   const nowIso = now.toISOString();
   const today = nowIso.slice(0, 10);
@@ -386,7 +411,6 @@ export function applyLearnAction(
       db.prepare(
         "INSERT INTO learn_topics (id, name, why, added_at, sort_order) VALUES (?, ?, ?, ?, ?)",
       ).run(id, name, why, nowIso, nextOrder);
-      setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
       return { ok: true };
     }
 
@@ -402,7 +426,6 @@ export function applyLearnAction(
         db.exec("ROLLBACK");
         throw error;
       }
-      setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
       return { ok: true };
     }
 
@@ -433,7 +456,6 @@ export function applyLearnAction(
              updated_at = excluded.updated_at`,
         ).run(action.id, action.status, today);
       }
-      setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
       return { ok: true };
     }
 

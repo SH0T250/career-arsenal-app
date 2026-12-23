@@ -510,7 +510,6 @@
   text-align: left;
   font-size: 0.74rem;
   font-weight: 600;
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--faint);
   padding: 10px var(--space-4);
@@ -652,7 +651,7 @@
   line-height: 1.45;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   .ln-two-col {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -667,10 +666,6 @@
   }
 
   .ln-add {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ln-aw {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -149,10 +149,20 @@ export function mountLearn(doc) {
         },
         body: JSON.stringify(payload),
       });
-      /** @type {{ ok?: boolean; error?: string }} */
+      /** @type {{ ok?: boolean; error?: unknown }} */
       const json = await response.json().catch(() => ({}));
       if (!response.ok || !json.ok) {
-        showToast(json.error || "Couldn't save that.", false);
+        const errMsg =
+          typeof json.error === "string"
+            ? json.error
+            : json.error &&
+                typeof json.error === "object" &&
+                "message" in json.error &&
+                typeof json.error.message === "string"
+              ? json.error.message
+              : "Couldn't save that.";
+        showToast(errMsg, false);
+        if (learnData) renderLearn();
         return false;
       }
       if (okMsg) showToast(okMsg, true);
@@ -219,6 +229,7 @@ export function mountLearn(doc) {
     const li = el(doc, "li", isOpen ? "ln-topic open" : "ln-topic");
 
     const toggleBtn = el(doc, "button", "ln-th");
+    toggleBtn.id = `ln-th-${t.id}`;
     toggleBtn.type = "button";
     toggleBtn.setAttribute("aria-expanded", String(isOpen));
     toggleBtn.addEventListener("click", () => {
@@ -243,6 +254,7 @@ export function mountLearn(doc) {
           const stepLi = el(doc, "li", s.done ? "done" : undefined);
           const label = el(doc, "label");
           const cb = doc.createElement("input");
+          cb.id = `ln-step-${t.id}-${s.id}`;
           cb.type = "checkbox";
           cb.checked = Boolean(s.done);
           cb.addEventListener("change", () => {
@@ -349,6 +361,7 @@ export function mountLearn(doc) {
 
     const tdStatus = el(doc, "td");
     const select = doc.createElement("select");
+    select.id = `ln-cert-${c.id}`;
     select.setAttribute("aria-label", `Status for ${c.name}`);
     for (const [val, text] of CERT_STATUS) {
       const opt = doc.createElement("option");
@@ -468,7 +481,7 @@ export function mountLearn(doc) {
     addInput.id = "lnAddName";
     addInput.name = "name";
     addInput.type = "text";
-    addInput.placeholder = "Add a topic, e.g. System Design";
+    addInput.placeholder = "Add a topic, e.g. Primavera P6";
     addInput.setAttribute("aria-label", "New topic");
     addInput.maxLength = 80;
     addInput.autocomplete = "off";
@@ -553,6 +566,7 @@ export function mountLearn(doc) {
     seg.setAttribute("aria-label", "Which certifications");
     for (const [val, label] of CERT_FILTERS) {
       const btn = el(doc, "button", undefined, label);
+      btn.id = `ln-cf-${val}`;
       btn.type = "button";
       btn.setAttribute("aria-pressed", String(state.certs === val));
       btn.addEventListener("click", () => {

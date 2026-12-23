@@ -302,3 +302,97 @@ describe("Awesome index cache and offline fallback", () => {
     expect(third.stale).toBe(true);
   });
 });
+
+describe("Review regression tests", () => {
+  it("preserves letter 's' skills (CSS, S3, SAS, SSIS, JS) and keeps Sales distinct from Ales", () => {
+    const md = [
+      "## Gaps",
+      "- CSS",
+      "- S3",
+      "- SAS",
+      "- SSIS",
+      "- JS",
+      "- Sales",
+      "- Ales",
+      "- Interview risk",
+      "- This is a full prose sentence that should never be treated as a skill gap.",
+    ].join("\n");
+    const extracted = extractReportGaps(md);
+    expect(extracted).toEqual(["CSS", "S3", "SAS", "SSIS", "JS", "Sales", "Ales"]);
+  });
+
+  it("preserves original step done dates when legacy learning-path.json has an invalid step", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "learning-path.json"),
+      JSON.stringify({
+        topics: [
+          {
+            id: "k8s",
+            name: "Kubernetes",
+            why: "Gaps",
+            steps: [
+              { id: "s1", title: "", kind: "course" },
+              { id: "s2", title: "Deployments", url: "https://kubernetes.io/", kind: "reading" },
+            ],
+          },
+        ],
+        done: { "k8s/s1": "2026-12-01", "k8s/s2": "2026-12-05" },
+      }),
+    );
+
+    const view = buildLearn(db, root);
+    expect(view.topics[0]?.steps).toHaveLength(1);
+    expect(view.topics[0]?.steps[0]?.title).toBe("Deployments");
+    expect(view.topics[0]?.steps[0]?.done).toBe("2026-12-05");
+  });
+
+  it("skips one malformed certification item without dropping valid ones", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "certifications.json"),
+      JSON.stringify({
+        checked: "2026-12-20",
+        certs: [
+          { id: "BAD ID WITH SPACES", name: "Broken" },
+          { id: "valid-cert", name: "Valid Cert", issuer: "CNCF", kind: "free", cost: "Free" },
+        ],
+      }),
+    );
+
+    const view = buildLearn(db, root);
+    expect(view.certs).toHaveLength(1);
+    expect(view.certs[0]?.id).toBe("valid-cert");
+  });
+
+  it("rejects normalized URLs over 2048 chars and coalesces concurrent awesome index fetches", async () => {
+    expect(safeHttps("https://example.com/" + "a".repeat(2050))).toBe("");
+
+    const db = makeDb();
+    const root = makeTempRoot();
+    const manyItems = Array.from(
+      { length: 105 },
+      (_, i) => `- [List ${i}](https://github.com/example/list-${i}) - Desc ${i}`,
+    ).join("\n");
+    const sampleMd = `## Learn\n${manyItems}\n`;
+
+    let fetchCount = 0;
+    const slowFetch = (async () => {
+      fetchCount += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(sampleMd, { status: 200 });
+    }) as typeof fetch;
+
+    const [r1, r2] = await Promise.all([
+      getAwesomeIndex(db, root, { fetchImpl: slowFetch }),
+      getAwesomeIndex(db, root, { fetchImpl: slowFetch }),
+    ]);
+    expect(fetchCount).toBe(1);
+    expect(r1.lists).toHaveLength(105);
+    expect(r2.lists).toHaveLength(105);
+  });
+});
