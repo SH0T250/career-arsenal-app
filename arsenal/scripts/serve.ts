@@ -377,6 +377,7 @@ const server = await startServer({
     },
     profile: {
       dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
     },
     documents: {
       db: workspaceDb.db,

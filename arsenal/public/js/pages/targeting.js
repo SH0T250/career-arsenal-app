@@ -54,7 +54,8 @@ import {
  * @property {string | null} active
  * @property {PresetSummary[]} presets
  * @property {PresetHistoryEntry[]} history
- * @property {TargetingParams} params
+ * @property {TargetingParams | null} params
+ * @property {string | null} paramsError
  */
 
 /**
@@ -166,10 +167,6 @@ export function mountTargeting(doc) {
   let presetNameDraft = "";
   /** @type {string | null} */
   let lastSummaryFocusKey = null;
-  /** Active preset recorded when the editor file was loaded. @type {string | null} */
-  let editorActive = null;
-  /** Content revision recorded when the editor file was loaded. @type {string | null} */
-  let editorRevision = null;
   /** Latest server error message when the presets summary failed to load. @type {string | null} */
   let presetsLoadError = null;
   /** Latest server error message when grading rules failed to load. @type {string | null} */
@@ -244,8 +241,13 @@ export function mountTargeting(doc) {
     toast.hidden = false;
   }
 
+  /** Active preset currently shown in the summary, sent with switch and reset for conflict checks. */
+  function shownActive() {
+    return presetsData && presetsData.ok === true ? (presetsData.active ?? null) : null;
+  }
+
   function isLocked() {
-    return busy || editorSaving;
+    return busy || editorSaving || editor.isSwitchPending();
   }
 
   const editor = createParamsEditor({
@@ -276,9 +278,11 @@ export function mountTargeting(doc) {
           editorLoadError = "Server returned an unexpected file response.";
           return null;
         }
-        editorActive = /** @type {string | null} */ (json.active);
-        editorRevision = json.revision;
-        return json.content;
+        return {
+          content: json.content,
+          active: /** @type {string | null} */ (json.active),
+          revision: json.revision,
+        };
       } catch {
         editorLoadError = "Could not reach the server to load " + name + ".";
         return null;
@@ -469,6 +473,7 @@ export function mountTargeting(doc) {
     if (!outcome.switched) {
       if (outcome.name) selectedFile = outcome.name;
       syncEditorChrome();
+      renderSummary();
       return;
     }
     selectedFile = name;
@@ -476,6 +481,8 @@ export function mountTargeting(doc) {
       editorTextarea.value = outcome.content ?? "";
     }
     syncEditorChrome();
+    // Preset controls lock while an editor load is pending; unlock them once it settles.
+    renderSummary();
   }
 
   /** @returns {Promise<boolean>} */
@@ -491,7 +498,8 @@ export function mountTargeting(doc) {
     syncEditorChrome();
     renderSummary();
     try {
-      if (editorRevision === null) {
+      const baseline = editor.baseline;
+      if (baseline === null) {
         showToast("Reload " + target + " before saving.", false);
         return false;
       }
@@ -501,8 +509,8 @@ export function mountTargeting(doc) {
         body: JSON.stringify({
           name: target,
           content,
-          expectedActive: editorActive,
-          expectedRevision: editorRevision,
+          expectedActive: baseline.active,
+          expectedRevision: baseline.revision,
         }),
       });
       if (!res.ok) {
@@ -511,7 +519,7 @@ export function mountTargeting(doc) {
         return false;
       }
       const saved = /** @type {{ revision?: unknown }} */ (await res.json().catch(() => null));
-      if (saved && typeof saved.revision === "string") editorRevision = saved.revision;
+      if (saved && typeof saved.revision === "string") editor.setRevision(saved.revision);
       editor.markSaved();
       showToast("Saved " + target + ".", true);
       await loadSummaryAndRules();
@@ -546,12 +554,19 @@ export function mountTargeting(doc) {
     syncEditorChrome();
     renderSummary();
     try {
+      // Bind the save (and any overwrite confirmation) to the active preset shown now.
+      const expectedActive =
+        presetsData && presetsData.ok === true ? (presetsData.active ?? null) : null;
       /** @param {boolean} overwrite */
       const submitSave = (overwrite) =>
         win.fetch("/api/presets/save", {
           method: "POST",
           headers: WRITE_HEADERS,
-          body: JSON.stringify(overwrite ? { name: trimmed, overwrite: true } : { name: trimmed }),
+          body: JSON.stringify(
+            overwrite
+              ? { name: trimmed, overwrite: true, expectedActive }
+              : { name: trimmed, expectedActive },
+          ),
         });
 
       let res = await submitSave(false);
@@ -570,7 +585,7 @@ export function mountTargeting(doc) {
       // Saving a preset activates it without changing the live files, so the editor's
       // active-preset baseline follows this tab's own preset save.
       const savedPreset = /** @type {{ slug?: unknown }} */ (await res.json().catch(() => null));
-      if (savedPreset && typeof savedPreset.slug === "string") editorActive = savedPreset.slug;
+      if (savedPreset && typeof savedPreset.slug === "string") editor.setActive(savedPreset.slug);
       presetNameDraft = "";
       const inputEl = doc.getElementById("tg-preset-name");
       if (inputEl instanceof HTMLInputElement) inputEl.value = "";
@@ -601,7 +616,7 @@ export function mountTargeting(doc) {
       const res = await win.fetch("/api/presets/switch", {
         method: "POST",
         headers: WRITE_HEADERS,
-        body: JSON.stringify({ slug }),
+        body: JSON.stringify({ slug, expectedActive: shownActive() }),
       });
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not switch preset.");
@@ -636,7 +651,7 @@ export function mountTargeting(doc) {
       const res = await win.fetch("/api/presets/reset", {
         method: "POST",
         headers: WRITE_HEADERS,
-        body: JSON.stringify({}),
+        body: JSON.stringify({ expectedActive: shownActive() }),
       });
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not reset to the active preset.");
@@ -710,19 +725,34 @@ export function mountTargeting(doc) {
     );
 
     const kv = el(doc, "dl", "tg-kv");
+    if (!params) kv.hidden = true;
     /** @type {[string, string][]} */
     const rows = [
-      ["Comp target", params.comp ?? "Not set"],
-      ["Location", params.location ?? "Not set"],
-      ["Search queries on", fmt(params.queriesEnabled)],
-      ["Company boards on", fmt(params.boardsEnabled) + " of " + fmt(params.boardsTotal)],
+      ["Comp target", params?.comp ?? "Not set"],
+      ["Location", params?.location ?? "Not set"],
+      ["Search queries on", params ? fmt(params.queriesEnabled) : "Unavailable"],
+      [
+        "Company boards on",
+        params ? fmt(params.boardsEnabled) + " of " + fmt(params.boardsTotal) : "Unavailable",
+      ],
     ];
     for (const [label, value] of rows) {
       kv.append(el(doc, "dt", "", label), el(doc, "dd", "", value));
     }
     leftPanel.append(kv);
 
-    if (params.target_roles.length > 0) {
+    if (!params) {
+      leftPanel.append(
+        el(
+          doc,
+          "p",
+          "tg-hint tg-hint-err tg-mt",
+          data.paramsError ?? "Could not read the targeting parameter summary.",
+        ),
+      );
+    }
+
+    if (params && params.target_roles.length > 0) {
       leftPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Target roles"));
       const chips = el(doc, "div", "tg-chips");
       for (const role of params.target_roles) {
@@ -844,10 +874,15 @@ export function mountTargeting(doc) {
     // Search queries on panel
     const queriesPanel = el(doc, "section", "tg-panel tg-pad");
     queriesPanel.append(
-      el(doc, "div", "tg-sel-sub", "Search queries on (" + fmt(params.queries.length) + ")"),
+      el(
+        doc,
+        "div",
+        "tg-sel-sub",
+        "Search queries on (" + fmt(params ? params.queries.length : 0) + ")",
+      ),
     );
     const queryChips = el(doc, "div", "tg-chips");
-    if (params.queries.length > 0) {
+    if (params && params.queries.length > 0) {
       for (const q of params.queries) {
         const chip = el(doc, "span", "tg-chip tg-chip-ghost", q.name || q.query);
         chip.title = q.query;

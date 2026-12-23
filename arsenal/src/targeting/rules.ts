@@ -22,7 +22,7 @@ export const BRIEF_SECTIONS = [
 ] as const;
 
 const MAX_LINES_PER_SECTION = 16;
-const EXCLUDED_SUBHEADING_RE = /^#{3,6}\s+stackability\b/i;
+const EXCLUDED_HEADING_TEXT_RE = /^stackability\b/i;
 
 function plainMarkdown(value: string): string {
   return String(value)
@@ -46,11 +46,15 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   let excludedDepth: number | null = null;
 
   // Drop complete HTML comments (including multiline ones) before parsing.
-  const text = String(md ?? "").replace(/<!--[\s\S]*?-->/g, "");
+  // Also drop an unclosed trailing comment through the end of the text.
+  const text = String(md ?? "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*$/, "");
   for (const raw of text.split(/\r?\n/)) {
-    const heading = raw.match(/^##\s+(.+)/);
-    if (heading) {
-      const headingText = (heading[1] ?? "").trim();
+    // Up to 3 leading spaces are allowed before a Markdown heading.
+    const heading = raw.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading && (heading[1] ?? "").length <= 2) {
+      const headingText = plainMarkdown(heading[2] ?? "").trim();
       const matched = BRIEF_SECTIONS.some((prefix) => headingText.startsWith(prefix));
       current = matched ? { title: plainMarkdown(headingText), lines: [] } : null;
       excludedDepth = null;
@@ -59,11 +63,13 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     }
     if (!current || current.lines.length >= MAX_LINES_PER_SECTION) continue;
 
-    const subheading = raw.match(/^(#{3,6})\s+/);
+    const subheading = heading && (heading[1] ?? "").length >= 3 ? heading : null;
     if (subheading) {
       const level = (subheading[1] ?? "").length;
       if (excludedDepth !== null && level > excludedDepth) continue;
-      excludedDepth = EXCLUDED_SUBHEADING_RE.test(raw) ? level : null;
+      excludedDepth = EXCLUDED_HEADING_TEXT_RE.test(plainMarkdown(subheading[2] ?? "").trim())
+        ? level
+        : null;
       continue;
     }
     if (excludedDepth !== null) continue;

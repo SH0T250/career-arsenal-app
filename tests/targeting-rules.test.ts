@@ -71,6 +71,25 @@ describe("briefRules", () => {
     ].join("\n");
     expect(briefRules(md)[0]?.lines).toEqual(["Platform Engineer"]);
   });
+
+  it("hides indented or bold excluded subsections and stops sections at an H1", () => {
+    const md = [
+      "## Target Archetypes",
+      "- Platform Engineer",
+      "  ### **Stackability**",
+      "- Hidden indented bullet",
+      "# Appendix",
+      "- Outside any scoring section",
+    ].join("\n");
+    const sections = briefRules(md);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.lines).toEqual(["Platform Engineer"]);
+  });
+
+  it("drops an unclosed HTML comment through the end of the text", () => {
+    const md = ["## Hard DQ", "- No unpaid work", "<!-- unclosed", "comment tail"].join("\n");
+    expect(briefRules(md)[0]?.lines).toEqual(["No unpaid work"]);
+  });
 });
 
 describe("profileRules", () => {

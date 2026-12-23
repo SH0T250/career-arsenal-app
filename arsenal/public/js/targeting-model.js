@@ -43,8 +43,13 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  * are never discarded by clicking the active tab. A failed load clears `loaded`
  * so SAVE cannot overwrite a file with empty or stale editor text.
  *
+ * The loader returns the file content together with the concurrency baseline
+ * (active preset and revision) read in the same response, or null on failure.
+ * The baseline is committed only when the load is not stale, so a late response
+ * can never pair one file's text with another response's baseline.
+ *
  * @param {{
- *   load: (name: ParamFileName) => Promise<string | null>,
+ *   load: (name: ParamFileName) => Promise<{ content: string, active: string | null, revision: string } | null>,
  *   confirm: (message: string) => boolean,
  * }} deps
  */
@@ -53,6 +58,9 @@ export function createParamsEditor({ load, confirm }) {
   let loaded = null;
   let dirty = false;
   let switchSeq = 0;
+  let pendingLoads = 0;
+  /** @type {{ active: string | null, revision: string } | null} */
+  let baseline = null;
 
   return {
     get loaded() {
@@ -61,11 +69,38 @@ export function createParamsEditor({ load, confirm }) {
     get dirty() {
       return dirty;
     },
+    /** Baseline of the currently loaded file, or null when nothing valid is loaded. */
+    get baseline() {
+      return loaded === null ? null : baseline;
+    },
+    /**
+     * Records a new revision after this editor saved the loaded file.
+     * @param {string} revision
+     */
+    setRevision(revision) {
+      if (baseline) baseline = { active: baseline.active, revision };
+    },
+    /**
+     * Follows this tab's own preset save, which changes the active preset but not file bytes.
+     * @param {string | null} active
+     */
+    setActive(active) {
+      if (baseline) baseline = { active, revision: baseline.revision };
+    },
     markDirty() {
       if (loaded !== null) dirty = true;
     },
     markSaved() {
       dirty = false;
+    },
+    /**
+     * @param {ParamFileName} name
+     * @param {{ force?: boolean }} [options]
+     * @returns {Promise<{ switched: boolean, noop?: boolean, stale?: boolean, name: ParamFileName | null, content?: string | null }>}
+     */
+    /** True while a load started by switchTo is still pending. */
+    isSwitchPending() {
+      return pendingLoads > 0;
     },
     /**
      * @param {ParamFileName} name
@@ -86,13 +121,20 @@ export function createParamsEditor({ load, confirm }) {
         return { switched: false, name: loaded };
       }
       const seq = ++switchSeq;
-      const content = await load(name);
+      pendingLoads += 1;
+      let result;
+      try {
+        result = await load(name);
+      } finally {
+        pendingLoads -= 1;
+      }
       if (seq !== switchSeq) {
         return { switched: false, stale: true, name: loaded };
       }
-      loaded = content === null ? null : name;
+      loaded = result === null ? null : name;
+      baseline = result === null ? null : { active: result.active, revision: result.revision };
       dirty = false;
-      return { switched: true, name: loaded, content };
+      return { switched: true, name: loaded, content: result === null ? null : result.content };
     },
     /** File that SAVE is allowed to write, or null when nothing valid is loaded. */
     saveTarget() {

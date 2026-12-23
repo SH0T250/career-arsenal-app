@@ -531,4 +531,123 @@ describe("readTargetingParams", () => {
     expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("B-brief");
     expect(existsSync(join(root, "portals.yml"))).toBe(false);
   });
+
+  it("rejects non-canonical switch identifiers such as __proto__ even when proto exists", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Proto profile", "utf8");
+    await savePreset(root, "Proto");
+    await savePreset(root, "Other");
+    await expect(switchPreset(root, "__proto__")).rejects.toMatchObject({
+      status: 404,
+      code: "preset_not_found",
+    });
+    expect((await listPresetsLocked(root)).active).toBe("other");
+  });
+
+  it("rejects stale reset, switch, and overwrite confirmations with 409 preset_changed", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    await writeParamFile(root, "modes/_profile.md", "B-profile");
+    await savePreset(root, "Preset B");
+
+    await expect(resetPreset(root, { expectedActive: "preset-a" })).rejects.toMatchObject({
+      status: 409,
+      code: "preset_changed",
+    });
+    await expect(
+      switchPreset(root, "preset-a", { expectedActive: "preset-a" }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    await expect(
+      savePreset(root, "Preset A", { overwrite: true, expectedActive: "preset-a" }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+    await expect(resetPreset(root, { expectedActive: "preset-b" })).resolves.toMatchObject({
+      ok: true,
+    });
+  });
+
+  it("rejects manifests that omit the presets map", async () => {
+    const root = makeWorkspace();
+    mkdirSync(join(root, "data", "presets"), { recursive: true });
+    writeFileSync(join(root, "data", "presets", "presets.json"), JSON.stringify({ active: null }));
+    await expect(listPresets(root)).rejects.toMatchObject({ code: "manifest_corrupt" });
+  });
+
+  it("rejects reserved Windows preset names", async () => {
+    const root = makeWorkspace();
+    await expect(savePreset(root, "CON")).rejects.toMatchObject({ code: "invalid_name" });
+    await expect(savePreset(root, "lpt1")).rejects.toMatchObject({ code: "invalid_name" });
+  });
+
+  it("keeps an invalid recovery journal instead of emptying live files", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Live profile", "utf8");
+    mkdirSync(join(root, "data", "presets"), { recursive: true });
+    const journal = join(root, "data", "presets", ".targeting-tx.json");
+    writeFileSync(
+      journal,
+      JSON.stringify({ version: 1, entries: [{ rel: ["modes", "_profile.md"], prev: "!!!!" }] }),
+      "utf8",
+    );
+    await expect(listPresetsLocked(root)).rejects.toMatchObject({ code: "rollback_failed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Live profile");
+    expect(existsSync(journal)).toBe(true);
+  });
+
+  it("retains the journal and reports rollback_failed when rollback and journal restore both fail", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    await savePreset(root, "Preset A");
+    await writeParamFile(root, "modes/_profile.md", "B-profile");
+    await savePreset(root, "Preset B");
+
+    const journal = join(root, "data", "presets", ".targeting-tx.json");
+    let calls = 0;
+    const failAlways: FileWriteOps = {
+      writeAtomic: async (targetPath, data) => {
+        calls += 1;
+        if (calls === 1) {
+          writeFileSync(targetPath, data);
+          return;
+        }
+        // Block journal restore too: turn a live file into a directory so it cannot be rewritten.
+        rmSync(join(root, "modes", "_brief.md"), { force: true });
+        mkdirSync(join(root, "modes", "_brief.md"));
+        throw Object.assign(new Error("Disk failure"), { code: "EIO" });
+      },
+      removeFile: async () => {
+        throw Object.assign(new Error("Disk failure"), { code: "EIO" });
+      },
+    };
+    await expect(switchPreset(root, "preset-a", { ops: failAlways })).rejects.toMatchObject({
+      code: "rollback_failed",
+    });
+    expect(existsSync(journal)).toBe(true);
+    rmSync(join(root, "modes", "_brief.md"), { recursive: true, force: true });
+
+    // Once the fault clears, a valid journal is recovered by the next operation.
+    writeFileSync(
+      journal,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            rel: ["modes", "_profile.md"],
+            prev: Buffer.from("B-profile", "utf8").toString("base64"),
+          },
+          {
+            rel: ["modes", "_brief.md"],
+            prev: Buffer.from("A-brief", "utf8").toString("base64"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+  });
 });

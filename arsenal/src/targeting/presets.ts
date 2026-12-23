@@ -11,7 +11,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { engineDirLock } from "../applications/engine.ts";
@@ -28,6 +28,14 @@ import {
 } from "./schema.ts";
 
 const MAX_HISTORY_ON_DISK = 200;
+const WINDOWS_RESERVED_NAMES = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  ...Array.from({ length: 9 }, (_, i) => "com" + String(i + 1)),
+  ...Array.from({ length: 9 }, (_, i) => "lpt" + String(i + 1)),
+]);
 const VISIBLE_HISTORY_LIMIT = 5;
 const MAX_MANIFEST_BYTES = 256_000;
 const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
@@ -80,9 +88,10 @@ const workspaceLocks = new Map<string, Promise<void>>();
 const DEFAULT_ENGINE_DIR = resolve(repoRootFromImport(import.meta.url), "engine");
 
 /**
- * Cross-process lock directory in the OS temp folder, keyed by the real workspace
- * path, so two server processes sharing one workspace serialize preset changes
- * without writing lock files into the workspace (or the protected engine/).
+ * Cross-process lock directory under the user's home folder, keyed by the real
+ * workspace path, so two server processes sharing one workspace serialize preset
+ * changes even when they use different TEMP or TMP folders, without writing lock
+ * files into the workspace (or the protected engine/).
  */
 async function crossProcessLockDir(dataRoot: string): Promise<string> {
   let keyPath = resolve(dataRoot);
@@ -93,7 +102,9 @@ async function crossProcessLockDir(dataRoot: string): Promise<string> {
   }
   if (process.platform === "win32") keyPath = keyPath.toLowerCase();
   const key = createHash("sha256").update(keyPath).digest("hex").slice(0, 16);
-  return join(tmpdir(), "arsenal-targeting-" + key + ".lock");
+  const base = join(homedir(), ".arsenal-locks");
+  await mkdir(base, { recursive: true });
+  return join(base, "arsenal-targeting-" + key + ".lock");
 }
 
 async function withCrossProcessLock<T>(dataRoot: string, fn: () => Promise<T>): Promise<T> {
@@ -127,7 +138,11 @@ async function withCrossProcessLock<T>(dataRoot: string, fn: () => Promise<T>): 
  * Runs fn while holding both the in-process workspace mutex and a cross-process
  * directory lock, then recovers any interrupted preset transaction first.
  */
-export async function withWorkspaceLock<T>(dataRoot: string, fn: () => Promise<T>): Promise<T> {
+export async function withWorkspaceLock<T>(
+  dataRoot: string,
+  fn: () => Promise<T>,
+  options: { engineDir?: string } = {},
+): Promise<T> {
   const key = resolve(dataRoot);
   const prev = workspaceLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
@@ -139,7 +154,7 @@ export async function withWorkspaceLock<T>(dataRoot: string, fn: () => Promise<T
   await prev;
   try {
     return await withCrossProcessLock(dataRoot, async () => {
-      await recoverInterruptedTransaction(dataRoot);
+      await recoverInterruptedTransaction(dataRoot, options.engineDir);
       return fn();
     });
   } finally {
@@ -414,10 +429,12 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
 
   const obj = parsed as Record<string, unknown>;
   if (
-    obj.presets !== undefined &&
-    (typeof obj.presets !== "object" || obj.presets === null || Array.isArray(obj.presets))
+    !Object.hasOwn(obj, "presets") ||
+    typeof obj.presets !== "object" ||
+    obj.presets === null ||
+    Array.isArray(obj.presets)
   ) {
-    throw corruptManifest("presets map is invalid.");
+    throw corruptManifest("presets map is missing or invalid.");
   }
   const presets: Record<string, PresetManifestEntry> = Object.create(null) as Record<
     string,
@@ -566,19 +583,38 @@ async function removeJournal(dataRoot: string): Promise<void> {
  * Recovers an interrupted preset transaction left by a failed rollback or a crash.
  * Runs under the workspace locks before every targeting read or mutation.
  */
-async function recoverInterruptedTransaction(dataRoot: string): Promise<void> {
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function decodeCanonicalBase64(value: string): Buffer | null {
+  if (!BASE64_RE.test(value)) return null;
+  const buf = Buffer.from(value, "base64");
+  return buf.toString("base64") === value ? buf : null;
+}
+
+async function recoverInterruptedTransaction(dataRoot: string, engineDir?: string): Promise<void> {
   let buf: Buffer | null;
   try {
     buf = await readConfinedBufferBounded(dataRoot, TX_JOURNAL_REL, MAX_JOURNAL_BYTES);
   } catch (error) {
     if (error instanceof TargetingError && error.code === "workspace_missing") return;
+    // A symlinked data folder is refused by targeting itself; read-only callers such as
+    // GET /api/profile must not fail just because recovery cannot inspect the journal.
+    if (error instanceof TargetingError && error.code === "symlink_blocked") return;
     throw error;
   }
   if (buf === null) return;
+  // Recovery writes files, so never replay a journal inside the protected engine directory.
+  try {
+    await assertTargetingWritable(dataRoot, engineDir);
+  } catch (error) {
+    if (error instanceof TargetingError && error.code === "protected_path") return;
+    throw error;
+  }
   let entries: JournalEntry[];
   try {
     const parsed = JSON.parse(buf.toString("utf8")) as { version?: unknown; entries?: unknown };
     if (parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("bad journal");
+    const seen = new Set<string>();
     entries = parsed.entries.map((item: unknown) => {
       const rec = item as { rel?: unknown; prev?: unknown };
       if (
@@ -588,6 +624,15 @@ async function recoverInterruptedTransaction(dataRoot: string): Promise<void> {
         !(rec.prev === null || typeof rec.prev === "string")
       ) {
         throw new Error("bad journal entry");
+      }
+      const key = rec.rel.join("/");
+      if (seen.has(key)) throw new Error("duplicate journal path");
+      seen.add(key);
+      if (rec.prev !== null) {
+        const decoded = decodeCanonicalBase64(rec.prev);
+        const limit =
+          key === "data/presets/presets.json" ? MAX_MANIFEST_BYTES : MAX_PARAM_FILE_BYTES;
+        if (decoded === null || decoded.byteLength > limit) throw new Error("bad journal backup");
       }
       return { rel: rec.rel, prev: rec.prev };
     });
@@ -664,18 +709,52 @@ async function applyTransactionalChanges(
   await removeJournal(dataRoot);
 }
 
+type LiveBaseline = (Buffer | null)[];
+
+async function readLiveFiles(dataRoot: string): Promise<LiveBaseline> {
+  const out: LiveBaseline = [];
+  for (const rel of PRESET_FILES) {
+    out.push(await readConfinedBufferBounded(dataRoot, splitPresetFile(rel), MAX_PARAM_FILE_BYTES));
+  }
+  return out;
+}
+
+function sameBaseline(a: LiveBaseline, b: LiveBaseline): boolean {
+  return (
+    a.length === b.length &&
+    a.every((buf, i) => {
+      const other = b[i] ?? null;
+      if (buf === null || other === null) return buf === other;
+      return buf.equals(other);
+    })
+  );
+}
+
+function liveFilesChangedError(): TargetingError {
+  return new TargetingError(
+    409,
+    "live_files_changed",
+    "The live targeting files changed while this action was being prepared. Nothing was changed; reload and try again.",
+  );
+}
+
+/** Aborts with 409 if the live files no longer match the baseline captured during planning. */
+async function assertLiveBaselineUnchanged(
+  dataRoot: string,
+  baseline: LiveBaseline,
+): Promise<void> {
+  if (!sameBaseline(await readLiveFiles(dataRoot), baseline)) throw liveFilesChangedError();
+}
+
 async function planSnapshotChanges(
   dataRoot: string,
   slug: string,
+  baseline: LiveBaseline,
 ): Promise<{ changes: PlannedFileChange[]; presentFiles: PresetFileName[] }> {
   const changes: PlannedFileChange[] = [];
   const presentFiles: PresetFileName[] = [];
-  for (const rel of PRESET_FILES) {
-    const liveBytes = await readConfinedBufferBounded(
-      dataRoot,
-      splitPresetFile(rel),
-      MAX_PARAM_FILE_BYTES,
-    );
+  for (const [index, rel] of PRESET_FILES.entries()) {
+    const liveBytes = baseline[index] ?? null;
     const snapRel = ["data", "presets", slug, basename(rel)];
     const snapPath = await assertSafeTargetPath(dataRoot, snapRel);
     const prevSnap = await readConfinedBufferBounded(dataRoot, snapRel, MAX_PARAM_FILE_BYTES);
@@ -709,7 +788,8 @@ async function snapshotFolderExists(dataRoot: string, slug: string): Promise<boo
 async function planRestoreChanges(
   dataRoot: string,
   slug: string,
-  expectedFiles?: readonly PresetFileName[],
+  expectedFiles: readonly PresetFileName[] | undefined,
+  baseline: LiveBaseline,
 ): Promise<PlannedFileChange[]> {
   const expectedSet = expectedFiles ? new Set<PresetFileName>(expectedFiles) : null;
   const incomplete = (detail: string): TargetingError =>
@@ -723,7 +803,7 @@ async function planRestoreChanges(
     const snapBytes = await readConfinedBufferBounded(dataRoot, snapRel, MAX_PARAM_FILE_BYTES);
     const liveRel = splitPresetFile(rel);
     const livePath = await assertSafeTargetPath(dataRoot, liveRel);
-    const prevLive = await readConfinedBufferBounded(dataRoot, liveRel, MAX_PARAM_FILE_BYTES);
+    const prevLive = baseline[PRESET_FILES.indexOf(rel)] ?? null;
     if (expectedSet !== null) {
       if (expectedSet.has(rel)) {
         if (snapBytes === null) throw incomplete("is missing snapshot file " + rel + ".");
@@ -784,86 +864,118 @@ export async function listPresets(dataRoot: string): Promise<PresetListResult> {
 export async function savePreset(
   dataRoot: string,
   name: string,
-  options: { now?: Date; overwrite?: boolean; ops?: FileWriteOps; engineDir?: string } = {},
+  options: {
+    now?: Date;
+    overwrite?: boolean;
+    ops?: FileWriteOps;
+    engineDir?: string;
+    expectedActive?: string | null;
+  } = {},
 ): Promise<PresetMutationResult> {
   const now = options.now ?? new Date();
   const overwrite = options.overwrite === true;
   const ops = options.ops ?? DEFAULT_FILE_OPS;
 
-  return withWorkspaceLock(dataRoot, async () => {
-    await assertTargetingWritable(dataRoot, options.engineDir);
-    const trimmed = name.trim().slice(0, 60);
-    const slug = slugifyPresetName(trimmed);
-    if (!slug) {
-      throw new TargetingError(400, "invalid_name", "Preset name must contain letters or numbers.");
-    }
-    // Validate manifest BEFORE copying any snapshot files.
-    const manifest = await readManifest(dataRoot);
-    if (Object.prototype.hasOwnProperty.call(manifest.presets, slug) && !overwrite) {
-      throw new TargetingError(
-        409,
-        "preset_exists",
-        'A preset with slug "' + slug + '" already exists. Confirm overwrite to replace it.',
-      );
-    }
-
-    // A snapshot folder without a manifest entry (for example copied in by hand)
-    // still needs overwrite confirmation, so its files are never replaced silently.
-    if (!Object.hasOwn(manifest.presets, slug) && !overwrite) {
-      const orphanFolder = await assertSafeTargetPath(dataRoot, ["data", "presets", slug]);
-      let orphanHasFiles = false;
-      try {
-        orphanHasFiles = (await readdir(orphanFolder)).length > 0;
-      } catch (error) {
-        if (!isMissingError(error)) throw error;
+  return withWorkspaceLock(
+    dataRoot,
+    async () => {
+      await assertTargetingWritable(dataRoot, options.engineDir);
+      const trimmed = name.trim().slice(0, 60);
+      const slug = slugifyPresetName(trimmed);
+      if (!slug) {
+        throw new TargetingError(
+          400,
+          "invalid_name",
+          "Preset name must contain letters or numbers.",
+        );
       }
-      if (orphanHasFiles) {
+      if (WINDOWS_RESERVED_NAMES.has(slug)) {
+        throw new TargetingError(
+          400,
+          "invalid_name",
+          '"' + trimmed + '" is a reserved name on Windows. Choose a different preset name.',
+        );
+      }
+      // Validate manifest BEFORE copying any snapshot files.
+      const manifest = await readManifest(dataRoot);
+      // An overwrite confirmation is bound to the preset that was active when it was shown,
+      // so confirming later cannot snapshot a different preset's live files over this one.
+      if (
+        overwrite &&
+        options.expectedActive !== undefined &&
+        options.expectedActive !== manifest.active
+      ) {
+        throw new TargetingError(
+          409,
+          "preset_changed",
+          "The active preset changed before the overwrite was confirmed. Nothing was changed; review the presets and try again.",
+        );
+      }
+      if (Object.prototype.hasOwnProperty.call(manifest.presets, slug) && !overwrite) {
         throw new TargetingError(
           409,
           "preset_exists",
-          'A snapshot folder for "' + slug + '" already exists. Confirm overwrite to replace it.',
+          'A preset with slug "' + slug + '" already exists. Confirm overwrite to replace it.',
         );
       }
-    }
 
-    const presetFolder = await assertSafeTargetPath(dataRoot, ["data", "presets", slug]);
-    let folderExisted = true;
-    try {
-      await lstat(presetFolder);
-    } catch (error) {
-      if (!isMissingError(error)) throw error;
-      folderExisted = false;
-    }
-    await mkdir(presetFolder, { recursive: true });
-    try {
-      const { changes: snapChanges, presentFiles } = await planSnapshotChanges(dataRoot, slug);
-
-      const nextManifest: PresetManifest = {
-        active: slug,
-        presets: {
-          ...manifest.presets,
-          [slug]: { name: trimmed, saved: now.toISOString(), files: presentFiles },
-        },
-        history: manifest.history,
-      };
-      const manifestChange = await planManifestChange(dataRoot, nextManifest);
-      await applyTransactionalChanges(dataRoot, [...snapChanges, manifestChange], ops);
-    } catch (error) {
-      if (!folderExisted) {
-        await rmdir(presetFolder).catch(() => undefined);
+      // A snapshot folder without a manifest entry (for example copied in by hand)
+      // still needs overwrite confirmation, so its files are never replaced silently.
+      if (!Object.hasOwn(manifest.presets, slug) && !overwrite) {
+        const orphanFolder = await assertSafeTargetPath(dataRoot, ["data", "presets", slug]);
+        let orphanHasFiles = false;
+        try {
+          orphanHasFiles = (await readdir(orphanFolder)).length > 0;
+        } catch (error) {
+          if (!isMissingError(error)) throw error;
+        }
+        if (orphanHasFiles) {
+          throw new TargetingError(
+            409,
+            "preset_exists",
+            'A snapshot folder for "' + slug + '" already exists. Confirm overwrite to replace it.',
+          );
+        }
       }
-      throw error;
-    }
-    return { ok: true, slug };
-  });
-}
 
-async function readLiveFiles(dataRoot: string): Promise<(Buffer | null)[]> {
-  const out: (Buffer | null)[] = [];
-  for (const rel of PRESET_FILES) {
-    out.push(await readConfinedBufferBounded(dataRoot, splitPresetFile(rel), MAX_PARAM_FILE_BYTES));
-  }
-  return out;
+      const presetFolder = await assertSafeTargetPath(dataRoot, ["data", "presets", slug]);
+      let folderExisted = true;
+      try {
+        await lstat(presetFolder);
+      } catch (error) {
+        if (!isMissingError(error)) throw error;
+        folderExisted = false;
+      }
+      await mkdir(presetFolder, { recursive: true });
+      try {
+        const baseline = await readLiveFiles(dataRoot);
+        const { changes: snapChanges, presentFiles } = await planSnapshotChanges(
+          dataRoot,
+          slug,
+          baseline,
+        );
+
+        const nextManifest: PresetManifest = {
+          active: slug,
+          presets: {
+            ...manifest.presets,
+            [slug]: { name: trimmed, saved: now.toISOString(), files: presentFiles },
+          },
+          history: manifest.history,
+        };
+        const manifestChange = await planManifestChange(dataRoot, nextManifest);
+        await assertLiveBaselineUnchanged(dataRoot, baseline);
+        await applyTransactionalChanges(dataRoot, [...snapChanges, manifestChange], ops);
+      } catch (error) {
+        if (!folderExisted) {
+          await rmdir(presetFolder).catch(() => undefined);
+        }
+        throw error;
+      }
+      return { ok: true, slug };
+    },
+    options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
+  );
 }
 
 async function anyLiveFileExists(dataRoot: string): Promise<boolean> {
@@ -878,89 +990,130 @@ async function anyLiveFileExists(dataRoot: string): Promise<boolean> {
 export async function switchPreset(
   dataRoot: string,
   rawSlug: string,
-  options: { now?: Date; ops?: FileWriteOps; engineDir?: string } = {},
+  options: {
+    now?: Date;
+    ops?: FileWriteOps;
+    engineDir?: string;
+    expectedActive?: string | null;
+  } = {},
 ): Promise<PresetMutationResult> {
   const now = options.now ?? new Date();
   const ops = options.ops ?? DEFAULT_FILE_OPS;
 
-  return withWorkspaceLock(dataRoot, async () => {
-    await assertTargetingWritable(dataRoot, options.engineDir);
-    const slug = slugifyPresetName(rawSlug);
-    const manifest = await readManifest(dataRoot);
-    const targetEntry =
-      slug && Object.hasOwn(manifest.presets, slug) ? manifest.presets[slug] : undefined;
-    if (!slug || !targetEntry) {
-      throw new TargetingError(
-        404,
-        "preset_not_found",
-        'No preset named "' + (slug || rawSlug) + '".',
-      );
-    }
-    if (manifest.active === slug) {
-      return { ok: true, slug, note: "already active" };
-    }
+  return withWorkspaceLock(
+    dataRoot,
+    async () => {
+      await assertTargetingWritable(dataRoot, options.engineDir);
+      // Switch targets are canonical slugs; never normalize, so "__proto__" cannot become "proto".
+      const slug = rawSlug.trim();
+      const manifest = await readManifest(dataRoot);
+      const targetEntry =
+        slug && slugifyPresetName(slug) === slug && Object.hasOwn(manifest.presets, slug)
+          ? manifest.presets[slug]
+          : undefined;
+      if (!slug || !targetEntry) {
+        throw new TargetingError(
+          404,
+          "preset_not_found",
+          'No preset named "' + (slug || rawSlug) + '".',
+        );
+      }
+      if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
+        throw new TargetingError(
+          409,
+          "preset_changed",
+          "The active preset changed since this page loaded. Nothing was changed; reload and try again.",
+        );
+      }
+      if (manifest.active === slug) {
+        return { ok: true, slug, note: "already active" };
+      }
 
-    const iso = now.toISOString();
-    const allChanges: PlannedFileChange[] = [];
-    const nextPresets: Record<string, PresetManifestEntry> = { ...manifest.presets };
+      const baseline = await readLiveFiles(dataRoot);
 
-    const activeSlug = manifest.active;
-    const activeEntry =
-      activeSlug && Object.hasOwn(manifest.presets, activeSlug)
-        ? manifest.presets[activeSlug]
-        : undefined;
-    if (!activeSlug && (await anyLiveFileExists(dataRoot))) {
-      throw new TargetingError(
-        409,
-        "no_active_preset",
-        "No preset is active, so the current live targeting files cannot be backed up. Save the current files as a preset first, then switch.",
-      );
-    }
-    if (activeSlug && activeEntry) {
-      const { changes: activeSnapChanges, presentFiles } = await planSnapshotChanges(
-        dataRoot,
-        activeSlug,
-      );
-      allChanges.push(...activeSnapChanges);
-      nextPresets[activeSlug] = { ...activeEntry, saved: iso, files: presentFiles };
-    }
+      const iso = now.toISOString();
+      const allChanges: PlannedFileChange[] = [];
+      const nextPresets: Record<string, PresetManifestEntry> = { ...manifest.presets };
 
-    const restoreChanges = await planRestoreChanges(dataRoot, slug, targetEntry.files);
-    allChanges.push(...restoreChanges);
+      const activeSlug = manifest.active;
+      const activeEntry =
+        activeSlug && Object.hasOwn(manifest.presets, activeSlug)
+          ? manifest.presets[activeSlug]
+          : undefined;
+      if (!activeSlug && (await anyLiveFileExists(dataRoot))) {
+        throw new TargetingError(
+          409,
+          "no_active_preset",
+          "No preset is active, so the current live targeting files cannot be backed up. Save the current files as a preset first, then switch.",
+        );
+      }
+      if (activeSlug && activeEntry) {
+        const { changes: activeSnapChanges, presentFiles } = await planSnapshotChanges(
+          dataRoot,
+          activeSlug,
+          baseline,
+        );
+        allChanges.push(...activeSnapChanges);
+        nextPresets[activeSlug] = { ...activeEntry, saved: iso, files: presentFiles };
+      }
 
-    const nextManifest: PresetManifest = {
-      active: slug,
-      presets: nextPresets,
-      history: [...manifest.history, { slug, at: iso }].slice(-MAX_HISTORY_ON_DISK),
-    };
-    allChanges.push(await planManifestChange(dataRoot, nextManifest));
+      const restoreChanges = await planRestoreChanges(dataRoot, slug, targetEntry.files, baseline);
+      allChanges.push(...restoreChanges);
 
-    await applyTransactionalChanges(dataRoot, allChanges, ops);
-    return { ok: true, slug };
-  });
+      const nextManifest: PresetManifest = {
+        active: slug,
+        presets: nextPresets,
+        history: [...manifest.history, { slug, at: iso }].slice(-MAX_HISTORY_ON_DISK),
+      };
+      allChanges.push(await planManifestChange(dataRoot, nextManifest));
+
+      await assertLiveBaselineUnchanged(dataRoot, baseline);
+      await applyTransactionalChanges(dataRoot, allChanges, ops);
+      return { ok: true, slug };
+    },
+    options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
+  );
 }
 
 /** Discards live edits by transactionally re-applying the active preset's saved snapshot files. */
 export async function resetPreset(
   dataRoot: string,
-  options: { ops?: FileWriteOps; engineDir?: string } = {},
+  options: { ops?: FileWriteOps; engineDir?: string; expectedActive?: string | null } = {},
 ): Promise<PresetMutationResult> {
   const ops = options.ops ?? DEFAULT_FILE_OPS;
-  return withWorkspaceLock(dataRoot, async () => {
-    await assertTargetingWritable(dataRoot, options.engineDir);
-    const manifest = await readManifest(dataRoot);
-    const activeSlug = manifest.active;
-    const activeEntry =
-      activeSlug && Object.hasOwn(manifest.presets, activeSlug)
-        ? manifest.presets[activeSlug]
-        : undefined;
-    if (!activeSlug || !activeEntry) {
-      throw new TargetingError(400, "no_active_preset", "No active preset saved yet.");
-    }
-    const restoreChanges = await planRestoreChanges(dataRoot, activeSlug, activeEntry.files);
-    await applyTransactionalChanges(dataRoot, restoreChanges, ops);
-    return { ok: true, slug: activeSlug };
-  });
+  return withWorkspaceLock(
+    dataRoot,
+    async () => {
+      await assertTargetingWritable(dataRoot, options.engineDir);
+      const manifest = await readManifest(dataRoot);
+      if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
+        throw new TargetingError(
+          409,
+          "preset_changed",
+          "The active preset changed since this page loaded, so reset was cancelled. Nothing was changed; reload and try again.",
+        );
+      }
+      const activeSlug = manifest.active;
+      const activeEntry =
+        activeSlug && Object.hasOwn(manifest.presets, activeSlug)
+          ? manifest.presets[activeSlug]
+          : undefined;
+      if (!activeSlug || !activeEntry) {
+        throw new TargetingError(400, "no_active_preset", "No active preset saved yet.");
+      }
+      const baseline = await readLiveFiles(dataRoot);
+      const restoreChanges = await planRestoreChanges(
+        dataRoot,
+        activeSlug,
+        activeEntry.files,
+        baseline,
+      );
+      await assertLiveBaselineUnchanged(dataRoot, baseline);
+      await applyTransactionalChanges(dataRoot, restoreChanges, ops);
+      return { ok: true, slug: activeSlug };
+    },
+    options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
+  );
 }
 
 /** Revision token for optimistic concurrency: hash of file presence plus bytes. */
@@ -1024,36 +1177,45 @@ export async function writeParamFile(
   if (bytes.byteLength > MAX_PARAM_FILE_BYTES) {
     throw new TargetingError(400, "content_too_large", "Content must be a string under 500 KB.");
   }
-  return withWorkspaceLock(dataRoot, async () => {
-    await assertTargetingWritable(dataRoot, options.engineDir);
-    const manifest = await readManifest(dataRoot);
-    const current = await readConfinedBufferBounded(
-      dataRoot,
-      splitPresetFile(name),
-      MAX_PARAM_FILE_BYTES,
-    );
-    const expected = options.expected;
-    if (expected) {
-      if (expected.expectedActive !== manifest.active) {
-        throw new TargetingError(
-          409,
-          "preset_changed",
-          "The active preset changed since this file was loaded. Your edits are kept; reload the file to see the current version before saving.",
-        );
+  return withWorkspaceLock(
+    dataRoot,
+    async () => {
+      await assertTargetingWritable(dataRoot, options.engineDir);
+      const manifest = await readManifest(dataRoot);
+      const current = await readConfinedBufferBounded(
+        dataRoot,
+        splitPresetFile(name),
+        MAX_PARAM_FILE_BYTES,
+      );
+      const expected = options.expected;
+      if (expected) {
+        // The active preset only matters when the file content also changed; saving a
+        // preset elsewhere changes the active slug without touching the live files.
+        if (
+          expected.expectedActive !== manifest.active &&
+          expected.expectedRevision !== paramFileRevision(current)
+        ) {
+          throw new TargetingError(
+            409,
+            "preset_changed",
+            "The active preset changed since this file was loaded. Your edits are kept; reload the file to see the current version before saving.",
+          );
+        }
+        if (expected.expectedRevision !== paramFileRevision(current)) {
+          throw new TargetingError(
+            409,
+            "file_changed",
+            name +
+              " changed on disk since it was loaded. Your edits are kept; reload the file to see the current version before saving.",
+          );
+        }
       }
-      if (expected.expectedRevision !== paramFileRevision(current)) {
-        throw new TargetingError(
-          409,
-          "file_changed",
-          name +
-            " changed on disk since it was loaded. Your edits are kept; reload the file to see the current version before saving.",
-        );
-      }
-    }
-    const target = await assertSafeTargetPath(dataRoot, splitPresetFile(name));
-    await atomicWriteBuffer(target, bytes);
-    return { name, active: manifest.active, revision: paramFileRevision(bytes) };
-  });
+      const target = await assertSafeTargetPath(dataRoot, splitPresetFile(name));
+      await atomicWriteBuffer(target, bytes);
+      return { name, active: manifest.active, revision: paramFileRevision(bytes) };
+    },
+    options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1178,7 +1340,9 @@ async function readYamlIfPresent(
       422,
       "yaml_invalid",
       relSegments.join("/") +
-        " is not valid YAML. Fix it in the parameter editor or a text editor.",
+        (relSegments.join("/") === "portals.yml"
+          ? " is not valid YAML. Fix it in the parameter editor or a text editor."
+          : " is not valid YAML. Fix it in a text editor."),
     );
   }
   return asRecord(parsed);
@@ -1207,9 +1371,10 @@ export async function readTargetingParams(dataRoot: string): Promise<TargetingPa
     const rec = asRecord(entry);
     if (!rec) continue;
     if (rec.enabled === false) continue;
+    // The engine skips search entries without a nonempty query string.
     const queryText = typeof rec.query === "string" ? rec.query.trim() : "";
+    if (!queryText) continue;
     const nameText = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : queryText;
-    if (!nameText && !queryText) continue;
     enabledQueries.push({ name: nameText, query: queryText || nameText });
   }
 

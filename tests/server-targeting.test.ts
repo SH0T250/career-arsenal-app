@@ -72,7 +72,7 @@ describe("targeting HTTP routes", () => {
     const body = (await res.json()) as PresetsResponse;
     expect(body.ok).toBe(true);
     expect(body.active).toBeNull();
-    expect(body.params.queriesEnabled).toBe(1);
+    expect(body.params?.queriesEnabled).toBe(1);
 
     const rulesRes = await fetch(server.url + "/api/targeting-rules");
     expect(rulesRes.status).toBe(200);
@@ -196,7 +196,7 @@ describe("targeting HTTP routes", () => {
     const swA = await fetch(server.url + "/api/presets/switch", {
       method: "POST",
       headers,
-      body: JSON.stringify({ slug: "track-a" }),
+      body: JSON.stringify({ slug: "track-a", expectedActive: "track-b" }),
     });
     expect(swA.status).toBe(200);
 
@@ -210,7 +210,7 @@ describe("targeting HTTP routes", () => {
     const swB = await fetch(server.url + "/api/presets/switch", {
       method: "POST",
       headers,
-      body: JSON.stringify({ slug: "track-b" }),
+      body: JSON.stringify({ slug: "track-b", expectedActive: "track-a" }),
     });
     expect(swB.status).toBe(200);
 

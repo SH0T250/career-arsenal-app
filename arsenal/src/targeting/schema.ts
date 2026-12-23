@@ -52,7 +52,8 @@ export const presetsResponseSchema = z
     active: z.string().nullable(),
     presets: z.array(presetSummarySchema),
     history: z.array(presetHistoryEntrySchema),
-    params: targetingParamsSchema,
+    params: targetingParamsSchema.nullable(),
+    paramsError: z.string().nullable(),
   })
   .strict();
 
@@ -90,20 +91,24 @@ export const paramFileWriteResponseSchema = z
   })
   .strict();
 
+const expectedActiveSchema = z.string().max(40).nullable();
+
 export const savePresetBodySchema = z
   .object({
     name: z.string().trim().min(1, "Preset name is required.").max(60, "Preset name is too long."),
     overwrite: z.boolean().optional(),
+    expectedActive: expectedActiveSchema.optional(),
   })
   .strict();
 
 export const switchPresetBodySchema = z
   .object({
     slug: z.string().trim().min(1, "Preset slug is required.").max(60, "Preset slug is too long."),
+    expectedActive: expectedActiveSchema,
   })
   .strict();
 
-export const resetPresetBodySchema = z.object({}).strict();
+export const resetPresetBodySchema = z.object({ expectedActive: expectedActiveSchema }).strict();
 
 export const presetMutationResponseSchema = z
   .object({

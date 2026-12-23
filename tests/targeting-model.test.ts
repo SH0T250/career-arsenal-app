@@ -13,7 +13,10 @@ describe("createParamsEditor", () => {
       "modes/_profile.md": "profile text",
       "modes/_brief.md": "brief text",
     };
-    const load = vi.fn(async (name: string) => files[name] ?? null);
+    const load = vi.fn(async (name: string) => {
+      const content = files[name];
+      return content === undefined ? null : { content, active: null, revision: "0".repeat(32) };
+    });
     const confirm = vi.fn(() => false);
 
     const editor = createParamsEditor({ load, confirm });

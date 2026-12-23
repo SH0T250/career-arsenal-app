@@ -75,17 +75,40 @@ function rethrowAsHttp(error: unknown): never {
  * - GET  /api/targeting-rules  read-only grading rules (brief sections, profiles, AI sort lanes)
  */
 export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
+  const lockOptions =
+    options.engineDir !== undefined
+      ? { engineDir: options.engineDir }
+      : ({} as { engineDir?: string });
+
   const getPresets = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     assertNoQuery(req);
     try {
-      const [listed, params] = await withWorkspaceLock(options.dataRoot, () =>
-        Promise.all([listPresets(options.dataRoot), readTargetingParams(options.dataRoot)]),
+      const { listed, params, paramsError } = await withWorkspaceLock(
+        options.dataRoot,
+        async () => {
+          const listedPresets = await listPresets(options.dataRoot);
+          // Keep preset controls available even when a summary YAML file is invalid.
+          try {
+            return {
+              listed: listedPresets,
+              params: await readTargetingParams(options.dataRoot),
+              paramsError: null as string | null,
+            };
+          } catch (error) {
+            if (error instanceof TargetingError && error.code === "yaml_invalid") {
+              return { listed: listedPresets, params: null, paramsError: error.message };
+            }
+            throw error;
+          }
+        },
+        lockOptions,
       );
       const payload = presetsResponseSchema.parse({
         ok: true,
         ...listed,
         params,
+        paramsError,
       });
       sendJson(res, 200, payload);
     } catch (error) {
@@ -105,8 +128,10 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "unknown_file", "Unknown targeting file.");
     }
     try {
-      const result = await withWorkspaceLock(options.dataRoot, () =>
-        readParamFile(options.dataRoot, parsedName.data),
+      const result = await withWorkspaceLock(
+        options.dataRoot,
+        () => readParamFile(options.dataRoot, parsedName.data),
+        lockOptions,
       );
       const payload = paramFileReadResponseSchema.parse({
         ok: true,
@@ -172,6 +197,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
         now: options.now ? options.now() : new Date(),
         ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
         ...(parsed.data.overwrite !== undefined ? { overwrite: parsed.data.overwrite } : {}),
+        ...(parsed.data.expectedActive !== undefined
+          ? { expectedActive: parsed.data.expectedActive }
+          : {}),
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
@@ -195,6 +223,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     try {
       const result = await switchPreset(options.dataRoot, parsed.data.slug, {
         now: options.now ? options.now() : new Date(),
+        expectedActive: parsed.data.expectedActive,
         ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
       });
       options.liveHub?.broadcastRefresh();
@@ -216,10 +245,10 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "invalid_payload", "Reset does not accept extra fields.");
     }
     try {
-      const result = await resetPreset(
-        options.dataRoot,
-        options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
-      );
+      const result = await resetPreset(options.dataRoot, {
+        ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
+        expectedActive: parsed.data.expectedActive,
+      });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
     } catch (error) {
@@ -231,8 +260,10 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     res.setHeader("Cache-Control", "no-store");
     assertNoQuery(req);
     try {
-      const rules = await withWorkspaceLock(options.dataRoot, () =>
-        readTargetingRules(options.dataRoot),
+      const rules = await withWorkspaceLock(
+        options.dataRoot,
+        () => readTargetingRules(options.dataRoot),
+        lockOptions,
       );
       const payload = targetingRulesResponseSchema.parse({
         ok: true,
