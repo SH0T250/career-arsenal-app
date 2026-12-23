@@ -1184,6 +1184,13 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - **Private-link filter**: also drops Dropbox share links and `dropboxusercontent.com`, `drive.google.com/uc`, `docs.google.com/a/<domain>/...`, shared Google Photos albums, single-label local hosts, and `100.64.0.0/10`.
 - Migration `011_platforms.sql`: its text at HEAD matches `1bfe867` and the version on PR #32 (`2ecb62a`), which added the status `CHECK`. It differs from the first branch commit `a4876f8` (no status `CHECK`) and from the local preview `be1ce39` (which briefly made it `STRICT` with length checks). It is not `STRICT`. Only a local database created from one of those preview commits would refuse to open, and deleting that local preview database fixes it. PR #32 is not merged, so `main` has no migration 011 yet.
 
+### Sixth review round fixes
+
+- **Private links in every text field** (`arsenal/src/websites/builder.ts`, `arsenal/src/server/websites-routes.ts`): `name`, `category`, `status`, and `checked` are scrubbed the same way as `notes` and `does`, both when the directory is built and when it is read. The category list is rebuilt from the scrubbed rows. Scheme-relative links (`//host/path`) are checked as https links too. Normal names, categories, statuses, and dates are unchanged.
+- **Mirror fingerprint first** (`arsenal/src/platforms/store.ts`): while the legacy import is pending, the SHA-256 of the new mirror is saved before the mirror is renamed into place, and the previous fingerprint is kept until the rename succeeds. If the fingerprint cannot be saved, no mirror is written. Whichever generated mirror is on disk is recognized, so it is never imported as legacy input.
+- **JSON published last** (`arsenal/src/websites/builder.ts`): CSV and XLSX are renamed into place first and the JSON last. Readers rebuild downloads from the JSON, so they keep seeing the previous directory until the JSON changes, and a failure before that point rolls the downloads back. A regression test fails the JSON rename on purpose and checks the real rollback.
+- **Craigslist order** (`arsenal/src/platforms/store.ts`): rows are sorted by full timestamp (or by date when no time is present) before the 30-row cap, so a newer same-day listing is not dropped.
+
 ### Fourth review round fixes
 
 - **Legacy envelope** (`arsenal/src/platforms/store.ts`): a legacy status file without a `status` object counts as invalid and is preserved. A missing legacy file no longer completes the import, so a file moved away during a repair and put back later is still merged, without replacing newer SQLite statuses.

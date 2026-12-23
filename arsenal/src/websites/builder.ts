@@ -245,6 +245,7 @@ const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"']+/gi;
  * Scrubs URLs embedded in free text: private links are removed, and the rest are
  * reduced to clean https links (credentials dropped, tracking and sensitive parameters stripped).
  */
+const SCHEME_RELATIVE_URL_IN_TEXT_RE = /(^|[^\w@./:-])(\/\/[^\s<>"']+)/gi;
 const BARE_URL_IN_TEXT_RE = /(^|[^\w@./:-])((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s<>"']*)/gi;
 
 /**
@@ -252,6 +253,7 @@ const BARE_URL_IN_TEXT_RE = /(^|[^\w@./:-])((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)
  * reduced to clean https links (credentials dropped, tracking and sensitive parameters stripped).
  * Links written without a scheme (such as docs.google.com/document/d/...) are checked too;
  * a private bare link is removed, and a public bare link is left as written.
+ * Scheme-relative links (//host/path) are checked as https links.
  */
 export function scrubTextUrls(text: string): string {
   const withScheme = text.replace(URL_IN_TEXT_RE, (match) => {
@@ -262,7 +264,19 @@ export function scrubTextUrls(text: string): string {
     const cleaned = cleanUrl(core);
     return (cleaned || "[link removed]") + trailing;
   });
-  return withScheme.replace(BARE_URL_IN_TEXT_RE, (match, lead: string, bare: string) => {
+  const withRelative = withScheme.replace(
+    SCHEME_RELATIVE_URL_IN_TEXT_RE,
+    (_match, lead: string, rel: string) => {
+      const trailingMatch = /[),.;:!?\]]+$/.exec(rel);
+      const trailing = trailingMatch ? trailingMatch[0] : "";
+      const core = trailing ? rel.slice(0, rel.length - trailing.length) : rel;
+      const absolute = "https:" + core;
+      if (isPrivateUrl(absolute)) return lead + "[private link removed]" + trailing;
+      const cleaned = cleanUrl(absolute);
+      return lead + (cleaned ? cleaned.slice("https:".length) : "[link removed]") + trailing;
+    },
+  );
+  return withRelative.replace(BARE_URL_IN_TEXT_RE, (match, lead: string, bare: string) => {
     const trailingMatch = /[),.;:!?\]]+$/.exec(bare);
     const trailing = trailingMatch ? trailingMatch[0] : "";
     const core = trailing ? bare.slice(0, bare.length - trailing.length) : bare;
@@ -347,15 +361,15 @@ export function buildDirectoryFromRows(
     );
 
     rows.push({
-      category: titleCase(item.category || "General"),
-      name: titleCase(rawName),
+      category: scrubTextUrls(titleCase(item.category || "General")),
+      name: scrubTextUrls(titleCase(rawName)),
       does: scrubTextUrls((item.does ?? "").trim()),
       url,
       notes,
       noteLinks,
       demo,
-      status: titleCase(item.status || "Not Checked"),
-      checked: (item.checked ?? "").trim(),
+      status: scrubTextUrls(titleCase(item.status || "Not Checked")),
+      checked: scrubTextUrls((item.checked ?? "").trim()),
     });
   }
 
@@ -778,12 +792,16 @@ export function writeWebsitesDirectory(dataRoot: string, directory: WebsitesDire
         backups.set(i, backup);
       });
 
-      staged.forEach((tmp, i) => {
+      // Publish the downloads first and the JSON last. Readers rebuild downloads from the
+      // JSON, so until the JSON is renamed they keep seeing the previous directory, and a
+      // failure before that point never exposes a new JSON with old or missing downloads.
+      for (const i of [1, 2, 0]) {
+        const tmp = staged[i];
         const target = targets[i];
-        if (!target) return;
+        if (!tmp || !target) continue;
         renameSync(tmp, target);
         published.push(i);
-      });
+      }
       for (const tmp of staged) removeQuietly(tmp);
       staged.length = 0;
     } catch (err) {

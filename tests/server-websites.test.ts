@@ -138,4 +138,27 @@ describe("Websites API and download routes", () => {
     expect(xlsxBuf.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
     expect(xlsxBuf.includes(Buffer.from("SECRET"))).toBe(false);
   });
+
+  it("scrubs private links in name, category, status, and checked when reading older JSON", async () => {
+    const { server, dataRoot } = await bootWebsitesServer(true);
+    const jsonPath = join(dataRoot, "data", "websites-directory.json");
+    const directory = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+      categories: string[];
+      rows: { name: string; category: string; status: string; checked: string; notes: string }[];
+    };
+    const first = directory.rows[0];
+    if (first) {
+      first.name = "https://docs.google.com/document/d/SECRET/edit";
+      first.notes = "see //drive.google.com/file/d/SECRET/view";
+      first.status = "drive.google.com/file/d/SECRET/view";
+    }
+    writeFileSync(jsonPath, JSON.stringify(directory));
+    const body = (await (await fetch(server.url + "/api/websites")).json()) as {
+      rows: { name: string; status: string; notes: string }[];
+    };
+    expect(JSON.stringify(body)).not.toContain("SECRET");
+    expect(body.rows[0]?.name).toBe("[private link removed]");
+    const csvText = await (await fetch(server.url + "/download/websites.csv")).text();
+    expect(csvText).not.toContain("SECRET");
+  });
 });

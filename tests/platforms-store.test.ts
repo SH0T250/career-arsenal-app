@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +37,26 @@ afterEach(() => {
 });
 
 describe("craigslistRows", () => {
+  it("keeps the newest same-day listings when the row cap applies", () => {
+    const lines = ["url\tfirst_seen\ttitle\tcompany\tlocation"];
+    for (let i = 0; i < 31; i++) {
+      const minute = String(i).padStart(2, "0");
+      lines.push(
+        "https://sfbay.craigslist.org/cpg/d/" +
+          String(i) +
+          ".html\t2026-12-19T10:" +
+          minute +
+          ":00Z\tGig " +
+          String(i) +
+          "\tCraigslist\tMetro Area",
+      );
+    }
+    const rows = craigslistRows(lines.join("\n"), { now: new Date("2026-12-20T12:00:00Z") });
+    expect(rows).toHaveLength(30);
+    expect(rows[0]?.title).toBe("Gig 30");
+    expect(rows.some((r) => r.title === "Gig 0")).toBe(false);
+  });
+
   it("keeps craigslist.org rows whose company column holds the employer name", () => {
     const tsv = [
       "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
@@ -470,6 +498,52 @@ describe("platforms store", () => {
       expect(marker()).toBeDefined();
       expect(statusOf("beta-ai")).toBe("applied");
       expect(statusOf("alpha-ai")).toBe("watching");
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("does not publish a mirror while pending if its fingerprint cannot be saved", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({
+        ai: [
+          { id: "alpha-ai", name: "Alpha AI" },
+          { id: "beta-ai", name: "Beta AI" },
+        ],
+        local: [],
+      }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    writeFileSync(legacyPath, "{ not json");
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    const marker = () =>
+      wsDb.db
+        .prepare("SELECT value FROM meta WHERE key = ?")
+        .get("platforms_legacy_status_imported");
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      rmSync(legacyPath);
+      wsDb.db.exec(
+        "CREATE TRIGGER fail_mirror_hash BEFORE INSERT ON meta WHEN NEW.key LIKE 'platforms_legacy_mirror%' BEGIN SELECT RAISE(ABORT, 'metadata write failed'); END;",
+      );
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "watching" }).ok).toBe(
+        true,
+      );
+      expect(existsSync(legacyPath)).toBe(false);
+      wsDb.db.exec("DROP TRIGGER fail_mirror_hash");
+
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeUndefined();
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({ status: { "beta-ai": { status: "applied", at: "2026-12-02" } } }),
+      );
+      const built = buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeDefined();
+      expect(built.ai.find((c) => c.id === "beta-ai")?.status).toBe("applied");
+      expect(built.ai.find((c) => c.id === "alpha-ai")?.status).toBe("watching");
     } finally {
       wsDb.db.close();
     }

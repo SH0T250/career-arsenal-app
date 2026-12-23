@@ -112,16 +112,22 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
     }
     // Sanitize all external URLs to https:// and strip private links on read as defense-in-depth.
     const safePublicUrl = (u: string): string => (u && !isPrivateUrl(u) ? cleanUrl(u) : "");
+    const rows = parsed.data.rows.map((row) => ({
+      ...row,
+      category: scrubTextUrls(row.category),
+      name: scrubTextUrls(row.name),
+      url: safePublicUrl(row.url),
+      demo: safePublicUrl(row.demo),
+      noteLinks: row.noteLinks.map((u) => safePublicUrl(u)).filter(Boolean),
+      notes: scrubTextUrls(row.notes),
+      does: scrubTextUrls(row.does),
+      status: scrubTextUrls(row.status),
+      checked: scrubTextUrls(row.checked),
+    }));
     return {
       ...parsed.data,
-      rows: parsed.data.rows.map((row) => ({
-        ...row,
-        url: safePublicUrl(row.url),
-        demo: safePublicUrl(row.demo),
-        noteLinks: row.noteLinks.map((u) => safePublicUrl(u)).filter(Boolean),
-        notes: scrubTextUrls(row.notes),
-        does: scrubTextUrls(row.does),
-      })),
+      categories: [...new Set(rows.map((r) => r.category))].sort((a, b) => a.localeCompare(b)),
+      rows,
     };
   };
 

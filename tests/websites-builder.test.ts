@@ -479,4 +479,39 @@ describe("websites builder", () => {
     );
     expect(ok.directory.rows).toHaveLength(1);
   });
+
+  it("scrubs private links in names, categories, statuses, and dates, including scheme-relative links", () => {
+    const { directory } = buildDirectoryFromRows(
+      [
+        {
+          category: "see //drive.google.com/drive/folders/abc",
+          name: "https://docs.google.com/document/d/SECRET/edit",
+          does: "Docs at //dropbox.com/s/xyz/file.pdf here",
+          url: "https://example.com/",
+          notes: "plain note",
+          status: "drive.google.com/file/d/abc/view",
+          checked: "2026-12-18",
+        },
+        {
+          category: "job boards",
+          name: "levels.fyi",
+          url: "https://levels.fyi/",
+          status: "reachable",
+          checked: "2026-12-18",
+        },
+      ],
+      { generated: "2026-12-23" },
+    );
+    const [first, second] = directory.rows;
+    expect(first?.name).toBe("[private link removed]");
+    expect(first?.category).toBe("See [private link removed]");
+    expect(first?.does).toBe("Docs at [private link removed] here");
+    expect(first?.status).toBe("[private link removed]");
+    expect(first?.checked).toBe("2026-12-18");
+    expect(second?.name).toBe("levels.fyi");
+    expect(second?.category).toBe("Job Boards");
+    expect(second?.status).toBe("Reachable");
+    expect(directory.categories.join(" ")).not.toContain("drive.google.com");
+    expect(scrubTextUrls("//example.com/jobs")).toBe("//example.com/jobs");
+  });
 });

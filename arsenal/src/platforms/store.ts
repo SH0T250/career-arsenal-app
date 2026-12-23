@@ -235,7 +235,14 @@ export function craigslistRows(
     });
   }
 
-  return [...newest.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
+  // Sort by the full timestamp before the row cap so newer same-day listings are kept.
+  return [...newest.values()]
+    .sort(
+      (a, b) =>
+        (newestAt.get(b.url) ?? Number.NEGATIVE_INFINITY) -
+          (newestAt.get(a.url) ?? Number.NEGATIVE_INFINITY) || b.date.localeCompare(a.date),
+    )
+    .slice(0, limit);
 }
 
 interface StoredStatus {
@@ -394,6 +401,7 @@ function recordPendingClear(db: Database, id: string, clearedNow: boolean): void
 
 /** True when mirroring would overwrite a legacy status file that has not been imported yet. */
 const LEGACY_MIRROR_HASH_META_KEY = "platforms_legacy_mirror_sha256";
+const LEGACY_MIRROR_PREV_HASH_META_KEY = "platforms_legacy_mirror_prev_sha256";
 
 function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -411,16 +419,18 @@ function legacyFileIsGeneratedMirror(
   dataRoot: string,
 ): boolean {
   if (!realRoot) return false;
-  const row = db
-    .prepare("SELECT value FROM meta WHERE key = ?")
-    .get(LEGACY_MIRROR_HASH_META_KEY) as { value: string } | undefined;
-  if (!row) return false;
+  const rows = db
+    .prepare("SELECT value FROM meta WHERE key IN (?, ?)")
+    .all(LEGACY_MIRROR_HASH_META_KEY, LEGACY_MIRROR_PREV_HASH_META_KEY) as { value: string }[];
+  if (rows.length === 0) return false;
   const text = readConfinedText(
     realRoot,
     join(dataRoot, "data", "gig-status.json"),
     MAX_STATUS_JSON_BYTES,
   );
-  return text !== null && sha256Text(text) === row.value;
+  if (text === null) return false;
+  const hash = sha256Text(text);
+  return rows.some((row) => row.value === hash);
 }
 
 function legacyStatusPending(db: Database, realRoot: string | null, dataRoot: string): boolean {
@@ -658,12 +668,52 @@ function mirrorStatusesToFile(db: Database, dataRoot: string): void {
       flag: "wx",
       mode: 0o600,
     });
-    renameSync(tmp, target);
-    tmp = null;
+    const newHash = sha256Text(written);
+    const readHash = (key: string): string | undefined =>
+      (db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)
+        ?.value;
+    const setHash = db.prepare(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    const currentHash = readHash(LEGACY_MIRROR_HASH_META_KEY);
     if (pending) {
-      db.prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      ).run(LEGACY_MIRROR_HASH_META_KEY, sha256Text(written));
+      // Record the fingerprint before the mirror becomes visible, and keep the previous
+      // fingerprint too, so whichever mirror is on disk is recognized even if a later
+      // metadata write fails or the process stops between these steps.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (currentHash !== undefined && currentHash !== newHash) {
+          setHash.run(LEGACY_MIRROR_PREV_HASH_META_KEY, currentHash);
+        }
+        setHash.run(LEGACY_MIRROR_HASH_META_KEY, newHash);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    }
+    try {
+      renameSync(tmp, target);
+    } catch (err) {
+      if (pending) {
+        // Nothing was published; put the fingerprint back to the mirror still on disk.
+        try {
+          if (currentHash === undefined) {
+            db.prepare("DELETE FROM meta WHERE key = ?").run(LEGACY_MIRROR_HASH_META_KEY);
+          } else {
+            setHash.run(LEGACY_MIRROR_HASH_META_KEY, currentHash);
+          }
+        } catch {
+          // The previous fingerprint is still kept, so the old mirror stays recognized.
+        }
+      }
+      throw err;
+    }
+    tmp = null;
+    try {
+      db.prepare("DELETE FROM meta WHERE key = ?").run(LEGACY_MIRROR_PREV_HASH_META_KEY);
+    } catch {
+      // Keeping the previous fingerprint is harmless; it only matches the older mirror.
     }
   } catch {
     // SQLite is the source of truth; never fail a committed status update if the mirror write fails.
