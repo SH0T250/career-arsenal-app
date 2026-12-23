@@ -1,12 +1,15 @@
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -138,10 +141,13 @@ export function isPrivateUrl(raw: string): boolean {
   }
   if (
     host === "drive.google.com" &&
-    /^\/(file|drive(?:\/u\/\d+)?\/folders|open(?:\/|$)|uc(?:\/|$))/.test(path)
+    /^\/(?:a\/[^/]+\/)?(file|drive(?:\/u\/\d+)?\/folders|open(?:\/|$)|uc(?:\/|$))/.test(path)
   ) {
     return true;
   }
+
+  if (host === "drive.usercontent.google.com") return true;
+  if (host === "docs.google.com" && /^\/(uc|open)(?:\/|$)/.test(path)) return true;
 
   // Shared Google Photos albums
   if (host === "photos.app.goo.gl") return true;
@@ -157,6 +163,11 @@ export function isPrivateUrl(raw: string): boolean {
   if (host === "dropboxusercontent.com" || host.endsWith(".dropboxusercontent.com")) return true;
   if (host === "dl.dropbox.com") return true;
   if (host === "share.icloud.com") return true;
+  if (host === "paper.dropbox.com" || host.endsWith(".paper.dropbox.com")) return true;
+  if (host === "mega.nz" || host.endsWith(".mega.nz")) return true;
+  if (host === "we.tl" || host === "wetransfer.com" || host.endsWith(".wetransfer.com")) {
+    return true;
+  }
   if (
     (host === "elevenlabs.io" || host === "www.elevenlabs.io") &&
     path.startsWith("/app/studio/")
@@ -228,6 +239,23 @@ export function titleCase(raw: string): string {
  * Sanitizes a URL to https:// only and strips tracking/affiliate query parameters
  * (and fragments on YouTube URLs). Returns "" for invalid or non-https URLs.
  */
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"']+/gi;
+
+/**
+ * Scrubs URLs embedded in free text: private links are removed, and the rest are
+ * reduced to clean https links (credentials dropped, tracking and sensitive parameters stripped).
+ */
+export function scrubTextUrls(text: string): string {
+  return text.replace(URL_IN_TEXT_RE, (match) => {
+    const trailingMatch = /[),.;:!?\]]+$/.exec(match);
+    const trailing = trailingMatch ? trailingMatch[0] : "";
+    const core = trailing ? match.slice(0, match.length - trailing.length) : match;
+    if (isPrivateUrl(core)) return "[private link removed]" + trailing;
+    const cleaned = cleanUrl(core);
+    return (cleaned || "[link removed]") + trailing;
+  });
+}
+
 export function cleanUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -297,14 +325,16 @@ export function buildDirectoryFromRows(
       .filter(Boolean);
     const demoRaw = (item.demo ?? "").trim();
     const demo = demoRaw && !isPrivateUrl(demoRaw) ? cleanUrl(demoRaw) : "";
-    const notes = (item.notes ?? "")
-      .replace("Sensitive access parameters and tracking parameters removed where present.", "")
-      .trim();
+    const notes = scrubTextUrls(
+      (item.notes ?? "")
+        .replace("Sensitive access parameters and tracking parameters removed where present.", "")
+        .trim(),
+    );
 
     rows.push({
       category: titleCase(item.category || "General"),
       name: titleCase(rawName),
-      does: (item.does ?? "").trim(),
+      does: scrubTextUrls((item.does ?? "").trim()),
       url,
       notes,
       noteLinks,
@@ -330,7 +360,27 @@ interface SheetsLinkCell {
 }
 
 /** Sheets values export: a values array of row arrays. */
-const sheetsValuesSchema = z.object({ values: z.array(z.array(z.unknown())) }).loose();
+const sheetsValuesSchema = z
+  .object({
+    range: z.string().optional(),
+    majorDimension: z.string().optional(),
+    values: z.array(z.array(z.unknown())),
+  })
+  .loose();
+
+/**
+ * Reads the first row and column (1-based) of an A1 range such as "Sheet1!A2:J40".
+ * Returns null when the range has no explicit start cell.
+ */
+function a1Start(range: string): { row: number; column: number } | null {
+  const bang = range.lastIndexOf("!");
+  const cells = bang >= 0 ? range.slice(bang + 1) : range;
+  const m = /^\$?([A-Za-z]+)\$?(\d+)/.exec(cells.trim());
+  if (!m || !m[1] || !m[2]) return null;
+  let column = 0;
+  for (const ch of m[1].toUpperCase()) column = column * 26 + (ch.charCodeAt(0) - 64);
+  return { row: Number(m[2]), column };
+}
 
 const sheetsLinkCellSchema = z
   .object({
@@ -405,6 +455,34 @@ export function buildDirectoryFromSheetsExport(
   }
   const vals = valuesParsed.data.values;
   const links = linksParsed.data.sheets[0]?.data?.[0]?.rowData ?? [];
+  if (
+    valuesParsed.data.majorDimension !== undefined &&
+    valuesParsed.data.majorDimension !== "ROWS"
+  ) {
+    throw new Error("values export must use row orientation (majorDimension ROWS).");
+  }
+  const grid = linksParsed.data.sheets[0]?.data?.[0] as
+    { startRow?: unknown; startColumn?: unknown } | undefined;
+  const linksStartRow = typeof grid?.startRow === "number" ? grid.startRow + 1 : 1;
+  const linksStartColumn = typeof grid?.startColumn === "number" ? grid.startColumn + 1 : 1;
+  const valuesStart =
+    valuesParsed.data.range === undefined ? null : a1Start(valuesParsed.data.range);
+  const valuesStartRow = valuesStart?.row ?? 1;
+  const valuesStartColumn = valuesStart?.column ?? 1;
+  if (valuesStartRow !== linksStartRow || valuesStartColumn !== linksStartColumn) {
+    throw new Error(
+      "values and links exports start at different cells (values row " +
+        String(valuesStartRow) +
+        ", column " +
+        String(valuesStartColumn) +
+        "; links row " +
+        String(linksStartRow) +
+        ", column " +
+        String(linksStartColumn) +
+        "). Export both from the same range.",
+    );
+  }
+
   if (vals.length !== links.length) {
     throw new Error(
       "Row count mismatch between values (" +
@@ -527,6 +605,58 @@ function removeQuietly(path: string): void {
   }
 }
 
+const PUBLISH_LOCK_FILE = ".websites-directory.publish.lock";
+const PUBLISH_LOCK_WAIT_MS = 30_000;
+const PUBLISH_LOCK_STALE_MS = 5 * 60_000;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Serializes publication across processes with an exclusive lock file, so two imports
+ * running at the same time can never interleave their renames. A lock left behind by a
+ * crashed import is removed once it is older than five minutes.
+ */
+function acquirePublishLock(realDataDir: string): number {
+  const lockPath = join(realDataDir, PUBLISH_LOCK_FILE);
+  const deadline = Date.now() + PUBLISH_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      writeSync(fd, String(process.pid) + "\n");
+      return fd;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    try {
+      const ls = lstatSync(lockPath);
+      if (ls.isFile() && Date.now() - ls.mtimeMs > PUBLISH_LOCK_STALE_MS) {
+        unlinkSync(lockPath);
+        continue;
+      }
+    } catch {
+      // The lock was released between checks; try again.
+      continue;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        "Another websites import is publishing to this data folder. Try again in a moment.",
+      );
+    }
+    sleepSync(50);
+  }
+}
+
+function releasePublishLock(realDataDir: string, fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // Ignore close errors.
+  }
+  removeQuietly(join(realDataDir, PUBLISH_LOCK_FILE));
+}
+
 function assertRegularOrMissing(target: string, filename: string): void {
   try {
     const ls = lstatSync(target);
@@ -556,83 +686,100 @@ export function writeWebsitesDirectory(dataRoot: string, directory: WebsitesDire
     throw new Error("Data directory resolves outside data root.");
   }
 
-  const contents: (string | Buffer)[] = [
-    JSON.stringify(validated, null, 2) + "\n",
-    formatWebsitesCsv(validated.rows),
-    buildWebsitesXlsx(validated.rows, validated.categories),
-  ];
-  const sizes = contents.map((c) =>
-    typeof c === "string" ? Buffer.byteLength(c, "utf8") : c.length,
-  );
-  if ((sizes[0] ?? 0) > MAX_OUTPUT_JSON_BYTES) {
-    throw new Error("websites-directory.json exceeds the 8 MB server limit.");
-  }
-  for (const i of [1, 2]) {
-    if ((sizes[i] ?? 0) > MAX_OUTPUT_DOWNLOAD_BYTES) {
-      throw new Error(OUTPUT_FILES[i] + " exceeds the 16 MB download limit.");
-    }
-  }
-
-  const targets = OUTPUT_FILES.map((f) => join(realDataDir, f));
-  targets.forEach((t, i) => assertRegularOrMissing(t, OUTPUT_FILES[i] ?? ""));
-
-  const staged: string[] = [];
-  const backups = new Map<number, string>();
-  const published: number[] = [];
+  const lockFd = acquirePublishLock(realDataDir);
   try {
-    contents.forEach((content, i) => {
-      const tmp = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".tmp");
-      staged.push(tmp);
-      if (typeof content === "string") {
-        writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
-      } else {
-        writeFileSync(tmp, content, { flag: "wx", mode: 0o600 });
-      }
-    });
-
-    targets.forEach((target, i) => {
-      if (!existsSync(target)) return;
-      const backup = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".bak");
-      copyFileSync(target, backup);
-      backups.set(i, backup);
-    });
-
-    staged.forEach((tmp, i) => {
-      const target = targets[i];
-      if (!target) return;
-      renameSync(tmp, target);
-      published.push(i);
-    });
-    for (const tmp of staged) removeQuietly(tmp);
-    staged.length = 0;
-  } catch (err) {
-    const unrestored: string[] = [];
-    for (const i of published) {
-      const target = targets[i];
-      if (!target) continue;
-      const backup = backups.get(i);
-      try {
-        if (backup) copyFileSync(backup, target);
-        else unlinkSync(target);
-      } catch {
-        if (backup) unrestored.push(backup);
+    const contents: (string | Buffer)[] = [
+      JSON.stringify(validated, null, 2) + "\n",
+      formatWebsitesCsv(validated.rows),
+      buildWebsitesXlsx(validated.rows, validated.categories),
+    ];
+    const sizes = contents.map((c) =>
+      typeof c === "string" ? Buffer.byteLength(c, "utf8") : c.length,
+    );
+    if ((sizes[0] ?? 0) > MAX_OUTPUT_JSON_BYTES) {
+      throw new Error("websites-directory.json exceeds the 8 MB server limit.");
+    }
+    for (const i of [1, 2]) {
+      if ((sizes[i] ?? 0) > MAX_OUTPUT_DOWNLOAD_BYTES) {
+        throw new Error(OUTPUT_FILES[i] + " exceeds the 16 MB download limit.");
       }
     }
-    for (const backup of unrestored) {
-      for (const [i, path] of backups) if (path === backup) backups.delete(i);
+
+    const targets = OUTPUT_FILES.map((f) => join(realDataDir, f));
+    targets.forEach((t, i) => assertRegularOrMissing(t, OUTPUT_FILES[i] ?? ""));
+
+    const staged: string[] = [];
+    const backups = new Map<number, string>();
+    const published: number[] = [];
+    try {
+      contents.forEach((content, i) => {
+        const tmp = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".tmp");
+        staged.push(tmp);
+        if (typeof content === "string") {
+          writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+        } else {
+          writeFileSync(tmp, content, { flag: "wx", mode: 0o600 });
+        }
+      });
+
+      targets.forEach((target, i) => {
+        if (!existsSync(target)) return;
+        const backup = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".bak");
+        copyFileSync(target, backup);
+        backups.set(i, backup);
+      });
+
+      staged.forEach((tmp, i) => {
+        const target = targets[i];
+        if (!target) return;
+        renameSync(tmp, target);
+        published.push(i);
+      });
+      for (const tmp of staged) removeQuietly(tmp);
+      staged.length = 0;
+    } catch (err) {
+      const unrestored: string[] = [];
+      const unremoved: string[] = [];
+      for (const i of published) {
+        const target = targets[i];
+        if (!target) continue;
+        const backup = backups.get(i);
+        try {
+          if (backup) copyFileSync(backup, target);
+          else unlinkSync(target);
+        } catch {
+          if (backup) unrestored.push(backup);
+          else unremoved.push(OUTPUT_FILES[i] ?? target);
+        }
+      }
+      for (const backup of unrestored) {
+        for (const [i, path] of backups) if (path === backup) backups.delete(i);
+      }
+      if (unrestored.length > 0 || unremoved.length > 0) {
+        const parts = ["Publishing the websites directory failed and rollback was incomplete."];
+        if (unrestored.length > 0) {
+          parts.push(
+            "Some previous files could not be restored. Recovery copies were kept in the data folder: " +
+              unrestored.map((b) => basename(b)).join(", ") +
+              ".",
+          );
+        }
+        if (unremoved.length > 0) {
+          parts.push(
+            "Some newly published files could not be removed, so the directory may be partial: " +
+              unremoved.join(", ") +
+              ".",
+          );
+        }
+        throw new Error(parts.join(" "), { cause: err });
+      }
+      throw err;
+    } finally {
+      for (const tmp of staged) removeQuietly(tmp);
+      for (const backup of backups.values()) removeQuietly(backup);
     }
-    if (unrestored.length > 0) {
-      throw new Error(
-        "Publishing the websites directory failed and some previous files could not be restored. " +
-          "Recovery copies were kept in the data folder: " +
-          unrestored.map((b) => basename(b)).join(", "),
-        { cause: err },
-      );
-    }
-    throw err;
   } finally {
-    for (const tmp of staged) removeQuietly(tmp);
-    for (const backup of backups.values()) removeQuietly(backup);
+    releasePublishLock(realDataDir, lockFd);
   }
 }
 

@@ -376,4 +376,45 @@ describe("platforms store", () => {
       wsDb.db.close();
     }
   });
+
+  it("treats a legacy file without a status map as invalid and keeps the import pending while the file is missing", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({ ai: [{ id: "alpha-ai", name: "Alpha AI" }], local: [] }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    const noEnvelope = JSON.stringify({ "alpha-ai": { status: "active", at: "2026-12-01" } });
+    writeFileSync(legacyPath, noEnvelope);
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    const marker = () =>
+      wsDb.db
+        .prepare("SELECT value FROM meta WHERE key = ?")
+        .get("platforms_legacy_status_imported");
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeUndefined();
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "watching" }).ok).toBe(
+        true,
+      );
+      expect(readFileSync(legacyPath, "utf8")).toBe(noEnvelope);
+
+      // Moved away during repair, then put back repaired: still pending, so it merges later.
+      rmSync(legacyPath);
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeUndefined();
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({ status: { "beta-ai": { status: "applied", at: "2026-12-02" } } }),
+      );
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeDefined();
+      const beta = wsDb.db
+        .prepare("SELECT status FROM platform_statuses WHERE id = ?")
+        .get("beta-ai") as { status: string } | undefined;
+      expect(beta).toEqual({ status: "applied" });
+    } finally {
+      wsDb.db.close();
+    }
+  });
 });

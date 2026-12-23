@@ -110,7 +110,8 @@ function linkRole(a) {
     owner instanceof HTMLElement
       ? (owner.dataset.pfCard ?? owner.textContent?.slice(0, 80) ?? "")
       : "";
-  return a.className + "|" + ownerKey + "|" + (a.textContent ?? "");
+  const ownerTag = owner ? owner.tagName : "";
+  return a.className + "|" + ownerTag + "|" + ownerKey + "|" + (a.textContent ?? "");
 }
 
 /**

@@ -1182,7 +1182,16 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - **Duplicate platform ids**: only the first card for each id is shown.
 - **Focus**: after a save, the status select is re-enabled and then refocused. Website result links are restored by category, name, and URL instead of row index.
 - **Private-link filter**: also drops Dropbox share links and `dropboxusercontent.com`, `drive.google.com/uc`, `docs.google.com/a/<domain>/...`, shared Google Photos albums, single-label local hosts, and `100.64.0.0/10`.
-- Migration `011_platforms.sql` keeps its original content from the first commit of this branch, so databases created from that commit keep their checksum. It is not `STRICT`; databases created from the intermediate `be1ce39` preview, which briefly changed it, would need a reset.
+- Migration `011_platforms.sql`: its text at HEAD matches `1bfe867` and the version on PR #32 (`2ecb62a`), which added the status `CHECK`. It differs from the first branch commit `a4876f8` (no status `CHECK`) and from the local preview `be1ce39` (which briefly made it `STRICT` with length checks). It is not `STRICT`. Only a local database created from one of those preview commits would refuse to open, and deleting that local preview database fixes it. PR #32 is not merged, so `main` has no migration 011 yet.
+
+### Fourth review round fixes
+
+- **Legacy envelope** (`arsenal/src/platforms/store.ts`): a legacy status file without a `status` object counts as invalid and is preserved. A missing legacy file no longer completes the import, so a file moved away during a repair and put back later is still merged, without replacing newer SQLite statuses.
+- **Links inside text** (`arsenal/src/websites/builder.ts`, `arsenal/src/server/websites-routes.ts`): URLs written inside `notes` and `does` are scrubbed when the directory is built and again when it is read. Private links become `[private link removed]`, and other links are reduced to clean https links.
+- **Private-link filter**: also drops `drive.usercontent.google.com`, `drive.google.com/a/<domain>/...`, `docs.google.com/uc` and `/open`, Dropbox Paper, MEGA, and WeTransfer links.
+- **Small fixes**: "Not Reachable" gets the warning chip, and platform link focus identity includes the owning element type.
+- **Publication** (`arsenal/src/websites/builder.ts`): `writeWebsitesDirectory` holds an exclusive lock file (`.websites-directory.publish.lock`) in the data folder while it publishes, so two imports cannot interleave their renames. A lock left by a crashed import is removed after five minutes, and a waiting import gives up after 30 seconds with a clear error. If rollback cannot delete a newly published file on a first import, the error now says the directory may be partial.
+- **Sheets alignment** (`arsenal/src/websites/builder.ts`): when the exports say where they start (the `range` of the values export and `startRow`/`startColumn` of the links export), the import refuses if they start at different cells. A values export with `majorDimension` other than `ROWS` is refused.
 
 ### Third review round fixes
 

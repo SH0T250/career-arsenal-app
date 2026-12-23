@@ -35,7 +35,7 @@ export const WEBSITES_PAGE_SIZE = 60;
  */
 export function websiteTone(status) {
   const s = status || "";
-  if (/unreachable/i.test(s)) return "warn";
+  if (/unreachable|not reachable/i.test(s)) return "warn";
   if (/reachable|updated/i.test(s)) return "ok";
   if (/sign-in/i.test(s)) return "acc";
   return "warn";

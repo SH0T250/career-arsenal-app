@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { cleanUrl, isPrivateUrl } from "../websites/builder.ts";
+import { cleanUrl, isPrivateUrl, scrubTextUrls } from "../websites/builder.ts";
 import { websitesDirectorySchema } from "../websites/schema.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 
@@ -121,6 +121,8 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
         url: safePublicUrl(row.url),
         demo: safePublicUrl(row.demo),
         noteLinks: row.noteLinks.map((u) => safePublicUrl(u)).filter(Boolean),
+        notes: scrubTextUrls(row.notes),
+        does: scrubTextUrls(row.does),
       })),
     };
     sendJson(res, 200, sanitized);

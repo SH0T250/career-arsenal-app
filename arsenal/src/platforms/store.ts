@@ -273,7 +273,7 @@ function readLegacyStatuses(realRoot: string | null, dataRoot: string): LegacySt
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { kind: "invalid" };
   const status = (raw as Record<string, unknown>).status;
-  if (status === undefined) return { kind: "ok", status: {} };
+  if (status === undefined) return { kind: "invalid" };
   if (!status || typeof status !== "object" || Array.isArray(status)) return { kind: "invalid" };
   // Every entry must be a well-formed record. An entry that cannot be imported (wrong
   // shape, bad id, or unknown status) makes the whole file invalid, so it is preserved
@@ -305,8 +305,7 @@ function markLegacyImportDone(db: Database): void {
 /**
  * One-time import of legacy data/gig-status.json into SQLite.
  * The imported marker is only written when the legacy file was read and parsed
- * successfully (merged without replacing newer SQLite statuses), or when the file
- * is missing and SQLite already holds statuses. A missing file leaves the
+ * successfully (merged without replacing newer SQLite statuses). A missing file leaves the
  * import pending so a file restored later is still picked up. An unreadable,
  * oversized, or malformed file also leaves it pending, and mirroring then refuses
  * to overwrite that file.
@@ -320,9 +319,6 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
       db.exec("COMMIT");
       return;
     }
-    const existingCount = db.prepare("SELECT COUNT(*) AS count FROM platform_statuses").get() as
-      { count: number } | undefined;
-    const hasStatuses = (existingCount?.count ?? 0) > 0;
 
     const legacy = readLegacyStatuses(realRoot, dataRoot);
     if (legacy.kind === "invalid") {
@@ -332,7 +328,8 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
       return;
     }
     if (legacy.kind === "missing") {
-      if (hasStatuses) markLegacyImportDone(db);
+      // Leave the import pending: the file may be temporarily moved away during a repair,
+      // and a file that reappears later is merged without replacing newer SQLite statuses.
       db.exec("COMMIT");
       return;
     }

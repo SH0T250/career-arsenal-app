@@ -1,10 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SAMPLE_WEBSITE_ROWS,
+  scrubTextUrls,
   buildDirectoryFromRows,
   buildDirectoryFromSheetsExport,
   cleanUrl,
@@ -353,5 +363,87 @@ describe("websites builder", () => {
     ]) {
       expect(isPrivateUrl(url), url).toBe(true);
     }
+  });
+
+  it("scrubs private and credentialed URLs embedded in notes and descriptions", () => {
+    const { directory } = buildDirectoryFromRows(
+      [
+        {
+          category: "job boards",
+          name: "example board",
+          does: "See https://drive.google.com/file/d/abc/view for details.",
+          url: "https://example.com/",
+          notes:
+            "see https://docs.google.com/document/d/SECRET/edit?token=abc and https://hiring.cafe/?utm_source=x&token=t.",
+        },
+      ],
+      { generated: "2026-12-23" },
+    );
+    const row = directory.rows[0];
+    expect(row?.notes).toBe("see [private link removed] and https://hiring.cafe/.");
+    expect(row?.does).toBe("See [private link removed] for details.");
+    expect(scrubTextUrls("plain text")).toBe("plain text");
+  });
+
+  it("drops more personal share hosts and download links", () => {
+    for (const url of [
+      "https://drive.usercontent.google.com/download?id=abc",
+      "https://drive.google.com/a/example.com/file/d/abc/view",
+      "https://docs.google.com/uc?export=download&id=abc",
+      "https://paper.dropbox.com/doc/abc",
+      "https://mega.nz/file/abc",
+      "https://we.tl/t-abc",
+    ]) {
+      expect(isPrivateUrl(url), url).toBe(true);
+    }
+  });
+
+  it("rejects Sheets exports that start at different cells or use column orientation", () => {
+    const row = ["job boards", "hiring cafe", "Aggregator", "hiring.cafe", "", "", "", "reachable"];
+    const links = (startRow?: number) => ({
+      sheets: [
+        { data: [{ ...(startRow === undefined ? {} : { startRow }), rowData: [{ values: [] }] }] },
+      ],
+    });
+    expect(() =>
+      buildDirectoryFromSheetsExport({ range: "Sheet1!A2:J3", values: [row] }, links(0)),
+    ).toThrow(/start at different cells/);
+    expect(() =>
+      buildDirectoryFromSheetsExport({ range: "Sheet1!A1:J3", values: [row] }, links(1)),
+    ).toThrow(/start at different cells/);
+    expect(() =>
+      buildDirectoryFromSheetsExport({ majorDimension: "COLUMNS", values: [row] }, links()),
+    ).toThrow(/row orientation/);
+    const ok = buildDirectoryFromSheetsExport({ range: "Sheet1!A2:J3", values: [row] }, links(1));
+    expect(ok.directory.rows).toHaveLength(1);
+    const same = buildDirectoryFromSheetsExport(
+      { range: "'My Sheet'!A1:J3", values: [row] },
+      links(),
+    );
+    expect(same.directory.rows).toHaveLength(1);
+  });
+
+  it("releases the publish lock after success and after failure, and clears a stale lock", () => {
+    const dir = mkdtempSync(join(tmpdir(), "arsenal-websites-"));
+    tempDirs.push(dir);
+    const { directory } = buildDirectoryFromRows(SAMPLE_WEBSITE_ROWS, { generated: "2026-12-23" });
+    const lock = join(dir, "data", ".websites-directory.publish.lock");
+    writeWebsitesDirectory(dir, directory);
+    expect(existsSync(lock)).toBe(false);
+
+    // A lock left by a crashed import five minutes ago is removed and publishing proceeds.
+    writeFileSync(lock, "999999\n");
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(lock, old, old);
+    writeWebsitesDirectory(dir, directory);
+    expect(existsSync(lock)).toBe(false);
+
+    rmSync(join(dir, "data", "websites-directory.xlsx"));
+    mkdirSync(join(dir, "data", "websites-directory.xlsx"));
+    expect(() => writeWebsitesDirectory(dir, directory)).toThrow();
+    expect(existsSync(lock)).toBe(false);
+    expect(
+      readdirSync(join(dir, "data")).filter((f) => f.endsWith(".tmp") || f.endsWith(".bak")),
+    ).toEqual([]);
   });
 });
