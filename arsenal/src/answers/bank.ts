@@ -9,6 +9,7 @@ import {
   MAX_COMPANY_LEN,
   MAX_KEY_LEN,
   MAX_QUESTION_LEN,
+  MAX_SAVED_QUESTION_LEN,
   type AnswerAction,
   type AnswerBankResponse,
   type AnswerEntry,
@@ -77,7 +78,7 @@ export const TOPICS: readonly TopicDefinition[] = [
   {
     id: "work_auth",
     label: "Legally authorized to work in the US",
-    re: /without (?:requiring |needing )?(?:visa )?sponsorship/i,
+    re: /\bwithout\b(?:\s+(?!sponsorship\b)[\w-]+){0,3}\s+(?:visa\s+)?sponsorship\b/i,
     alias: true,
   },
   {
@@ -106,7 +107,7 @@ export const TOPICS: readonly TopicDefinition[] = [
   {
     id: "orientation",
     label: "Sexual orientation or LGBTQ+",
-    re: /orientation|lgbt|transgender/i,
+    re: /sexual[- ]orientation|\blgbtq?\b|transgender|\b(?:your|gender) orientation\b(?![^?]*\b(?:office|layout|desk|seating)\b)|^\s*orientation\s*[:?]?\s*$/i,
     eeo: true,
   },
   {
@@ -414,7 +415,7 @@ export function harvestReports(reports: readonly ReportInput[]): HarvestedQuesti
     ];
 
     for (const [qRaw, aRaw] of items) {
-      const q = cleanAnswerText(qRaw);
+      const q = cleanAnswerText(qRaw).slice(0, MAX_SAVED_QUESTION_LEN);
       const a = cleanAnswerText(aRaw);
       if (!q) continue;
       const topic = topicOf(q);
@@ -630,12 +631,16 @@ export function lookupAnswer(db: Database, dataRoot: string, question: string): 
   const entries = listAnswerEntries(db);
   const key = qKey(question);
 
+  const exact = question.trim().toLowerCase();
   const pick = (status: "saved" | "review"): AnswerEntry | undefined =>
     entries
       .filter(
         (e) =>
           e.status === status &&
-          ((topic !== null && e.topic === topic.id) || overlap(qKey(e.question), key) >= 0.6),
+          ((topic !== null && e.topic === topic.id) ||
+            (key === ""
+              ? qKey(e.question) === "" && e.question.trim().toLowerCase() === exact
+              : overlap(qKey(e.question), key) >= 0.6)),
       )
       .sort((a, b) => b.at.localeCompare(a.at))[0];
 
@@ -704,7 +709,7 @@ export function applyAnswerAction(
       if (!answer) {
         return { ok: false, status: 400, error: "Type an answer first." };
       }
-      const question = normalizeText(body.question, MAX_QUESTION_LEN);
+      const question = normalizeText(body.question, MAX_SAVED_QUESTION_LEN);
 
       if (body.id) {
         const existing = db

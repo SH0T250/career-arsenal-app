@@ -595,7 +595,8 @@ export function mountAnswers(doc, options = {}) {
     qInput.name = "question";
     qInput.placeholder = "Question, e.g. Are you willing to work weekends?";
     qInput.setAttribute("aria-label", "New question");
-    qInput.maxLength = 400;
+    // Long learned form questions can be prefilled here, so allow the saved-question limit.
+    qInput.maxLength = 4000;
     qInput.autocomplete = "off";
     qInput.required = true;
 

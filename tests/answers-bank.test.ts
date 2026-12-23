@@ -375,4 +375,86 @@ describe("store actions, lookup precedence, and hide", () => {
     const bankAfterNonLatin = buildAnswerBank(db, root);
     expect(bankAfterNonLatin.needed).toHaveLength(2);
   });
+
+  it("maps more without-sponsorship wordings to work authorization only", () => {
+    for (const q of [
+      "Are you legally authorized to work without requiring any visa sponsorship?",
+      "Are you authorized to work without employer sponsorship?",
+      "Can you work in the US without the need for visa sponsorship?",
+    ]) {
+      expect(topicOf(q)?.id, q).toBe("work_auth");
+    }
+    for (const q of [
+      "Do you require visa sponsorship?",
+      "Will you now or in the future require sponsorship for employment visa status?",
+      "Will you require sponsorship without exception?",
+    ]) {
+      expect(topicOf(q)?.id, q).toBe("sponsorship");
+    }
+  });
+
+  it("does not treat onboarding orientation questions as sexual orientation", () => {
+    expect(topicOf("Can you attend mandatory new hire orientation on Monday?")).toBeNull();
+    expect(topicOf("What is your orientation preference for the office layout?")).toBeNull();
+    expect(topicOf("What is your sexual orientation?")?.id).toBe("orientation");
+    expect(topicOf("What is your orientation?")?.id).toBe("orientation");
+    expect(topicOf("Orientation?")?.id).toBe("orientation");
+  });
+
+  it("looks up approved non-Latin answers by exact question text", () => {
+    const db = createDb();
+    const root = createWorkspace();
+    expect(
+      applyAnswerAction(db, { action: "learn", question: "希望年収は？", answer: "800万円" }).ok,
+    ).toBe(true);
+    const review = buildAnswerBank(db, root).review.find((e) => e.question === "希望年収は？");
+    expect(review).toBeTruthy();
+    expect(
+      applyAnswerAction(db, { action: "save", id: review?.id ?? "", answer: "800万円" }).ok,
+    ).toBe(true);
+    const hit = lookupAnswer(db, root, "希望年収は？");
+    expect(hit.found).toBe(true);
+    expect(hit.found ? hit.answer : "").toBe("800万円");
+    expect(lookupAnswer(db, root, "勤務開始可能日は？").found).toBe(false);
+  });
+
+  it("saves a long harvested question unchanged so it counts as covered", () => {
+    const db = createDb();
+    const root = createWorkspace();
+    const longQuestion = (
+      "Please describe your experience with " + "distributed systems ".repeat(25)
+    ).trim();
+    expect(longQuestion.length).toBeGreaterThan(400);
+    writeFileSync(
+      join(root, "reports", "005-summit-grid-2026-11-08.md"),
+      [
+        "# Report",
+        "",
+        "## Application Answers",
+        "",
+        "**Date:** 2026-11-08",
+        "**State:** submitted",
+        "",
+        "### Selections made",
+        "",
+        `1. **${longQuestion}:** Extensive`,
+        "",
+      ].join("\n"),
+    );
+    const harvested = buildAnswerBank(db, root).learned.find((g) => g.question === longQuestion);
+    expect(harvested?.covered).toBe(false);
+    expect(
+      answerPostActionSchema.safeParse({
+        action: "save",
+        question: harvested?.question,
+        answer: "Extensive",
+      }).success,
+    ).toBe(true);
+    expect(
+      applyAnswerAction(db, { action: "save", question: longQuestion, answer: "Extensive" }).ok,
+    ).toBe(true);
+    const after = buildAnswerBank(db, root);
+    expect(after.learned.find((g) => g.question === longQuestion)?.covered).toBe(true);
+    expect(after.saved[0]?.question).toBe(longQuestion);
+  });
 });

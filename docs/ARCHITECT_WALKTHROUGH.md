@@ -1077,6 +1077,7 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
   - Reads standing screener defaults from `config/profile.yml` without ever guessing missing fields, and always defaults every EEO self-identification topic to `"Prefer not to answer"`.
   - Harvests `## Application Answers` sections from `reports/*.md` using the unmodified `engine/application-answers.mjs` parser, strips bold/underline formatting, counts repeated answers and blanks, and flags mixed answers.
   - Provides `lookupAnswer` with strict precedence: saved answers win first, then standing profile / EEO defaults, while unapproved `review` entries return only as suggestions (`found: false`).
+  - Treats "without ... sponsorship" wordings (for example "without requiring any visa sponsorship" or "without employer sponsorship") as work-authorization questions, keeps onboarding "orientation" questions out of the sexual-orientation EEO topic, finds approved answers to non-Latin or stopword-only questions by exact text, and lets a saved answer keep a long harvested question (up to 4,000 characters) so the learned question is marked covered.
   - Validates all inputs and responses with Zod `.strict()` schemas.
 - **Agent CLI** (`arsenal/scripts/answers.ts`, `npm run answers`): exposes `lookup`, `need`, `learn`, and `list` subcommands backed by the same local SQLite database as the running server.
 - **Answers HTTP routes** (`arsenal/src/server/answers-routes.ts`):

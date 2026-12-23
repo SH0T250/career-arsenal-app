@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 export const MAX_QUESTION_LEN = 400;
+/**
+ * Saved answers may keep a longer harvested form question so the saved text
+ * stays identical to the learned question and coverage keys still match.
+ * Agent-logged need and learn questions stay capped at MAX_QUESTION_LEN.
+ */
+export const MAX_SAVED_QUESTION_LEN = 4000;
 export const MAX_ANSWER_LEN = 2000;
 export const MAX_COMPANY_LEN = 120;
 export const MAX_KEY_LEN = 300;
@@ -23,7 +29,7 @@ export type AnswerWhere = z.infer<typeof answerWhereSchema>;
 export const answerEntrySchema = z
   .object({
     id: z.string().min(1),
-    question: z.string().min(1).max(MAX_QUESTION_LEN),
+    question: z.string().min(1).max(MAX_SAVED_QUESTION_LEN),
     topic: z.string().nullable(),
     answer: z.string().max(MAX_ANSWER_LEN),
     status: answerStatusSchema,
@@ -100,7 +106,7 @@ export const answerSaveActionSchema = z
   .object({
     action: z.literal("save"),
     id: z.string().min(1).max(120).optional(),
-    question: z.string().max(MAX_QUESTION_LEN).optional(),
+    question: z.string().max(MAX_SAVED_QUESTION_LEN).optional(),
     answer: z.string().max(MAX_ANSWER_LEN),
   })
   .strict();
