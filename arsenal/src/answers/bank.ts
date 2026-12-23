@@ -78,7 +78,7 @@ export const TOPICS: readonly TopicDefinition[] = [
   {
     id: "work_auth",
     label: "Legally authorized to work in the US",
-    re: /\bwithout\b(?:\s+(?!sponsorship\b)[\w-]+){0,3}\s+(?:visa\s+)?sponsorship\b/i,
+    re: /\bwithout\b(?:\s+(?!sponsorship\b)[\w'-]+){0,6}\s+(?:visa\s+)?sponsorship\b/i,
     alias: true,
   },
   {
@@ -101,13 +101,13 @@ export const TOPICS: readonly TopicDefinition[] = [
   },
   { id: "hispanic", label: "Hispanic or Latino", re: /hispanic|latin[oax]/i, eeo: true },
   { id: "race", label: "Race or ethnicity", re: /\brace\b|ethnicit/i, eeo: true },
-  { id: "gender", label: "Gender", re: /gender|\bsex\b/i, eeo: true },
+  { id: "gender", label: "Gender", re: /(?<!trans)gender|\bsex\b/i, eeo: true },
   { id: "veteran", label: "Protected veteran status", re: /veteran|military service/i, eeo: true },
   { id: "disability", label: "Disability status", re: /disabilit/i, eeo: true },
   {
     id: "orientation",
     label: "Sexual orientation or LGBTQ+",
-    re: /sexual[- ]orientation|\blgbtq?\b|transgender|\b(?:your|gender) orientation\b(?![^?]*\b(?:office|layout|desk|seating)\b)|^\s*orientation\s*[:?]?\s*$/i,
+    re: /sexual[- ]orientation|\blgbt|transgender|\b(?:your|gender) orientation\b|^\s*orientation\s*[:?]?\s*$/i,
     eeo: true,
   },
   {
@@ -232,9 +232,21 @@ export const TOPICS: readonly TopicDefinition[] = [
   },
 ];
 
+/** Onboarding, scheduling, and workspace-layout questions that only use "orientation" loosely. */
+const NOT_EEO_ORIENTATION_RE =
+  /\b(?:attend|onboarding|new[- ]hires?|orientation (?:session|week|day|program|class)|office|layout|desk|seating)\b/i;
+
 export function topicOf(question: string): TopicDefinition | null {
   const text = String(question || "");
-  return TOPICS.find((t) => t.re.test(text)) ?? null;
+  const topic = TOPICS.find((t) => t.re.test(text)) ?? null;
+  if (
+    topic?.id === "orientation" &&
+    !/sexual|lgbt|transgender/i.test(text) &&
+    NOT_EEO_ORIENTATION_RE.test(text)
+  ) {
+    return null;
+  }
+  return topic;
 }
 
 const STOP_WORDS = new Set(

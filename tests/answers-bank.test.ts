@@ -381,6 +381,8 @@ describe("store actions, lookup precedence, and hide", () => {
       "Are you legally authorized to work without requiring any visa sponsorship?",
       "Are you authorized to work without employer sponsorship?",
       "Can you work in the US without the need for visa sponsorship?",
+      "Are you authorized to work in the US without an employer's sponsorship?",
+      "Are you authorized to work in the US without the need for employer sponsorship?",
     ]) {
       expect(topicOf(q)?.id, q).toBe("work_auth");
     }
@@ -399,6 +401,11 @@ describe("store actions, lookup precedence, and hide", () => {
     expect(topicOf("What is your sexual orientation?")?.id).toBe("orientation");
     expect(topicOf("What is your orientation?")?.id).toBe("orientation");
     expect(topicOf("Orientation?")?.id).toBe("orientation");
+    expect(topicOf("Can you attend your orientation on Monday?")).toBeNull();
+    expect(topicOf("For office seating, what is your orientation preference?")).toBeNull();
+    expect(topicOf("Do you identify as LGBTQIA+?")?.id).toBe("orientation");
+    expect(topicOf("Are you transgender?")?.id).toBe("orientation");
+    expect(topicOf("What is your gender identity?")?.id).toBe("gender");
   });
 
   it("looks up approved non-Latin answers by exact question text", () => {
