@@ -10,6 +10,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { extractSkills } from "../../../engine/skill-extract.mjs";
 import { parse as parseYaml } from "yaml";
 import type { LearnGapTier } from "./schema.ts";
 
@@ -114,21 +115,38 @@ function isIgnorableSkill(label: string): boolean {
   return false;
 }
 
+/** Label text for a gap entry: trailing sentence punctuation and list markers removed. */
+function gapLabelText(raw: string): string {
+  return raw
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^[-*\u2022]\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?;:,]+$/, "")
+    .trim();
+}
+
+/** True for an "Interview risk" or "Mitigation" note under a Gaps entry, which is advice, not a gap. */
+function isGapNote(text: string): boolean {
+  return /^(interview risk|mitigation|cover[- ]letter phrase)\b/i.test(text);
+}
+
 /**
  * Extracts gap skill names from a single evaluation report markdown string.
  * Supports:
  * 1. Machine Summary fenced YAML block (bounded to that section)
- * 2. Markdown ## Gaps / ## Skill Gaps / ### Gaps bullet lists or markdown tables
+ * 2. Markdown ## Gaps / ## Skill Gaps / ### Gaps bullet lists, bold lead-in
+ *    paragraphs, or markdown tables
+ *
+ * Like the live dashboard (which runs the engine upskill analyzer), gap text is
+ * scanned with the engine skill vocabulary, so prose such as "LLM serving at
+ * scale (vLLM / TGI) is not on the CV" yields "LLM". A short gap label that names
+ * no vocabulary skill (for example "Primavera P6") is kept as written.
  */
 export function extractReportGaps(markdown: string): string[] {
-  const found = new Map<string, string>();
-  const add = (raw: string): void => {
-    const label = cleanSkillLabel(raw);
-    if (isIgnorableSkill(label)) return;
-    const key = normalizeSkillKey(label);
-    if (!key || key.length < 2) return;
-    if (!found.has(key)) found.set(key, label);
-  };
+  const phrases: string[] = [];
 
   // 1. Machine Summary YAML block bounded to the Machine Summary section only
   const sectionMatch = /(?:^|\r?\n)##\s*Machine Summary\b([\s\S]*?)(?=\r?\n##\s|$)/i.exec(markdown);
@@ -143,14 +161,14 @@ export function extractReportGaps(markdown: string): string[] {
             const val = obj[field];
             if (Array.isArray(val)) {
               for (const item of val) {
-                if (typeof item === "string") add(item);
+                if (typeof item === "string") phrases.push(item);
                 else if (
                   item &&
                   typeof item === "object" &&
                   "skill" in item &&
                   typeof item.skill === "string"
                 ) {
-                  add(item.skill);
+                  phrases.push(item.skill);
                 }
               }
             }
@@ -162,7 +180,7 @@ export function extractReportGaps(markdown: string): string[] {
     }
   }
 
-  // 2. Markdown Gaps section (bullets or first column of a markdown table)
+  // 2. Markdown Gaps section (bullets, bold lead-in paragraphs, or first table column)
   const lines = markdown.split(/\r?\n/);
   let inGapSection = false;
   for (const line of lines) {
@@ -175,14 +193,52 @@ export function extractReportGaps(markdown: string): string[] {
     if (!inGapSection) continue;
     const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
     if (bullet?.[1]) {
-      add(bullet[1]);
+      const text = gapLabelText(bullet[1]);
+      if (!isGapNote(text)) phrases.push(bullet[1]);
+      continue;
+    }
+    const boldLead = /^\s*\*\*(.+?)\*\*/.exec(line);
+    if (boldLead?.[1]) {
+      const text = gapLabelText(boldLead[1]);
+      if (!isGapNote(text)) phrases.push(boldLead[1]);
       continue;
     }
     const row = /^\s*\|\s*([^|]+)\|/.exec(line);
     if (row?.[1]) {
       const cell = row[1].trim();
-      if (!/^[-:\s]+$/.test(cell)) add(cell);
+      if (!/^[-:\s]+$/.test(cell)) phrases.push(cell);
     }
+  }
+
+  const found = new Map<string, string>();
+  const remember = (label: string): void => {
+    const key = normalizeSkillKey(label);
+    if (!key || key.length < 2) return;
+    if (!found.has(key)) found.set(key, label);
+  };
+
+  for (const phrase of phrases) {
+    const label = gapLabelText(phrase);
+    if (!label) continue;
+    // A short label written as the skill itself keeps its own wording.
+    const shortLabel = cleanSkillLabel(label);
+    if (shortLabel && !isIgnorableSkill(shortLabel) && !label.includes(";")) {
+      // A short descriptive phrase that names vocabulary skills ("LLM serving stack
+      // (vLLM / TGI)") contributes those skills instead of the whole phrase.
+      const named = [...extractSkills(shortLabel)];
+      if (
+        shortLabel.split(/\s+/).length > 3 &&
+        named.length > 0 &&
+        !named.some((skill) => normalizeSkillKey(skill) === normalizeSkillKey(shortLabel))
+      ) {
+        for (const skill of named) remember(skill);
+        continue;
+      }
+      remember(shortLabel);
+      continue;
+    }
+    // Otherwise treat the entry as prose and pull known skill names out of it.
+    for (const skill of extractSkills(label)) remember(skill);
   }
 
   return [...found.values()];

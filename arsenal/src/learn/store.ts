@@ -214,18 +214,19 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
       insertTopic.run(rawId, name, why, addedAt, topicOrder);
       topicOrder += 1;
 
-      // Look up done state by the step's explicit original id when present; never
-      // fall back to the re-indexed position when an explicit id exists.
+      // Look up done state by the step's explicit original id when present. A step
+      // without an id falls back to its ORIGINAL position in the legacy array, so a
+      // skipped earlier step (empty title) cannot shift another step's done date.
       const rawSteps = Array.isArray(t.steps) ? t.steps.slice(0, MAX_STEPS_PER_TOPIC) : [];
       let stepIdx = 0;
-      for (const rawStep of rawSteps) {
+      for (const [rawPos, rawStep] of rawSteps.entries()) {
         if (!rawStep || typeof rawStep !== "object") continue;
         const s = rawStep as Record<string, unknown>;
         const title = collapseString(s.title, MAX_STEP_TITLE_LEN);
         if (!title) continue;
         const newId = `s${stepIdx + 1}`;
         const hasOrigId = typeof s.id === "string" && s.id.length > 0;
-        const lookupId = hasOrigId ? (s.id as string) : newId;
+        const lookupId = hasOrigId ? (s.id as string) : `s${rawPos + 1}`;
         const url = safeHttps(s.url);
         const kind: LearnStepKind =
           typeof s.kind === "string" && KIND_SET.has(s.kind) ? (s.kind as LearnStepKind) : "course";

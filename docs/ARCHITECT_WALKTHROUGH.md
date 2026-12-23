@@ -1126,6 +1126,12 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 - `tests/server-learn.test.ts`: `GET /api/learn`, `GET /api/learn/index`, `POST /api/learn` security gates (same-origin, `X-Dashboard: 1`, `Content-Type`), full topic/step/cert/setPath lifecycle, error codes, and SSE refresh broadcasts.
 - `e2e/learn.spec.ts`: Playwright browser verification of the full Learn workflow (Up next banner, accordion toggle, step checkbox, add/remove topic, Start a path from skill gap, certification filter pills + status save, awesome-list search, empty state, mobile layout, and zero CSP violations).
 
+### Round 3 review fixes
+
+- **Skill gaps from prose reports** (`arsenal/src/learn/gaps.ts`): evaluation reports often write gaps as sentences, for example "LLM serving at scale (vLLM / TGI) is not on the CV", and list Gaps entries as bold lead-in paragraphs. Gap text is now scanned with the unmodified engine skill vocabulary (`engine/skill-extract.mjs`, the same vocabulary the live dashboard gets through the engine upskill analyzer), bold Gaps lead-ins are read, trailing sentence punctuation is stripped, "Interview risk" and "Mitigation" notes are skipped, and semicolon clauses such as "New platform team; charter may shift" are not treated as skills. Short labels that name no vocabulary skill, such as "Primavera P6" or "CSS", are kept as written.
+- **Legacy steps without an id** (`arsenal/src/learn/store.ts`): a legacy step with no `id` now looks up its done date by its original position in the legacy array, so an earlier skipped step with an empty title cannot shift another step's completion date onto it.
+- Regression tests for both fixes are in `tests/learn-store.test.ts`.
+
 ## PR 16. Platforms and websites
 
 Not started. This section will be written when that pull request is built.

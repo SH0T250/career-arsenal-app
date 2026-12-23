@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -457,5 +457,60 @@ describe("Round 2 review regression tests", () => {
     expect(view.gaps.map((g) => g.skill)).toEqual(["Ales", "JS"]);
     expect(view.gaps.find((g) => g.skill === "Ales")?.onPath).toBe(false);
     expect(view.gaps.find((g) => g.skill === "JS")?.onPath).toBe(false);
+  });
+});
+
+describe("Round 3 review regression tests", () => {
+  it("finds skills in prose gap entries and bold Gaps lead-ins from shipped report formats", () => {
+    const sample = readFileSync(
+      new URL("../engine/examples/sample-report.md", import.meta.url),
+      "utf8",
+    );
+    const sampleGaps = extractReportGaps(sample);
+    expect(sampleGaps).toContain("LLMs");
+    expect(sampleGaps).toContain("Mentoring");
+
+    const acme = readFileSync(
+      new URL(
+        "../engine/test-fixtures/upgrade/state-v1.18/reports/001-acme-2026-06-20.md",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(extractReportGaps(acme)).toEqual([]);
+  });
+
+  it("pulls the skill out of short prose gap bullets and keeps labels with a trailing period", () => {
+    const md = [
+      "## Gaps",
+      "- Kubernetes: no production use.",
+      "- No direct AWS experience",
+      "- Docker.",
+    ].join("\n");
+    expect(extractReportGaps(md)).toEqual(["Kubernetes", "AWS", "Docker"]);
+  });
+
+  it("does not shift a done date onto a step without an id after an invalid earlier step", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "learning-path.json"),
+      JSON.stringify({
+        topics: [
+          {
+            id: "k8s",
+            name: "Kubernetes",
+            steps: [{ id: "s1", title: "" }, { title: "Deployments" }],
+          },
+        ],
+        done: { "k8s/s1": "2026-12-01" },
+      }),
+    );
+
+    const view = buildLearn(db, root);
+    expect(view.topics[0]?.steps).toHaveLength(1);
+    expect(view.topics[0]?.steps[0]?.title).toBe("Deployments");
+    expect(view.topics[0]?.steps[0]?.done).toBeFalsy();
   });
 });
