@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "../db/database.ts";
 import {
@@ -212,9 +212,7 @@ export function craigslistRows(
   for (const line of lines) {
     if (!line) continue;
     const cols = line.split("\t");
-    const company = cols[iCo] ?? "";
     const firstSeen = dayOf(cols[iSeen] ?? "");
-    if (!/craigslist/i.test(company)) continue;
     if (!firstSeen || firstSeen < cutoff || firstSeen > today) continue;
     const url = safeHttps(cols[iUrl]);
     if (!url) continue;
@@ -320,7 +318,10 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
       return;
     }
 
-    const legacy = readLegacyStatuses(realRoot, dataRoot);
+    let legacy = readLegacyStatuses(realRoot, dataRoot);
+    if (legacy.kind === "ok" && legacyFileIsGeneratedMirror(db, realRoot, dataRoot)) {
+      legacy = { kind: "missing" };
+    }
     if (legacy.kind === "invalid") {
       // Never complete the import while a legacy file exists but cannot be read or parsed,
       // even if SQLite already holds statuses. Mirroring stays blocked until the file is repaired.
@@ -392,9 +393,41 @@ function recordPendingClear(db: Database, id: string, clearedNow: boolean): void
 }
 
 /** True when mirroring would overwrite a legacy status file that has not been imported yet. */
+const LEGACY_MIRROR_HASH_META_KEY = "platforms_legacy_mirror_sha256";
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * True when data/gig-status.json is exactly the mirror this app wrote while the legacy
+ * import was still pending (for example after the original file was moved away for repair).
+ * Such a generated mirror is never treated as legacy input, so the import stays pending
+ * and the original file is still merged when it is restored.
+ */
+function legacyFileIsGeneratedMirror(
+  db: Database,
+  realRoot: string | null,
+  dataRoot: string,
+): boolean {
+  if (!realRoot) return false;
+  const row = db
+    .prepare("SELECT value FROM meta WHERE key = ?")
+    .get(LEGACY_MIRROR_HASH_META_KEY) as { value: string } | undefined;
+  if (!row) return false;
+  const text = readConfinedText(
+    realRoot,
+    join(dataRoot, "data", "gig-status.json"),
+    MAX_STATUS_JSON_BYTES,
+  );
+  return text !== null && sha256Text(text) === row.value;
+}
+
 function legacyStatusPending(db: Database, realRoot: string | null, dataRoot: string): boolean {
   if (legacyImportDone(db)) return false;
-  return readLegacyStatuses(realRoot, dataRoot).kind !== "missing";
+  if (readLegacyStatuses(realRoot, dataRoot).kind === "missing") return false;
+  // A mirror generated while pending may be refreshed; a real legacy file may not be overwritten.
+  return !legacyFileIsGeneratedMirror(db, realRoot, dataRoot);
 }
 
 function loadStatusMap(db: Database): Map<string, StoredStatus> {
@@ -618,13 +651,20 @@ function mirrorStatusesToFile(db: Database, dataRoot: string): void {
     }
 
     tmp = join(dirname(target), ".gig-status." + randomUUID() + ".tmp");
-    writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", {
+    const pending = !legacyImportDone(db);
+    const written = JSON.stringify(payload, null, 2) + "\n";
+    writeFileSync(tmp, written, {
       encoding: "utf8",
       flag: "wx",
       mode: 0o600,
     });
     renameSync(tmp, target);
     tmp = null;
+    if (pending) {
+      db.prepare(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(LEGACY_MIRROR_HASH_META_KEY, sha256Text(written));
+    }
   } catch {
     // SQLite is the source of truth; never fail a committed status update if the mirror write fails.
     if (tmp) {

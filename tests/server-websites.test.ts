@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -114,5 +114,28 @@ describe("Websites API and download routes", () => {
       return;
     }
     expect((await fetch(server.url + "/download/websites.csv")).status).toBe(404);
+  });
+
+  it("rebuilds CSV and XLSX downloads from the sanitized JSON so older files cannot leak private links", async () => {
+    const { server, dataRoot } = await bootWebsitesServer(true);
+    const jsonPath = join(dataRoot, "data", "websites-directory.json");
+    const directory = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+      rows: { notes: string; url: string }[];
+    };
+    const first = directory.rows[0];
+    if (first) first.notes = "see https://drive.google.com/file/d/SECRET/view";
+    writeFileSync(jsonPath, JSON.stringify(directory));
+    writeFileSync(
+      join(dataRoot, "data", "websites-directory.csv"),
+      "notes\nsee https://drive.google.com/file/d/SECRET/view\n",
+    );
+    const csvText = await (await fetch(server.url + "/download/websites.csv")).text();
+    expect(csvText).not.toContain("SECRET");
+    expect(csvText).toContain("[private link removed]");
+    const xlsxBuf = Buffer.from(
+      await (await fetch(server.url + "/download/websites.xlsx")).arrayBuffer(),
+    );
+    expect(xlsxBuf.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    expect(xlsxBuf.includes(Buffer.from("SECRET"))).toBe(false);
   });
 });

@@ -10,8 +10,9 @@ import {
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { cleanUrl, isPrivateUrl, scrubTextUrls } from "../websites/builder.ts";
-import { websitesDirectorySchema } from "../websites/schema.ts";
+import { cleanUrl, formatWebsitesCsv, isPrivateUrl, scrubTextUrls } from "../websites/builder.ts";
+import { buildWebsitesXlsx } from "../websites/xlsx.ts";
+import { websitesDirectorySchema, type WebsitesDirectory } from "../websites/schema.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 
 const MAX_WEBSITES_JSON_BYTES = 8 * 1024 * 1024;
@@ -87,17 +88,14 @@ function readConfinedBuffer(dataRoot: string, filename: string, maxBytes: number
  * - GET /download/websites.xlsx    downloadable Excel workbook attachment
  */
 export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
-  const getJsonHandler = (req: IncomingMessage, res: ServerResponse): void => {
-    res.setHeader("Cache-Control", "no-store");
-    assertNoQuery(req);
+  /** Reads, validates, and sanitizes the directory JSON. Null when it has not been built. */
+  const loadSanitizedDirectory = (): WebsitesDirectory | null => {
     const buf = readConfinedBuffer(
       options.dataRoot,
       "websites-directory.json",
       MAX_WEBSITES_JSON_BYTES,
     );
-    if (buf === null) {
-      throw new HttpError(404, "not_found", "Websites directory has not been built yet.");
-    }
+    if (buf === null) return null;
     let raw: unknown;
     try {
       raw = JSON.parse(buf.toString("utf8"));
@@ -114,7 +112,7 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
     }
     // Sanitize all external URLs to https:// and strip private links on read as defense-in-depth.
     const safePublicUrl = (u: string): string => (u && !isPrivateUrl(u) ? cleanUrl(u) : "");
-    const sanitized = {
+    return {
       ...parsed.data,
       rows: parsed.data.rows.map((row) => ({
         ...row,
@@ -125,6 +123,15 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
         does: scrubTextUrls(row.does),
       })),
     };
+  };
+
+  const getJsonHandler = (req: IncomingMessage, res: ServerResponse): void => {
+    res.setHeader("Cache-Control", "no-store");
+    assertNoQuery(req);
+    const sanitized = loadSanitizedDirectory();
+    if (sanitized === null) {
+      throw new HttpError(404, "not_found", "Websites directory has not been built yet.");
+    }
     sendJson(res, 200, sanitized);
   };
 
@@ -133,7 +140,16 @@ export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
     (req: IncomingMessage, res: ServerResponse): void => {
       assertNoQuery(req);
       const filename = "websites-directory." + ext;
-      const buf = readConfinedBuffer(options.dataRoot, filename, MAX_WEBSITES_DOWNLOAD_BYTES);
+      const stored = readConfinedBuffer(options.dataRoot, filename, MAX_WEBSITES_DOWNLOAD_BYTES);
+      // Rebuild the download from the sanitized directory JSON so files written by an older
+      // build can never serve private or credentialed links.
+      const directory = stored === null ? null : loadSanitizedDirectory();
+      const buf =
+        stored === null || directory === null
+          ? null
+          : ext === "csv"
+            ? Buffer.from(formatWebsitesCsv(directory.rows), "utf8")
+            : buildWebsitesXlsx(directory.rows, directory.categories);
       if (buf === null) {
         res.setHeader("Cache-Control", "no-store");
         throw new HttpError(404, "not_found", "Websites directory has not been built yet.");

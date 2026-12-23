@@ -1193,6 +1193,15 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - **Publication** (`arsenal/src/websites/builder.ts`): `writeWebsitesDirectory` holds an exclusive lock file (`.websites-directory.publish.lock`) in the data folder while it publishes, so two imports cannot interleave their renames. A lock left by a crashed import is removed after five minutes, and a waiting import gives up after 30 seconds with a clear error. If rollback cannot delete a newly published file on a first import, the error now says the directory may be partial.
 - **Sheets alignment** (`arsenal/src/websites/builder.ts`): when the exports say where they start (the `range` of the values export and `startRow`/`startColumn` of the links export), the import refuses if they start at different cells. A values export with `majorDimension` other than `ROWS` is refused.
 
+### Fifth review round fixes
+
+- **Legacy repair** (`arsenal/src/platforms/store.ts`): when the legacy file is away and a status is saved, the app writes a mirror and records its SHA-256 in `meta`. A mirror that matches that hash is never imported as legacy input, so the import stays pending and the original file is still merged when it is restored. The generated mirror may be refreshed, but a real pending legacy file is still never overwritten.
+- **Bare links in text** (`arsenal/src/websites/builder.ts`): private links written without `https://` (such as `docs.google.com/document/d/...`) inside `notes` and `does` are removed too. `docs.google.com/a/<domain>/uc` and `/open` are now private.
+- **Downloads** (`arsenal/src/server/websites-routes.ts`): CSV and XLSX downloads are rebuilt from the sanitized directory JSON, so files written by an older build cannot serve private links.
+- **Publish lock**: a stale lock that cannot be deleted (for example a Windows sharing violation) no longer spins; the wait still ends at the 30 second deadline.
+- **Sheets tabs**: when both exports name their sheet, exports from different sheets are refused.
+- **Craigslist**: rows are identified by their validated `craigslist.org` host, so listings whose company column holds the employer name are kept.
+
 ### Third review round fixes
 
 - **Legacy entries** (`arsenal/src/platforms/store.ts`): a legacy status file with any malformed entry (wrong shape, invalid id, or unknown status) counts as invalid, so it is preserved instead of being partly imported and later overwritten.

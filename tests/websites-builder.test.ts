@@ -446,4 +446,37 @@ describe("websites builder", () => {
       readdirSync(join(dir, "data")).filter((f) => f.endsWith(".tmp") || f.endsWith(".bak")),
     ).toEqual([]);
   });
+
+  it("removes private links written without a scheme in notes and descriptions", () => {
+    expect(
+      scrubTextUrls("see docs.google.com/document/d/abc123/edit and www.dropbox.com/s/xyz/f.pdf"),
+    ).toBe("see [private link removed] and [private link removed]");
+    expect(scrubTextUrls("pay at levels.fyi/companies and mail me@example.com/x")).toBe(
+      "pay at levels.fyi/companies and mail me@example.com/x",
+    );
+    expect(scrubTextUrls("open https://example.com/docs.google.com/document/d/abc")).toBe(
+      "open https://example.com/docs.google.com/document/d/abc",
+    );
+    expect(isPrivateUrl("https://docs.google.com/a/acme.com/uc?id=1")).toBe(true);
+  });
+
+  it("rejects Sheets exports that come from different sheets", () => {
+    const row = ["job boards", "hiring cafe", "Aggregator", "hiring.cafe", "", "", "", "reachable"];
+    const links = (title?: string) => ({
+      sheets: [
+        {
+          ...(title === undefined ? {} : { properties: { title } }),
+          data: [{ rowData: [{ values: [] }] }],
+        },
+      ],
+    });
+    expect(() =>
+      buildDirectoryFromSheetsExport({ range: "Other!A1:J3", values: [row] }, links("Websites")),
+    ).toThrow(/different sheets/);
+    const ok = buildDirectoryFromSheetsExport(
+      { range: "'My Sheet'!A1:J3", values: [row] },
+      links("My Sheet"),
+    );
+    expect(ok.directory.rows).toHaveLength(1);
+  });
 });

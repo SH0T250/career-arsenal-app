@@ -29,6 +29,15 @@ afterEach(() => {
 });
 
 describe("craigslistRows", () => {
+  it("keeps craigslist.org rows whose company column holds the employer name", () => {
+    const tsv = [
+      "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
+      "https://sfbay.craigslist.org/cpg/d/7.html\t2026-12-18\tCraigslist\tData entry gig\tAcme Staffing\tnew\tMetro Area",
+    ].join("\n");
+    const rows = craigslistRows(tsv, { now: new Date("2026-12-20T12:00:00Z") });
+    expect(rows.map((r) => r.url)).toEqual(["https://sfbay.craigslist.org/cpg/d/7.html"]);
+  });
+
   it("keeps recent craigslist.org https rows only, deduplicated per URL, newest first", () => {
     const tsv = [
       "url\tfirst_seen\ttitle\tcompany\tlocation",
@@ -413,6 +422,54 @@ describe("platforms store", () => {
         .prepare("SELECT status FROM platform_statuses WHERE id = ?")
         .get("beta-ai") as { status: string } | undefined;
       expect(beta).toEqual({ status: "applied" });
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("does not import its own mirror written while the legacy file was away, so a restored original still merges", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({
+        ai: [
+          { id: "alpha-ai", name: "Alpha AI" },
+          { id: "beta-ai", name: "Beta AI" },
+        ],
+        local: [],
+      }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    const broken = "{ not json";
+    writeFileSync(legacyPath, broken);
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    const marker = () =>
+      wsDb.db
+        .prepare("SELECT value FROM meta WHERE key = ?")
+        .get("platforms_legacy_status_imported");
+    const statusOf = (id: string) =>
+      (
+        wsDb.db.prepare("SELECT status FROM platform_statuses WHERE id = ?").get(id) as
+          { status: string } | undefined
+      )?.status;
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      rmSync(legacyPath);
+      // A save while the file is away writes a mirror; a reload must not treat it as legacy input.
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "watching" }).ok).toBe(
+        true,
+      );
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeUndefined();
+
+      const original = JSON.stringify({
+        status: { "beta-ai": { status: "applied", at: "2026-12-02" } },
+      });
+      writeFileSync(legacyPath, original);
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeDefined();
+      expect(statusOf("beta-ai")).toBe("applied");
+      expect(statusOf("alpha-ai")).toBe("watching");
     } finally {
       wsDb.db.close();
     }

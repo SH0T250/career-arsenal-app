@@ -147,7 +147,7 @@ export function isPrivateUrl(raw: string): boolean {
   }
 
   if (host === "drive.usercontent.google.com") return true;
-  if (host === "docs.google.com" && /^\/(uc|open)(?:\/|$)/.test(path)) return true;
+  if (host === "docs.google.com" && /^\/(?:a\/[^/]+\/)?(uc|open)(?:\/|$)/.test(path)) return true;
 
   // Shared Google Photos albums
   if (host === "photos.app.goo.gl") return true;
@@ -245,14 +245,29 @@ const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"']+/gi;
  * Scrubs URLs embedded in free text: private links are removed, and the rest are
  * reduced to clean https links (credentials dropped, tracking and sensitive parameters stripped).
  */
+const BARE_URL_IN_TEXT_RE = /(^|[^\w@./:-])((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s<>"']*)/gi;
+
+/**
+ * Scrubs URLs embedded in free text: private links are removed, and the rest are
+ * reduced to clean https links (credentials dropped, tracking and sensitive parameters stripped).
+ * Links written without a scheme (such as docs.google.com/document/d/...) are checked too;
+ * a private bare link is removed, and a public bare link is left as written.
+ */
 export function scrubTextUrls(text: string): string {
-  return text.replace(URL_IN_TEXT_RE, (match) => {
+  const withScheme = text.replace(URL_IN_TEXT_RE, (match) => {
     const trailingMatch = /[),.;:!?\]]+$/.exec(match);
     const trailing = trailingMatch ? trailingMatch[0] : "";
     const core = trailing ? match.slice(0, match.length - trailing.length) : match;
     if (isPrivateUrl(core)) return "[private link removed]" + trailing;
     const cleaned = cleanUrl(core);
     return (cleaned || "[link removed]") + trailing;
+  });
+  return withScheme.replace(BARE_URL_IN_TEXT_RE, (match, lead: string, bare: string) => {
+    const trailingMatch = /[),.;:!?\]]+$/.exec(bare);
+    const trailing = trailingMatch ? trailingMatch[0] : "";
+    const core = trailing ? bare.slice(0, bare.length - trailing.length) : bare;
+    if (isPrivateUrl("https://" + core)) return lead + "[private link removed]" + trailing;
+    return match;
   });
 }
 
@@ -368,6 +383,17 @@ const sheetsValuesSchema = z
   })
   .loose();
 
+/** Reads the sheet name of an A1 range such as "Sheet1!A2:J40" or "'My Sheet'!A1", or null. */
+function a1Sheet(range: string): string | null {
+  const bang = range.lastIndexOf("!");
+  if (bang <= 0) return null;
+  let name = range.slice(0, bang).trim();
+  if (name.startsWith("'") && name.endsWith("'") && name.length >= 2) {
+    name = name.slice(1, -1).replace(/''/g, "'");
+  }
+  return name || null;
+}
+
 /**
  * Reads the first row and column (1-based) of an A1 range such as "Sheet1!A2:J40".
  * Returns null when the range has no explicit start cell.
@@ -463,6 +489,26 @@ export function buildDirectoryFromSheetsExport(
   }
   const grid = linksParsed.data.sheets[0]?.data?.[0] as
     { startRow?: unknown; startColumn?: unknown } | undefined;
+  const valuesSheet =
+    valuesParsed.data.range === undefined ? null : a1Sheet(valuesParsed.data.range);
+  const linksSheetRaw = (
+    linksParsed.data.sheets[0] as { properties?: { title?: unknown } } | undefined
+  )?.properties?.title;
+  const linksSheet = typeof linksSheetRaw === "string" ? linksSheetRaw : null;
+  if (
+    valuesSheet !== null &&
+    linksSheet !== null &&
+    valuesSheet.toLowerCase() !== linksSheet.toLowerCase()
+  ) {
+    throw new Error(
+      "values and links exports come from different sheets (" +
+        valuesSheet +
+        " and " +
+        linksSheet +
+        "). Export both from the same sheet.",
+    );
+  }
+
   const linksStartRow = typeof grid?.startRow === "number" ? grid.startRow + 1 : 1;
   const linksStartColumn = typeof grid?.startColumn === "number" ? grid.startColumn + 1 : 1;
   const valuesStart =
@@ -629,16 +675,19 @@ function acquirePublishLock(realDataDir: string): number {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
+    let released = false;
     try {
       const ls = lstatSync(lockPath);
       if (ls.isFile() && Date.now() - ls.mtimeMs > PUBLISH_LOCK_STALE_MS) {
         unlinkSync(lockPath);
-        continue;
+        released = true;
       }
-    } catch {
-      // The lock was released between checks; try again.
-      continue;
+    } catch (err) {
+      // Released between checks: retry at once. Any other error (for example a Windows
+      // sharing violation) falls through to the deadline and the retry delay.
+      released = (err as NodeJS.ErrnoException).code === "ENOENT";
     }
+    if (released) continue;
     if (Date.now() > deadline) {
       throw new Error(
         "Another websites import is publishing to this data folder. Try again in a moment.",
