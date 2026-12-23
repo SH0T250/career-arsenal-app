@@ -52,6 +52,8 @@ export const presetsResponseSchema = z
     active: z.string().nullable(),
     presets: z.array(presetSummarySchema),
     history: z.array(presetHistoryEntrySchema),
+    generation: z.number().int().nonnegative(),
+    liveRevision: z.string().regex(/^[0-9a-f]{32}$/),
     params: targetingParamsSchema.nullable(),
     paramsError: z.string().nullable(),
   })
@@ -65,6 +67,7 @@ export const paramFileReadResponseSchema = z
     exists: z.boolean(),
     active: z.string().nullable(),
     revision: z.string().regex(/^[0-9a-f]{32}$/),
+    generation: z.number().int().nonnegative(),
   })
   .strict();
 
@@ -79,6 +82,7 @@ export const paramFileWriteBodySchema = z
       ),
     expectedActive: z.string().max(40).nullable(),
     expectedRevision: z.string().regex(/^[0-9a-f]{32}$/, "expectedRevision is invalid."),
+    expectedGeneration: z.number().int().nonnegative(),
   })
   .strict();
 
@@ -88,27 +92,38 @@ export const paramFileWriteResponseSchema = z
     name: presetFileNameSchema,
     active: z.string().nullable(),
     revision: z.string().regex(/^[0-9a-f]{32}$/),
+    generation: z.number().int().nonnegative(),
   })
   .strict();
 
 const expectedActiveSchema = z.string().max(40).nullable();
+const expectedLiveRevisionSchema = z
+  .string()
+  .regex(/^[0-9a-f]{32}$/, "expectedLiveRevision is invalid.");
 
 export const savePresetBodySchema = z
   .object({
     name: z.string().trim().min(1, "Preset name is required.").max(60, "Preset name is too long."),
     overwrite: z.boolean().optional(),
-    expectedActive: expectedActiveSchema.optional(),
+    expectedActive: expectedActiveSchema,
+    expectedLiveRevision: expectedLiveRevisionSchema,
   })
   .strict();
 
 export const switchPresetBodySchema = z
   .object({
-    slug: z.string().trim().min(1, "Preset slug is required.").max(60, "Preset slug is too long."),
+    slug: z.string().min(1, "Preset slug is required.").max(60, "Preset slug is too long."),
     expectedActive: expectedActiveSchema,
+    expectedLiveRevision: expectedLiveRevisionSchema,
   })
   .strict();
 
-export const resetPresetBodySchema = z.object({ expectedActive: expectedActiveSchema }).strict();
+export const resetPresetBodySchema = z
+  .object({
+    expectedActive: expectedActiveSchema,
+    expectedLiveRevision: expectedLiveRevisionSchema,
+  })
+  .strict();
 
 export const presetMutationResponseSchema = z
   .object({

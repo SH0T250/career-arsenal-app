@@ -86,6 +86,15 @@ describe("briefRules", () => {
     expect(sections[0]?.lines).toEqual(["Platform Engineer"]);
   });
 
+  it("hides excluded subsections with italic or triple emphasis", () => {
+    for (const heading of ["### *Stackability*", "### _Stackability_", "### ***Stackability***"]) {
+      const md = ["## Target Archetypes", "- Platform Engineer", heading, "- Hidden bullet"].join(
+        "\n",
+      );
+      expect(briefRules(md)[0]?.lines).toEqual(["Platform Engineer"]);
+    }
+  });
+
   it("drops an unclosed HTML comment through the end of the text", () => {
     const md = ["## Hard DQ", "- No unpaid work", "<!-- unclosed", "comment tail"].join("\n");
     expect(briefRules(md)[0]?.lines).toEqual(["No unpaid work"]);

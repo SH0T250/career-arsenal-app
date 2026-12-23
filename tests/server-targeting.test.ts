@@ -27,10 +27,26 @@ afterEach(async () => {
 async function currentFileState(
   server: RunningServer,
   name: string,
-): Promise<{ expectedActive: string | null; expectedRevision: string }> {
+): Promise<{
+  expectedActive: string | null;
+  expectedRevision: string;
+  expectedGeneration: number;
+}> {
   const res = await fetch(server.url + "/api/presets/file?name=" + encodeURIComponent(name));
   const json = (await res.json()) as ParamFileReadResponse;
-  return { expectedActive: json.active, expectedRevision: json.revision };
+  return {
+    expectedActive: json.active,
+    expectedRevision: json.revision,
+    expectedGeneration: json.generation,
+  };
+}
+
+async function currentPresetState(
+  server: RunningServer,
+): Promise<{ expectedActive: string | null; expectedLiveRevision: string }> {
+  const res = await fetch(server.url + "/api/presets");
+  const json = (await res.json()) as PresetsResponse;
+  return { expectedActive: json.active, expectedLiveRevision: json.liveRevision };
 }
 
 async function startTestServer(): Promise<{ server: RunningServer; dataRoot: string }> {
@@ -107,21 +123,21 @@ describe("targeting HTTP routes", () => {
     const noHeader = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: server.url },
-      body: JSON.stringify({ name: "Blocked" }),
+      body: JSON.stringify({ name: "Blocked", ...(await currentPresetState(server)) }),
     });
     expect(noHeader.status).toBe(403);
 
     const wrongCt = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers: { "Content-Type": "text/plain", "X-Dashboard": "1", Origin: server.url },
-      body: JSON.stringify({ name: "WrongCT" }),
+      body: JSON.stringify({ name: "WrongCT", ...(await currentPresetState(server)) }),
     });
     expect(wrongCt.status).toBe(415);
 
     const extraKey = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "One", extra: true }),
+      body: JSON.stringify({ name: "One", extra: true, ...(await currentPresetState(server)) }),
     });
     expect(extraKey.status).toBe(400);
 
@@ -164,14 +180,14 @@ describe("targeting HTTP routes", () => {
     const saveA = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "Track A" }),
+      body: JSON.stringify({ name: "Track A", ...(await currentPresetState(server)) }),
     });
     expect(saveA.status).toBe(200);
 
     const collideA = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "Track A" }),
+      body: JSON.stringify({ name: "Track A", ...(await currentPresetState(server)) }),
     });
     expect(collideA.status).toBe(409);
 
@@ -189,14 +205,14 @@ describe("targeting HTTP routes", () => {
     const saveB = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "Track B" }),
+      body: JSON.stringify({ name: "Track B", ...(await currentPresetState(server)) }),
     });
     expect(saveB.status).toBe(200);
 
     const swA = await fetch(server.url + "/api/presets/switch", {
       method: "POST",
       headers,
-      body: JSON.stringify({ slug: "track-a", expectedActive: "track-b" }),
+      body: JSON.stringify({ slug: "track-a", ...(await currentPresetState(server)) }),
     });
     expect(swA.status).toBe(200);
 
@@ -210,7 +226,7 @@ describe("targeting HTTP routes", () => {
     const swB = await fetch(server.url + "/api/presets/switch", {
       method: "POST",
       headers,
-      body: JSON.stringify({ slug: "track-b", expectedActive: "track-a" }),
+      body: JSON.stringify({ slug: "track-b", ...(await currentPresetState(server)) }),
     });
     expect(swB.status).toBe(200);
 

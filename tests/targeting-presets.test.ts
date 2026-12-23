@@ -12,6 +12,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   listPresets,
+  paramFileRevision,
+  readTargetingState,
   readParamFile,
   readTargetingParams,
   withWorkspaceLock,
@@ -509,14 +511,20 @@ describe("readTargetingParams", () => {
     writeFileSync(
       journal,
       JSON.stringify({
-        version: 1,
+        version: 2,
+        state: "pending",
         entries: [
           {
             rel: ["modes", "_profile.md"],
             prev: Buffer.from("B-profile", "utf8").toString("base64"),
+            next: "70d949b738b8695ffbe3b89cfed6f00a",
           },
-          { rel: ["modes", "_brief.md"], prev: Buffer.from("B-brief", "utf8").toString("base64") },
-          { rel: ["portals.yml"], prev: null },
+          {
+            rel: ["modes", "_brief.md"],
+            prev: Buffer.from("B-brief", "utf8").toString("base64"),
+            next: "2e518524b2b5331ff9c88b4f510f6299",
+          },
+          { rel: ["portals.yml"], prev: null, next: "cceafffea30b54d38529b49407c8798c" },
         ],
       }),
       "utf8",
@@ -588,7 +596,13 @@ describe("readTargetingParams", () => {
     const journal = join(root, "data", "presets", ".targeting-tx.json");
     writeFileSync(
       journal,
-      JSON.stringify({ version: 1, entries: [{ rel: ["modes", "_profile.md"], prev: "!!!!" }] }),
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        entries: [
+          { rel: ["modes", "_profile.md"], prev: "!!!!", next: "edacf26908bc86df1c25718050f2aacb" },
+        ],
+      }),
       "utf8",
     );
     await expect(listPresetsLocked(root)).rejects.toMatchObject({ code: "rollback_failed" });
@@ -632,15 +646,19 @@ describe("readTargetingParams", () => {
     writeFileSync(
       journal,
       JSON.stringify({
-        version: 1,
+        version: 2,
+        state: "pending",
         entries: [
           {
             rel: ["modes", "_profile.md"],
             prev: Buffer.from("B-profile", "utf8").toString("base64"),
+            next: paramFileRevision(Buffer.from("B-profile")),
           },
           {
             rel: ["modes", "_brief.md"],
             prev: Buffer.from("A-brief", "utf8").toString("base64"),
+            // The test removed the brief directory, so the brief is missing at recovery time.
+            next: paramFileRevision(null),
           },
         ],
       }),
@@ -649,5 +667,150 @@ describe("readTargetingParams", () => {
     expect((await listPresetsLocked(root)).active).toBe("preset-b");
     expect(existsSync(journal)).toBe(false);
     expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+  });
+});
+
+describe("targeting Round 5 hardening", () => {
+  const journalPath = (root: string) => join(root, "data", "presets", ".targeting-tx.json");
+
+  async function twoPresets(): Promise<string> {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Same profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "Same brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "queries: []\n", "utf8");
+    await savePreset(root, "Preset A");
+    await savePreset(root, "Preset B");
+    return root;
+  }
+
+  it("rejects a stale editor draft after switching between presets with identical files", async () => {
+    const root = await twoPresets();
+    await switchPreset(root, "preset-a");
+    const loaded = await readParamFile(root, "modes/_profile.md");
+    await switchPreset(root, "preset-b");
+    const after = await readParamFile(root, "modes/_profile.md");
+    expect(after.revision).toBe(loaded.revision);
+    expect(after.generation).toBe(loaded.generation + 1);
+    await expect(
+      writeParamFile(root, "modes/_profile.md", "Stale A draft", {
+        expected: {
+          expectedActive: loaded.active,
+          expectedRevision: loaded.revision,
+          expectedGeneration: loaded.generation,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Same profile");
+  });
+
+  it("keeps the generation unchanged when saving a preset so dirty drafts stay saveable", async () => {
+    const root = await twoPresets();
+    const loaded = await readParamFile(root, "modes/_profile.md");
+    await savePreset(root, "Preset C");
+    const saved = await writeParamFile(root, "modes/_profile.md", "Draft", {
+      expected: {
+        expectedActive: loaded.active,
+        expectedRevision: loaded.revision,
+        expectedGeneration: loaded.generation,
+      },
+    });
+    expect(saved.generation).toBe(loaded.generation);
+  });
+
+  it("rejects reset when live files changed inside the same active preset", async () => {
+    const root = await twoPresets();
+    const state = await withWorkspaceLock(root, () => readTargetingState(root));
+    await writeParamFile(root, "modes/_brief.md", "Edited elsewhere");
+    await expect(
+      resetPreset(root, {
+        expectedActive: state.active,
+        expectedLiveRevision: state.liveRevision,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "live_files_changed" });
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("Edited elsewhere");
+  });
+
+  it("rejects a save bound to a different active preset even without overwrite", async () => {
+    const root = await twoPresets();
+    await expect(
+      savePreset(root, "Preset D", { expectedActive: "preset-a" }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+  });
+
+  it("rejects padded switch identifiers", async () => {
+    const root = await twoPresets();
+    await expect(switchPreset(root, " preset-a ")).rejects.toMatchObject({
+      status: 404,
+      code: "preset_not_found",
+    });
+  });
+
+  it("does not restore a pending journal over edits made after a crash", async () => {
+    const root = await twoPresets();
+    writeFileSync(
+      journalPath(root),
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        entries: [
+          {
+            rel: ["modes", "_profile.md"],
+            prev: Buffer.from("Old profile").toString("base64"),
+            next: paramFileRevision(Buffer.from("Same profile")),
+          },
+        ],
+      }),
+    );
+    writeFileSync(join(root, "modes", "_profile.md"), "Edited after crash", "utf8");
+    await expect(listPresetsLocked(root)).rejects.toMatchObject({ code: "rollback_failed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Edited after crash");
+    expect(existsSync(journalPath(root))).toBe(true);
+  });
+
+  it("only removes a committed journal without undoing the committed change", async () => {
+    const root = await twoPresets();
+    writeFileSync(
+      journalPath(root),
+      JSON.stringify({
+        version: 2,
+        state: "committed",
+        entries: [
+          {
+            rel: ["modes", "_profile.md"],
+            prev: Buffer.from("Old profile").toString("base64"),
+            next: paramFileRevision(Buffer.from("Same profile")),
+          },
+        ],
+      }),
+    );
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Same profile");
+    expect(existsSync(journalPath(root))).toBe(false);
+  });
+
+  it("rejects journal paths whose components are joined into one string before changing files", async () => {
+    const root = await twoPresets();
+    writeFileSync(
+      journalPath(root),
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        entries: [
+          {
+            rel: ["portals.yml"],
+            prev: Buffer.from("queries: []\n").toString("base64"),
+            next: paramFileRevision(Buffer.from("queries: []\n")),
+          },
+          {
+            rel: ["modes/_brief.md"],
+            prev: null,
+            next: paramFileRevision(null),
+          },
+        ],
+      }),
+    );
+    await expect(listPresetsLocked(root)).rejects.toMatchObject({ code: "rollback_failed" });
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("queries: []\n");
+    expect(existsSync(journalPath(root))).toBe(true);
   });
 });

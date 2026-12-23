@@ -15,7 +15,9 @@ describe("createParamsEditor", () => {
     };
     const load = vi.fn(async (name: string) => {
       const content = files[name];
-      return content === undefined ? null : { content, active: null, revision: "0".repeat(32) };
+      return content === undefined
+        ? null
+        : { content, active: null, revision: "0".repeat(32), generation: 0 };
     });
     const confirm = vi.fn(() => false);
 

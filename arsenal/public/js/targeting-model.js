@@ -49,7 +49,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  * can never pair one file's text with another response's baseline.
  *
  * @param {{
- *   load: (name: ParamFileName) => Promise<{ content: string, active: string | null, revision: string } | null>,
+ *   load: (name: ParamFileName) => Promise<{ content: string, active: string | null, revision: string, generation: number } | null>,
  *   confirm: (message: string) => boolean,
  * }} deps
  */
@@ -59,7 +59,7 @@ export function createParamsEditor({ load, confirm }) {
   let dirty = false;
   let switchSeq = 0;
   let pendingLoads = 0;
-  /** @type {{ active: string | null, revision: string } | null} */
+  /** @type {{ active: string | null, revision: string, generation: number } | null} */
   let baseline = null;
 
   return {
@@ -78,14 +78,14 @@ export function createParamsEditor({ load, confirm }) {
      * @param {string} revision
      */
     setRevision(revision) {
-      if (baseline) baseline = { active: baseline.active, revision };
+      if (baseline) baseline = { ...baseline, revision };
     },
     /**
      * Follows this tab's own preset save, which changes the active preset but not file bytes.
      * @param {string | null} active
      */
     setActive(active) {
-      if (baseline) baseline = { active, revision: baseline.revision };
+      if (baseline) baseline = { ...baseline, active };
     },
     markDirty() {
       if (loaded !== null) dirty = true;
@@ -132,7 +132,10 @@ export function createParamsEditor({ load, confirm }) {
         return { switched: false, stale: true, name: loaded };
       }
       loaded = result === null ? null : name;
-      baseline = result === null ? null : { active: result.active, revision: result.revision };
+      baseline =
+        result === null
+          ? null
+          : { active: result.active, revision: result.revision, generation: result.generation };
       dirty = false;
       return { switched: true, name: loaded, content: result === null ? null : result.content };
     },

@@ -33,8 +33,8 @@ const WINDOWS_RESERVED_NAMES = new Set([
   "prn",
   "aux",
   "nul",
-  ...Array.from({ length: 9 }, (_, i) => "com" + String(i + 1)),
-  ...Array.from({ length: 9 }, (_, i) => "lpt" + String(i + 1)),
+  ...Array.from({ length: 10 }, (_, i) => "com" + String(i)),
+  ...Array.from({ length: 10 }, (_, i) => "lpt" + String(i)),
 ]);
 const VISIBLE_HISTORY_LIMIT = 5;
 const MAX_MANIFEST_BYTES = 256_000;
@@ -63,6 +63,13 @@ interface PresetManifest {
   active: string | null;
   presets: Record<string, PresetManifestEntry>;
   history: PresetHistoryEntry[];
+  /**
+   * Counts completed switches and resets. Unlike the active slug or file bytes, it
+   * always changes when the live files are swapped, even between presets whose
+   * files are identical, so a stale editor draft can be detected. Saving a preset
+   * (Save As or overwrite) leaves the live files alone and keeps it unchanged.
+   */
+  generation: number;
 }
 
 export interface PresetListResult {
@@ -413,7 +420,7 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
     MAX_MANIFEST_BYTES,
   );
   if (buf === null) {
-    return { active: null, presets: {}, history: [] };
+    return { active: null, presets: {}, history: [], generation: 0 };
   }
 
   let parsed: unknown;
@@ -444,6 +451,9 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
     for (const [rawSlug, entry] of Object.entries(obj.presets as Record<string, unknown>)) {
       const slug = slugifyPresetName(rawSlug);
       if (!slug || slug !== rawSlug) throw corruptManifest("has an invalid preset id.");
+      if (WINDOWS_RESERVED_NAMES.has(slug)) {
+        throw corruptManifest('uses the reserved Windows name "' + rawSlug + '" as a preset id.');
+      }
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         throw corruptManifest('has an invalid entry for preset "' + rawSlug + '".');
       }
@@ -494,10 +504,23 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
     }
   }
 
+  let generation = 0;
+  if (obj.generation !== undefined) {
+    if (
+      typeof obj.generation !== "number" ||
+      !Number.isSafeInteger(obj.generation) ||
+      obj.generation < 0
+    ) {
+      throw corruptManifest("has an invalid generation counter.");
+    }
+    generation = obj.generation;
+  }
+
   return {
     active,
     presets: { ...presets },
     history: history.slice(-MAX_HISTORY_ON_DISK),
+    generation,
   };
 }
 
@@ -517,7 +540,11 @@ const MAX_JOURNAL_BYTES = 16_000_000;
 interface JournalEntry {
   rel: string[];
   prev: string | null;
+  /** Revision of the bytes the transaction intended to leave at this path. */
+  next: string;
 }
+
+type JournalState = "pending" | "committed";
 
 function rollbackFailedError(): TargetingError {
   return new TargetingError(
@@ -527,19 +554,39 @@ function rollbackFailedError(): TargetingError {
   );
 }
 
+function journalConflictError(): TargetingError {
+  return new TargetingError(
+    500,
+    "rollback_failed",
+    "The targeting recovery journal data/presets/.targeting-tx.json was kept because some preset files were changed outside the app after the interrupted change. Nothing was restored over those edits. Compare the journal with the preset files, keep the version you want, then move the journal aside.",
+  );
+}
+
+const LIVE_FILE_RELS: readonly (readonly string[])[] = PRESET_FILES.map((file) => file.split("/"));
+
+function sameRel(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((part, i) => part === b[i]);
+}
+
+function isLiveRel(rel: readonly string[]): boolean {
+  return LIVE_FILE_RELS.some((live) => sameRel(live, rel));
+}
+
+/** Accepts only exact path component arrays, never a single component containing slashes. */
 function allowedJournalRel(rel: unknown): rel is string[] {
   if (!Array.isArray(rel) || !rel.every((part) => typeof part === "string")) return false;
-  const joined = rel.join("/");
-  if ((PRESET_FILES as readonly string[]).includes(joined)) return true;
-  if (joined === "data/presets/presets.json") return true;
+  const parts = rel as string[];
+  if (LIVE_FILE_RELS.some((live) => sameRel(live, parts))) return true;
+  if (sameRel(parts, ["data", "presets", "presets.json"])) return true;
   return (
-    rel.length === 4 &&
-    rel[0] === "data" &&
-    rel[1] === "presets" &&
-    typeof rel[2] === "string" &&
-    slugifyPresetName(rel[2]) === rel[2] &&
-    rel[2].length > 0 &&
-    PRESET_FILES.some((file) => basename(file) === rel[3])
+    parts.length === 4 &&
+    parts[0] === "data" &&
+    parts[1] === "presets" &&
+    typeof parts[2] === "string" &&
+    parts[2].length > 0 &&
+    slugifyPresetName(parts[2]) === parts[2] &&
+    !WINDOWS_RESERVED_NAMES.has(parts[2]) &&
+    PRESET_FILES.some((file) => basename(file) === parts[3])
   );
 }
 
@@ -552,26 +599,65 @@ async function relFromRoot(dataRoot: string, targetPath: string): Promise<string
   return rel;
 }
 
+function contentRevision(buf: Buffer | null): string {
+  const hash = createHash("sha256");
+  hash.update(buf === null ? "missing\0" : "present\0");
+  if (buf !== null) hash.update(buf);
+  return hash.digest("hex").slice(0, 32);
+}
+
+async function readJournalTarget(dataRoot: string, rel: readonly string[]): Promise<Buffer | null> {
+  const limit = sameRel(rel, ["data", "presets", "presets.json"])
+    ? MAX_MANIFEST_BYTES
+    : MAX_PARAM_FILE_BYTES;
+  return readConfinedBufferBounded(dataRoot, rel, limit);
+}
+
+function bytesEqual(a: Buffer | null, b: Buffer | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.equals(b);
+}
+
+/**
+ * Restores journaled previous bytes, but only where the file still holds what the
+ * transaction wrote. A file that already holds its previous bytes is left alone,
+ * and a file holding anything else was edited outside the transaction: it is never
+ * overwritten and the caller keeps the journal. Every target is checked before any
+ * file is modified, so a conflict never leaves a partial restore.
+ */
 async function restoreJournalEntries(
   dataRoot: string,
   entries: readonly JournalEntry[],
-): Promise<boolean> {
+): Promise<"restored" | "conflict" | "failed"> {
+  const plan: { entry: JournalEntry; prev: Buffer | null }[] = [];
+  try {
+    for (const entry of entries) {
+      const prev = entry.prev === null ? null : Buffer.from(entry.prev, "base64");
+      const current = await readJournalTarget(dataRoot, entry.rel);
+      const currentRev = contentRevision(current);
+      if (bytesEqual(current, prev)) continue;
+      if (currentRev !== entry.next) return "conflict";
+      plan.push({ entry, prev });
+    }
+  } catch {
+    return "failed";
+  }
   let ok = true;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    if (!entry) continue;
+  for (let i = plan.length - 1; i >= 0; i -= 1) {
+    const item = plan[i];
+    if (!item) continue;
     try {
-      const target = await assertSafeTargetPath(dataRoot, entry.rel);
-      if (entry.prev === null) {
+      const target = await assertSafeTargetPath(dataRoot, item.entry.rel);
+      if (item.prev === null) {
         await removeFileIfPresent(target);
       } else {
-        await atomicWriteBuffer(target, Buffer.from(entry.prev, "base64"));
+        await atomicWriteBuffer(target, item.prev);
       }
     } catch {
       ok = false;
     }
   }
-  return ok;
+  return ok ? "restored" : "failed";
 }
 
 async function removeJournal(dataRoot: string): Promise<void> {
@@ -579,11 +665,20 @@ async function removeJournal(dataRoot: string): Promise<void> {
   await removeFileIfPresent(journal);
 }
 
-/**
- * Recovers an interrupted preset transaction left by a failed rollback or a crash.
- * Runs under the workspace locks before every targeting read or mutation.
- */
+async function writeJournal(
+  dataRoot: string,
+  state: JournalState,
+  entries: readonly JournalEntry[],
+): Promise<void> {
+  const journalPath = await assertSafeTargetPath(dataRoot, TX_JOURNAL_REL);
+  await atomicWriteBuffer(
+    journalPath,
+    Buffer.from(JSON.stringify({ version: 2, state, entries }) + "\n", "utf8"),
+  );
+}
+
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const REVISION_RE = /^[0-9a-f]{32}$/;
 
 function decodeCanonicalBase64(value: string): Buffer | null {
   if (!BASE64_RE.test(value)) return null;
@@ -591,6 +686,10 @@ function decodeCanonicalBase64(value: string): Buffer | null {
   return buf.toString("base64") === value ? buf : null;
 }
 
+/**
+ * Recovers an interrupted preset transaction left by a failed rollback or a crash.
+ * Runs under the workspace locks before every targeting read or mutation.
+ */
 async function recoverInterruptedTransaction(dataRoot: string, engineDir?: string): Promise<void> {
   let buf: Buffer | null;
   try {
@@ -600,6 +699,13 @@ async function recoverInterruptedTransaction(dataRoot: string, engineDir?: strin
     // A symlinked data folder is refused by targeting itself; read-only callers such as
     // GET /api/profile must not fail just because recovery cannot inspect the journal.
     if (error instanceof TargetingError && error.code === "symlink_blocked") return;
+    if (error instanceof TargetingError && error.code === "file_too_large") {
+      throw new TargetingError(
+        500,
+        "rollback_failed",
+        "The targeting recovery journal data/presets/.targeting-tx.json is too large to be valid. Inspect it and the preset files before continuing.",
+      );
+    }
     throw error;
   }
   if (buf === null) return;
@@ -611,17 +717,28 @@ async function recoverInterruptedTransaction(dataRoot: string, engineDir?: strin
     throw error;
   }
   let entries: JournalEntry[];
+  let state: JournalState;
   try {
-    const parsed = JSON.parse(buf.toString("utf8")) as { version?: unknown; entries?: unknown };
-    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("bad journal");
+    const parsed = JSON.parse(buf.toString("utf8")) as {
+      version?: unknown;
+      state?: unknown;
+      entries?: unknown;
+    };
+    if (parsed.version !== 2 || !Array.isArray(parsed.entries)) throw new Error("bad journal");
+    if (parsed.state !== "pending" && parsed.state !== "committed") {
+      throw new Error("bad journal state");
+    }
+    state = parsed.state;
     const seen = new Set<string>();
     entries = parsed.entries.map((item: unknown) => {
-      const rec = item as { rel?: unknown; prev?: unknown };
+      const rec = item as { rel?: unknown; prev?: unknown; next?: unknown };
       if (
         !rec ||
         typeof rec !== "object" ||
         !allowedJournalRel(rec.rel) ||
-        !(rec.prev === null || typeof rec.prev === "string")
+        !(rec.prev === null || typeof rec.prev === "string") ||
+        typeof rec.next !== "string" ||
+        !REVISION_RE.test(rec.next)
       ) {
         throw new Error("bad journal entry");
       }
@@ -634,7 +751,7 @@ async function recoverInterruptedTransaction(dataRoot: string, engineDir?: strin
           key === "data/presets/presets.json" ? MAX_MANIFEST_BYTES : MAX_PARAM_FILE_BYTES;
         if (decoded === null || decoded.byteLength > limit) throw new Error("bad journal backup");
       }
-      return { rel: rec.rel, prev: rec.prev };
+      return { rel: rec.rel, prev: rec.prev, next: rec.next };
     });
   } catch {
     throw new TargetingError(
@@ -643,17 +760,25 @@ async function recoverInterruptedTransaction(dataRoot: string, engineDir?: strin
       "The targeting recovery journal data/presets/.targeting-tx.json is unreadable. Inspect it and the preset files before continuing.",
     );
   }
-  if (!(await restoreJournalEntries(dataRoot, entries))) throw rollbackFailedError();
+  // A committed journal only needs removal; its transaction finished successfully.
+  if (state === "pending") {
+    const outcome = await restoreJournalEntries(dataRoot, entries);
+    if (outcome === "conflict") throw journalConflictError();
+    if (outcome !== "restored") throw rollbackFailedError();
+  }
   await removeJournal(dataRoot);
 }
 
 /**
  * Applies a batch of file updates (writes and deletions) with full reverse-order
  * rollback if any step fails. Before touching anything, the previous bytes of every
- * target are written to a recovery journal. The journal is removed after success or
- * a complete rollback; if rollback fails, it stays on disk, a distinct
- * rollback_failed error is raised, and every later targeting operation retries
- * recovery before proceeding.
+ * target are written to a recovery journal together with the revision of the bytes
+ * the transaction intends to leave there. Immediately before each live file is
+ * replaced or deleted, it is re-read and compared with its planned previous bytes,
+ * so an outside edit made during the transaction aborts it with 409 instead of
+ * being lost. The journal is marked committed after success and then removed; if
+ * rollback fails, it stays on disk, a distinct rollback_failed error is raised, and
+ * every later targeting operation retries recovery before proceeding.
  */
 async function applyTransactionalChanges(
   dataRoot: string,
@@ -665,17 +790,19 @@ async function applyTransactionalChanges(
     entries.push({
       rel: await relFromRoot(dataRoot, change.targetPath),
       prev: change.prevBytes === null ? null : change.prevBytes.toString("base64"),
+      next: contentRevision(change.nextBytes),
     });
   }
-  const journalPath = await assertSafeTargetPath(dataRoot, TX_JOURNAL_REL);
-  await atomicWriteBuffer(
-    journalPath,
-    Buffer.from(JSON.stringify({ version: 1, entries }) + "\n", "utf8"),
-  );
+  await writeJournal(dataRoot, "pending", entries);
 
   const applied: PlannedFileChange[] = [];
   try {
-    for (const change of changes) {
+    for (const [index, change] of changes.entries()) {
+      const entry = entries[index];
+      if (entry && isLiveRel(entry.rel)) {
+        const current = await readJournalTarget(dataRoot, entry.rel);
+        if (!bytesEqual(current, change.prevBytes)) throw liveFilesChangedError();
+      }
       if (change.nextBytes === null) {
         await ops.removeFile(change.targetPath);
       } else {
@@ -689,6 +816,14 @@ async function applyTransactionalChanges(
       const prev = applied[i];
       if (!prev) continue;
       try {
+        const rel = await relFromRoot(dataRoot, prev.targetPath);
+        const current = await readJournalTarget(dataRoot, rel);
+        if (bytesEqual(current, prev.prevBytes)) continue;
+        // Never roll back over bytes this transaction did not write.
+        if (!bytesEqual(current, prev.nextBytes)) {
+          rolledBack = false;
+          continue;
+        }
         if (prev.prevBytes === null) {
           await ops.removeFile(prev.targetPath);
         } else {
@@ -698,15 +833,35 @@ async function applyTransactionalChanges(
         rolledBack = false;
       }
     }
+    if (rolledBack) {
+      // Confirm every journaled path is back to its previous bytes, including paths the
+      // failed step may have damaged without being recorded as applied.
+      try {
+        for (const entry of entries) {
+          const prev = entry.prev === null ? null : Buffer.from(entry.prev, "base64");
+          if (!bytesEqual(await readJournalTarget(dataRoot, entry.rel), prev)) rolledBack = false;
+        }
+      } catch {
+        rolledBack = false;
+      }
+    }
     if (!rolledBack) {
       // Fall back to the journal with the default file operations.
-      rolledBack = await restoreJournalEntries(dataRoot, entries);
+      rolledBack = (await restoreJournalEntries(dataRoot, entries)) === "restored";
     }
     if (!rolledBack) throw rollbackFailedError();
     await removeJournal(dataRoot);
     throw error;
   }
-  await removeJournal(dataRoot);
+  // Mark the transaction committed before removing the journal, so a failed removal
+  // never makes the next recovery undo a change that already succeeded.
+  try {
+    await writeJournal(dataRoot, "committed", entries);
+  } catch {
+    // The pending journal remains; recovery will roll the change back consistently.
+    throw rollbackFailedError();
+  }
+  await removeJournal(dataRoot).catch(() => undefined);
 }
 
 type LiveBaseline = (Buffer | null)[];
@@ -870,6 +1025,7 @@ export async function savePreset(
     ops?: FileWriteOps;
     engineDir?: string;
     expectedActive?: string | null;
+    expectedLiveRevision?: string;
   } = {},
 ): Promise<PresetMutationResult> {
   const now = options.now ?? new Date();
@@ -898,17 +1054,13 @@ export async function savePreset(
       }
       // Validate manifest BEFORE copying any snapshot files.
       const manifest = await readManifest(dataRoot);
-      // An overwrite confirmation is bound to the preset that was active when it was shown,
-      // so confirming later cannot snapshot a different preset's live files over this one.
-      if (
-        overwrite &&
-        options.expectedActive !== undefined &&
-        options.expectedActive !== manifest.active
-      ) {
+      // Every save is bound to the preset that was active when the page showed it, so a
+      // stale tab cannot snapshot another preset's live files under a new or existing name.
+      if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
         throw new TargetingError(
           409,
           "preset_changed",
-          "The active preset changed before the overwrite was confirmed. Nothing was changed; review the presets and try again.",
+          "The active preset changed since this page loaded. Nothing was changed; review the presets and try again.",
         );
       }
       if (Object.prototype.hasOwnProperty.call(manifest.presets, slug) && !overwrite) {
@@ -949,6 +1101,12 @@ export async function savePreset(
       await mkdir(presetFolder, { recursive: true });
       try {
         const baseline = await readLiveFiles(dataRoot);
+        if (
+          options.expectedLiveRevision !== undefined &&
+          options.expectedLiveRevision !== liveFilesRevision(baseline)
+        ) {
+          throw liveFilesChangedError();
+        }
         const { changes: snapChanges, presentFiles } = await planSnapshotChanges(
           dataRoot,
           slug,
@@ -962,6 +1120,7 @@ export async function savePreset(
             [slug]: { name: trimmed, saved: now.toISOString(), files: presentFiles },
           },
           history: manifest.history,
+          generation: manifest.generation,
         };
         const manifestChange = await planManifestChange(dataRoot, nextManifest);
         await assertLiveBaselineUnchanged(dataRoot, baseline);
@@ -995,6 +1154,7 @@ export async function switchPreset(
     ops?: FileWriteOps;
     engineDir?: string;
     expectedActive?: string | null;
+    expectedLiveRevision?: string;
   } = {},
 ): Promise<PresetMutationResult> {
   const now = options.now ?? new Date();
@@ -1004,8 +1164,9 @@ export async function switchPreset(
     dataRoot,
     async () => {
       await assertTargetingWritable(dataRoot, options.engineDir);
-      // Switch targets are canonical slugs; never normalize, so "__proto__" cannot become "proto".
-      const slug = rawSlug.trim();
+      // Switch targets are canonical slugs; never normalize or trim, so "__proto__" cannot
+      // become "proto" and a padded id cannot resolve to an existing preset.
+      const slug = rawSlug;
       const manifest = await readManifest(dataRoot);
       const targetEntry =
         slug && slugifyPresetName(slug) === slug && Object.hasOwn(manifest.presets, slug)
@@ -1030,6 +1191,12 @@ export async function switchPreset(
       }
 
       const baseline = await readLiveFiles(dataRoot);
+      if (
+        options.expectedLiveRevision !== undefined &&
+        options.expectedLiveRevision !== liveFilesRevision(baseline)
+      ) {
+        throw liveFilesChangedError();
+      }
 
       const iso = now.toISOString();
       const allChanges: PlannedFileChange[] = [];
@@ -1064,6 +1231,7 @@ export async function switchPreset(
         active: slug,
         presets: nextPresets,
         history: [...manifest.history, { slug, at: iso }].slice(-MAX_HISTORY_ON_DISK),
+        generation: manifest.generation + 1,
       };
       allChanges.push(await planManifestChange(dataRoot, nextManifest));
 
@@ -1078,7 +1246,12 @@ export async function switchPreset(
 /** Discards live edits by transactionally re-applying the active preset's saved snapshot files. */
 export async function resetPreset(
   dataRoot: string,
-  options: { ops?: FileWriteOps; engineDir?: string; expectedActive?: string | null } = {},
+  options: {
+    ops?: FileWriteOps;
+    engineDir?: string;
+    expectedActive?: string | null;
+    expectedLiveRevision?: string;
+  } = {},
 ): Promise<PresetMutationResult> {
   const ops = options.ops ?? DEFAULT_FILE_OPS;
   return withWorkspaceLock(
@@ -1102,14 +1275,26 @@ export async function resetPreset(
         throw new TargetingError(400, "no_active_preset", "No active preset saved yet.");
       }
       const baseline = await readLiveFiles(dataRoot);
+      // Reset is bound to the live files shown when the confirmation opened, so an edit
+      // saved from another tab in the same preset is never discarded silently.
+      if (
+        options.expectedLiveRevision !== undefined &&
+        options.expectedLiveRevision !== liveFilesRevision(baseline)
+      ) {
+        throw liveFilesChangedError();
+      }
       const restoreChanges = await planRestoreChanges(
         dataRoot,
         activeSlug,
         activeEntry.files,
         baseline,
       );
-      await assertLiveBaselineUnchanged(dataRoot, baseline);
-      await applyTransactionalChanges(dataRoot, restoreChanges, ops);
+      if (!sameBaseline(baseline, await readLiveFiles(dataRoot))) throw liveFilesChangedError();
+      const manifestChange = await planManifestChange(dataRoot, {
+        ...manifest,
+        generation: manifest.generation + 1,
+      });
+      await applyTransactionalChanges(dataRoot, [...restoreChanges, manifestChange], ops);
       return { ok: true, slug: activeSlug };
     },
     options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
@@ -1124,12 +1309,34 @@ export function paramFileRevision(buf: Buffer | null): string {
   return hash.digest("hex").slice(0, 32);
 }
 
+/** Revision token covering the presence and bytes of all three live targeting files. */
+export function liveFilesRevision(baseline: readonly (Buffer | null)[]): string {
+  const hash = createHash("sha256");
+  for (const [index, rel] of PRESET_FILES.entries()) {
+    hash.update(rel + "\0" + paramFileRevision(baseline[index] ?? null) + "\0");
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
+/** Reads the active preset, generation, and live-file revision the page uses for conflict checks. */
+export async function readTargetingState(
+  dataRoot: string,
+): Promise<{ active: string | null; generation: number; liveRevision: string }> {
+  const manifest = await readManifest(dataRoot);
+  return {
+    active: manifest.active,
+    generation: manifest.generation,
+    liveRevision: liveFilesRevision(await readLiveFiles(dataRoot)),
+  };
+}
+
 export interface ParamFileReadResult {
   name: PresetFileName;
   content: string;
   exists: boolean;
   active: string | null;
   revision: string;
+  generation: number;
 }
 
 /**
@@ -1152,6 +1359,7 @@ export async function readParamFile(
     exists: buf !== null,
     active: manifest.active,
     revision: paramFileRevision(buf),
+    generation: manifest.generation,
   };
 }
 
@@ -1159,6 +1367,7 @@ export async function readParamFile(
 export interface ParamFileExpectation {
   expectedActive: string | null;
   expectedRevision: string;
+  expectedGeneration?: number;
 }
 
 /**
@@ -1172,7 +1381,7 @@ export async function writeParamFile(
   name: PresetFileName,
   content: string,
   options: { engineDir?: string; expected?: ParamFileExpectation } = {},
-): Promise<{ name: PresetFileName; active: string | null; revision: string }> {
+): Promise<{ name: PresetFileName; active: string | null; revision: string; generation: number }> {
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > MAX_PARAM_FILE_BYTES) {
     throw new TargetingError(400, "content_too_large", "Content must be a string under 500 KB.");
@@ -1189,9 +1398,23 @@ export async function writeParamFile(
       );
       const expected = options.expected;
       if (expected) {
+        // The generation changes on every switch or reset, so a stale draft is refused even
+        // when two presets hold identical bytes. Saving a preset elsewhere keeps the
+        // generation, so it does not block a dirty draft.
+        if (
+          expected.expectedGeneration !== undefined &&
+          expected.expectedGeneration !== manifest.generation
+        ) {
+          throw new TargetingError(
+            409,
+            "preset_changed",
+            "The active preset was switched or reset since this file was loaded. Your edits are kept; reload the file to see the current version before saving.",
+          );
+        }
         // The active preset only matters when the file content also changed; saving a
         // preset elsewhere changes the active slug without touching the live files.
         if (
+          expected.expectedGeneration === undefined &&
           expected.expectedActive !== manifest.active &&
           expected.expectedRevision !== paramFileRevision(current)
         ) {
@@ -1212,7 +1435,12 @@ export async function writeParamFile(
       }
       const target = await assertSafeTargetPath(dataRoot, splitPresetFile(name));
       await atomicWriteBuffer(target, bytes);
-      return { name, active: manifest.active, revision: paramFileRevision(bytes) };
+      return {
+        name,
+        active: manifest.active,
+        revision: paramFileRevision(bytes),
+        generation: manifest.generation,
+      };
     },
     options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
   );

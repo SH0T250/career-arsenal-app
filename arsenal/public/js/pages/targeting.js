@@ -54,6 +54,8 @@ import {
  * @property {string | null} active
  * @property {PresetSummary[]} presets
  * @property {PresetHistoryEntry[]} history
+ * @property {number} generation
+ * @property {string} liveRevision
  * @property {TargetingParams | null} params
  * @property {string | null} paramsError
  */
@@ -246,6 +248,13 @@ export function mountTargeting(doc) {
     return presetsData && presetsData.ok === true ? (presetsData.active ?? null) : null;
   }
 
+  /** Live-file revision shown with the summary, or null when the summary is not loaded. */
+  function shownLiveRevision() {
+    return presetsData && presetsData.ok === true && typeof presetsData.liveRevision === "string"
+      ? presetsData.liveRevision
+      : null;
+  }
+
   function isLocked() {
     return busy || editorSaving || editor.isSwitchPending();
   }
@@ -265,14 +274,15 @@ export function mountTargeting(doc) {
           return null;
         }
         const json =
-          /** @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown }} */ (
-            await res.json()
-          );
+          /**
+           * @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown, generation?: unknown }}
+           */ (await res.json());
         if (
           !json ||
           json.ok !== true ||
           typeof json.content !== "string" ||
           typeof json.revision !== "string" ||
+          typeof json.generation !== "number" ||
           !(json.active === null || typeof json.active === "string")
         ) {
           editorLoadError = "Server returned an unexpected file response.";
@@ -282,6 +292,7 @@ export function mountTargeting(doc) {
           content: json.content,
           active: /** @type {string | null} */ (json.active),
           revision: json.revision,
+          generation: json.generation,
         };
       } catch {
         editorLoadError = "Could not reach the server to load " + name + ".";
@@ -511,6 +522,7 @@ export function mountTargeting(doc) {
           content,
           expectedActive: baseline.active,
           expectedRevision: baseline.revision,
+          expectedGeneration: baseline.generation,
         }),
       });
       if (!res.ok) {
@@ -542,6 +554,13 @@ export function mountTargeting(doc) {
   async function handleSavePreset(name) {
     const trimmed = name.trim();
     if (!trimmed || isLocked()) return;
+    // Bind the save (and any overwrite confirmation) to what this page shows before any await.
+    const expectedActive = shownActive();
+    const expectedLiveRevision = shownLiveRevision();
+    if (expectedLiveRevision === null) {
+      showToast("Reload the Targeting page before saving a preset.", false);
+      return;
+    }
     if (editor.dirty) {
       const saveFirst = win.confirm(
         "You have unsaved edits in the editor. Save the file first before snapshotting this preset?",
@@ -554,9 +573,6 @@ export function mountTargeting(doc) {
     syncEditorChrome();
     renderSummary();
     try {
-      // Bind the save (and any overwrite confirmation) to the active preset shown now.
-      const expectedActive =
-        presetsData && presetsData.ok === true ? (presetsData.active ?? null) : null;
       /** @param {boolean} overwrite */
       const submitSave = (overwrite) =>
         win.fetch("/api/presets/save", {
@@ -564,13 +580,20 @@ export function mountTargeting(doc) {
           headers: WRITE_HEADERS,
           body: JSON.stringify(
             overwrite
-              ? { name: trimmed, overwrite: true, expectedActive }
-              : { name: trimmed, expectedActive },
+              ? { name: trimmed, overwrite: true, expectedActive, expectedLiveRevision }
+              : { name: trimmed, expectedActive, expectedLiveRevision },
           ),
         });
 
       let res = await submitSave(false);
       if (res.status === 409) {
+        const conflict = await readErrorInfo(res, "Could not save preset.");
+        // Only a name collision offers overwrite; other conflicts show their real reason.
+        if (conflict.code !== "preset_exists") {
+          showToast(conflict.message, false);
+          await loadSummaryAndRules();
+          return;
+        }
         const proceed = win.confirm(
           'A preset matching "' + trimmed + '" already exists. Overwrite that preset?',
         );
@@ -580,6 +603,7 @@ export function mountTargeting(doc) {
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not save preset.");
         showToast(info.message, false);
+        await loadSummaryAndRules();
         return;
       }
       // Saving a preset activates it without changing the live files, so the editor's
@@ -608,6 +632,12 @@ export function mountTargeting(doc) {
    */
   async function handleSwitchPreset(slug, displayName) {
     if (isLocked()) return;
+    const expectedActive = shownActive();
+    const expectedLiveRevision = shownLiveRevision();
+    if (expectedLiveRevision === null) {
+      showToast("Reload the Targeting page before switching presets.", false);
+      return;
+    }
     if (editor.dirty && !win.confirm("Discard unsaved editor edits and switch preset?")) return;
     busy = true;
     syncEditorChrome();
@@ -616,7 +646,7 @@ export function mountTargeting(doc) {
       const res = await win.fetch("/api/presets/switch", {
         method: "POST",
         headers: WRITE_HEADERS,
-        body: JSON.stringify({ slug, expectedActive: shownActive() }),
+        body: JSON.stringify({ slug, expectedActive, expectedLiveRevision }),
       });
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not switch preset.");
@@ -640,6 +670,12 @@ export function mountTargeting(doc) {
 
   async function handleResetPreset() {
     if (isLocked()) return;
+    const expectedActive = shownActive();
+    const expectedLiveRevision = shownLiveRevision();
+    if (expectedLiveRevision === null) {
+      showToast("Reload the Targeting page before resetting.", false);
+      return;
+    }
     const promptMsg = editor.dirty
       ? "Discard unsaved editor edits and reset the live targeting files back to the active preset?"
       : "Reset the live targeting files back to the active preset?";
@@ -651,7 +687,7 @@ export function mountTargeting(doc) {
       const res = await win.fetch("/api/presets/reset", {
         method: "POST",
         headers: WRITE_HEADERS,
-        body: JSON.stringify({ expectedActive: shownActive() }),
+        body: JSON.stringify({ expectedActive, expectedLiveRevision }),
       });
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not reset to the active preset.");
@@ -878,7 +914,7 @@ export function mountTargeting(doc) {
         doc,
         "div",
         "tg-sel-sub",
-        "Search queries on (" + fmt(params ? params.queries.length : 0) + ")",
+        "Search queries on (" + (params ? fmt(params.queries.length) : "Unavailable") + ")",
       ),
     );
     const queryChips = el(doc, "div", "tg-chips");
@@ -889,7 +925,7 @@ export function mountTargeting(doc) {
         queryChips.append(chip);
       }
     } else {
-      queryChips.append(el(doc, "span", "tg-chip tg-chip-ghost", "None"));
+      queryChips.append(el(doc, "span", "tg-chip tg-chip-ghost", params ? "None" : "Unavailable"));
     }
     queriesPanel.append(queryChips);
     summaryHost.append(queriesPanel);

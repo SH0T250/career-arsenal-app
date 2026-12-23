@@ -26,7 +26,7 @@ const EXCLUDED_HEADING_TEXT_RE = /^stackability\b/i;
 
 function plainMarkdown(value: string): string {
   return String(value)
-    .replace(/\*\*|__|`/g, "")
+    .replace(/\*+|__+|_|`/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .trim();
 }

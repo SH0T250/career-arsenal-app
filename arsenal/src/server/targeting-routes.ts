@@ -3,6 +3,7 @@ import {
   listPresets,
   readParamFile,
   readTargetingParams,
+  readTargetingState,
   resetPreset,
   savePreset,
   switchPreset,
@@ -84,20 +85,27 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     res.setHeader("Cache-Control", "no-store");
     assertNoQuery(req);
     try {
-      const { listed, params, paramsError } = await withWorkspaceLock(
+      const { listed, state, params, paramsError } = await withWorkspaceLock(
         options.dataRoot,
         async () => {
           const listedPresets = await listPresets(options.dataRoot);
-          // Keep preset controls available even when a summary YAML file is invalid.
+          const state = await readTargetingState(options.dataRoot);
+          // Keep preset controls available even when a summary file is invalid or too large.
           try {
             return {
               listed: listedPresets,
+              state,
               params: await readTargetingParams(options.dataRoot),
               paramsError: null as string | null,
             };
           } catch (error) {
-            if (error instanceof TargetingError && error.code === "yaml_invalid") {
-              return { listed: listedPresets, params: null, paramsError: error.message };
+            if (error instanceof TargetingError) {
+              return {
+                listed: listedPresets,
+                state,
+                params: null,
+                paramsError: error.message,
+              };
             }
             throw error;
           }
@@ -107,6 +115,8 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       const payload = presetsResponseSchema.parse({
         ok: true,
         ...listed,
+        generation: state.generation,
+        liveRevision: state.liveRevision,
         params,
         paramsError,
       });
@@ -161,6 +171,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
         expected: {
           expectedActive: parsed.data.expectedActive,
           expectedRevision: parsed.data.expectedRevision,
+          expectedGeneration: parsed.data.expectedGeneration,
         },
       });
       sendJson(
@@ -171,6 +182,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
           name: result.name,
           active: result.active,
           revision: result.revision,
+          generation: result.generation,
         }),
       );
       options.liveHub?.broadcastRefresh();
@@ -197,9 +209,8 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
         now: options.now ? options.now() : new Date(),
         ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
         ...(parsed.data.overwrite !== undefined ? { overwrite: parsed.data.overwrite } : {}),
-        ...(parsed.data.expectedActive !== undefined
-          ? { expectedActive: parsed.data.expectedActive }
-          : {}),
+        expectedActive: parsed.data.expectedActive,
+        expectedLiveRevision: parsed.data.expectedLiveRevision,
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
@@ -224,6 +235,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       const result = await switchPreset(options.dataRoot, parsed.data.slug, {
         now: options.now ? options.now() : new Date(),
         expectedActive: parsed.data.expectedActive,
+        expectedLiveRevision: parsed.data.expectedLiveRevision,
         ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
       });
       options.liveHub?.broadcastRefresh();
@@ -248,6 +260,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       const result = await resetPreset(options.dataRoot, {
         ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
         expectedActive: parsed.data.expectedActive,
+        expectedLiveRevision: parsed.data.expectedLiveRevision,
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
