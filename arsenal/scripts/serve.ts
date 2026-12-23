@@ -401,6 +401,10 @@ const server = await startServer({
     websites: {
       dataRoot: config.dataRoot,
     },
+    targeting: {
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,

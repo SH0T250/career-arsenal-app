@@ -1,0 +1,59 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  cleanKeyword,
+  createParamsEditor,
+  formatByteSize,
+  formatShortDate,
+  utf8ByteLength,
+} from "../arsenal/public/js/targeting-model.js";
+
+describe("createParamsEditor", () => {
+  it("guards unsaved edits on switch and disables save after a failed load", async () => {
+    const files: Record<string, string> = {
+      "modes/_profile.md": "profile text",
+      "modes/_brief.md": "brief text",
+    };
+    const load = vi.fn(async (name: string) => files[name] ?? null);
+    const confirm = vi.fn(() => false);
+
+    const editor = createParamsEditor({ load, confirm });
+    expect(editor.saveTarget()).toBeNull();
+
+    const first = await editor.switchTo("modes/_profile.md");
+    expect(first).toEqual({ switched: true, name: "modes/_profile.md", content: "profile text" });
+    expect(editor.saveTarget()).toBe("modes/_profile.md");
+
+    editor.markDirty();
+    expect(editor.dirty).toBe(true);
+
+    // Cancel switch keeps previous file loaded.
+    const cancelled = await editor.switchTo("modes/_brief.md");
+    expect(cancelled).toEqual({ switched: false, name: "modes/_profile.md" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(editor.saveTarget()).toBe("modes/_profile.md");
+    expect(editor.dirty).toBe(true);
+
+    // Accept switch loads next file and clears dirty.
+    confirm.mockReturnValueOnce(true);
+    const switched = await editor.switchTo("modes/_brief.md");
+    expect(switched).toEqual({ switched: true, name: "modes/_brief.md", content: "brief text" });
+    expect(editor.dirty).toBe(false);
+
+    // Failed load clears saveTarget so SAVE cannot overwrite anything.
+    const failed = await editor.switchTo("portals.yml");
+    expect(failed).toEqual({ switched: true, name: null, content: null });
+    expect(editor.saveTarget()).toBeNull();
+  });
+});
+
+describe("targeting-model formatters", () => {
+  it("formats dates, strips keyword prefixes, and measures UTF-8 bytes", () => {
+    expect(formatShortDate("2026-12-23T12:00:00Z")).toBe("Dec 23");
+    expect(formatShortDate("")).toBe("Not saved");
+    expect(cleanKeyword("word:platform")).toBe("platform");
+    expect(cleanKeyword("stem:build")).toBe("build");
+    expect(utf8ByteLength("abc")).toBe(3);
+    expect(formatByteSize(512)).toBe("512 B");
+    expect(formatByteSize(2048)).toBe("2.0 KB");
+  });
+});

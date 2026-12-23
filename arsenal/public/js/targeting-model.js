@@ -1,0 +1,143 @@
+// @ts-check
+
+/**
+ * Pure helpers and state machine for the Targeting page. No DOM access so
+ * Node tests can import this module directly.
+ */
+
+/** @typedef {'modes/_profile.md' | 'modes/_brief.md' | 'portals.yml'} ParamFileName */
+
+/**
+ * @typedef {object} ParamFileMeta
+ * @property {ParamFileName} name
+ * @property {string} label
+ * @property {string} hint
+ */
+
+/** @type {readonly Readonly<ParamFileMeta>[]} */
+export const PARAM_FILES = Object.freeze([
+  Object.freeze({
+    name: "modes/_profile.md",
+    label: "Profile (_profile.md)",
+    hint: "Archetypes, narrative, and scoring emphasis used during role evaluation.",
+  }),
+  Object.freeze({
+    name: "modes/_brief.md",
+    label: "Triage brief (_brief.md)",
+    hint: "Scoring rules, location policy, and dealbreakers shown below.",
+  }),
+  Object.freeze({
+    name: "portals.yml",
+    label: "Portals (portals.yml)",
+    hint: "Search queries, title filters, and tracked company boards.",
+  }),
+]);
+
+export const MAX_PARAM_FILE_BYTES = 500_000;
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Safe-switch and failed-load state machine for the parameter file editor.
+ * A failed load clears `loaded` so SAVE cannot overwrite a file with empty or
+ * stale editor text. A cancelled switch reports the previous file name so the
+ * picker snaps back cleanly.
+ *
+ * @param {{
+ *   load: (name: ParamFileName) => Promise<string | null>,
+ *   confirm: (message: string) => boolean,
+ * }} deps
+ */
+export function createParamsEditor({ load, confirm }) {
+  /** @type {ParamFileName | null} */
+  let loaded = null;
+  let dirty = false;
+  let switchSeq = 0;
+
+  return {
+    get loaded() {
+      return loaded;
+    },
+    get dirty() {
+      return dirty;
+    },
+    markDirty() {
+      if (loaded !== null) dirty = true;
+    },
+    markSaved() {
+      dirty = false;
+    },
+    /**
+     * @param {ParamFileName} name
+     * @param {{ force?: boolean }} [options]
+     * @returns {Promise<{ switched: boolean, stale?: boolean, name: ParamFileName | null, content?: string | null }>}
+     */
+    async switchTo(name, options = {}) {
+      const force = options.force === true;
+      if (
+        !force &&
+        dirty &&
+        loaded !== name &&
+        !confirm("Discard unsaved edits to the previous file?")
+      ) {
+        return { switched: false, name: loaded };
+      }
+      const seq = ++switchSeq;
+      const content = await load(name);
+      if (seq !== switchSeq) {
+        return { switched: false, stale: true, name: loaded };
+      }
+      loaded = content === null ? null : name;
+      dirty = false;
+      return { switched: true, name: loaded, content };
+    },
+    /** File that SAVE is allowed to write, or null when nothing valid is loaded. */
+    saveTarget() {
+      return loaded;
+    },
+  };
+}
+
+/**
+ * Formats an ISO timestamp as a short readable date (for example, Dec 23).
+ * @param {string | null | undefined} iso
+ * @returns {string}
+ */
+export function formatShortDate(iso) {
+  if (!iso) return "Not saved";
+  const match = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(iso);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const label = MONTHS[month];
+  if (!label || !Number.isInteger(day)) return String(iso);
+  return label + " " + String(day);
+}
+
+/**
+ * Strips leading `word:` or `stem:` matching prefixes from search-profile keywords.
+ * @param {string} keyword
+ * @returns {string}
+ */
+export function cleanKeyword(keyword) {
+  return String(keyword ?? "").replace(/^(word|stem):/, "");
+}
+
+/**
+ * UTF-8 byte count for a string, matching the server's 500 KB cap.
+ * @param {string} text
+ * @returns {number}
+ */
+export function utf8ByteLength(text) {
+  return new TextEncoder().encode(String(text ?? "")).byteLength;
+}
+
+/**
+ * Human-readable size label for the parameter editor footer.
+ * @param {number} bytes
+ * @returns {string}
+ */
+export function formatByteSize(bytes) {
+  if (bytes < 1024) return String(bytes) + " B";
+  return (bytes / 1024).toFixed(1) + " KB";
+}

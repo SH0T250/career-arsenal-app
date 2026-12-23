@@ -1221,7 +1221,15 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 
 ## PR 17. Targeting
 
-Not started. This section will be written when that pull request is built.
+Adds the **Targeting** page (`#targeting`, inventory module M19 / PR 16) so you can inspect, edit, snapshot, switch, and reset the three files that control what the scanner hunts for and how postings are triaged (`modes/_profile.md`, `modes/_brief.md`, and `portals.yml`), plus a read-only view of how postings are graded.
+
+### What it builds
+
+- **Preset store and parameter summary** (`arsenal/src/targeting/presets.ts`, `arsenal/src/targeting/schema.ts`): snapshots the three allow-listed files byte-for-byte into `data/presets/<slug>/` with a `presets.json` manifest and switch history. Switching presets always snapshots the currently active preset first so live edits are never lost. Resetting re-applies the active preset's saved files. Every read and write checks realpath confinement inside `dataRoot`, refuses symlinks on any path segment, serializes mutations per workspace with an async mutex, and writes files atomically via temp file plus rename. Reads the read-only parameter summary (`target_roles`, compensation target, location, enabled search queries, and enabled company boards) from `config/profile.yml` and `portals.yml`.
+- **Read-only grading rules** (`arsenal/src/targeting/rules.ts`): parses the active `modes/_brief.md` scoring sections (`Target Archetypes`, `Comp Strategy`, `Location Scoring`, `Hard DQ`, `Quick Scoring Guide`, `Soft Red Flags`, `Priority Override`), extracts search profiles from `config/search-profiles.yml`, and lists the three clean AI sort lanes (`career_track`, `off_target`, `unsorted`). Any excluded section or profile is omitted.
+- **HTTP routes** (`arsenal/src/server/targeting-routes.ts`, wired in `arsenal/src/server/routes.ts` and `arsenal/scripts/serve.ts`): `GET /api/presets`, `GET /api/presets/file?name=...`, `POST /api/presets/file` (enforcing the 500 KB UTF-8 cap), `POST /api/presets/save`, `POST /api/presets/switch`, `POST /api/presets/reset`, and `GET /api/targeting-rules`. All POST routes enforce loopback origin, `X-Dashboard: 1`, `Content-Type: application/json`, strict Zod schemas, `Cache-Control: no-store`, and broadcast live SSE refreshes. `portals.yml` is also added to `WATCHED_FILES` in `arsenal/src/server/watcher.ts`.
+- **Targeting UI** (`arsenal/public/js/targeting-model.js`, `arsenal/public/js/pages/targeting.js`, `arsenal/public/css/targeting.css`): built with pure DOM APIs and `textContent` (zero `innerHTML`, zero inline styles, strict CSP). Includes the active preset and parameter summary card, presets list with save/switch/reset and switch history, search queries chip panel, a safe parameter file editor backed by `createParamsEditor` (unsaved-edit confirm on file switch and page navigation, plus a failed-load guard that disables Save when a file fails to load), and the read-only grading rules panels.
+- **Tests**: unit and integration coverage in `tests/targeting-presets.test.ts`, `tests/targeting-rules.test.ts`, `tests/targeting-model.test.ts`, and `tests/server-targeting.test.ts`, plus end-to-end Playwright coverage in `e2e/targeting.spec.ts` (desktop, mobile overflow, empty state, preset round trip, safe-switch guard, XSS, and CSP).
 
 ## PR 18. Scans and source health
 

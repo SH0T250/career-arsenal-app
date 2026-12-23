@@ -1,0 +1,227 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  listPresets,
+  readParamFile,
+  readTargetingParams,
+  resetPreset,
+  savePreset,
+  switchPreset,
+  TargetingError,
+  writeParamFile,
+} from "../targeting/presets.ts";
+import { readTargetingRules } from "../targeting/rules.ts";
+import {
+  paramFileReadResponseSchema,
+  paramFileWriteBodySchema,
+  paramFileWriteResponseSchema,
+  presetFileNameSchema,
+  presetMutationResponseSchema,
+  presetsResponseSchema,
+  resetPresetBodySchema,
+  savePresetBodySchema,
+  switchPresetBodySchema,
+  targetingRulesResponseSchema,
+} from "../targeting/schema.ts";
+import { HttpError, readJson, sendJson, type Route } from "./app.ts";
+import type { LiveHub } from "./events.ts";
+
+const MAX_PRESET_ACTION_BYTES = 8 * 1024;
+/** Allows a 500 KB UTF-8 file plus JSON string escaping and envelope overhead. */
+const MAX_PARAM_FILE_BODY_BYTES = 650_000;
+
+export interface TargetingRoutesOptions {
+  dataRoot: string;
+  liveHub?: LiveHub;
+  now?: () => Date;
+}
+
+function assertNoQuery(req: IncomingMessage): void {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if ([...url.searchParams.keys()].length > 0) {
+    throw new HttpError(400, "unexpected_query", "This endpoint does not accept query parameters.");
+  }
+}
+
+function isJsonContentType(header: string | undefined): boolean {
+  if (!header) return false;
+  const mediaType = header.split(";")[0]?.trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+function rethrowAsHttp(error: unknown): never {
+  if (error instanceof HttpError) throw error;
+  if (error instanceof TargetingError) {
+    throw new HttpError(error.status, error.code, error.message);
+  }
+  throw error;
+}
+
+/**
+ * Routes for the Targeting page:
+ * - GET  /api/presets          list presets, switch history, and parameter summary
+ * - GET  /api/presets/file     read one of the three allow-listed targeting files
+ * - POST /api/presets/file     write one of the three allow-listed targeting files
+ * - POST /api/presets/save     snapshot live files under a named preset
+ * - POST /api/presets/switch   swap live files to a saved preset (snapshotting active first)
+ * - POST /api/presets/reset    discard live edits by re-applying the active preset
+ * - GET  /api/targeting-rules  read-only grading rules (brief sections, profiles, AI sort lanes)
+ */
+export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
+  const getPresets = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    assertNoQuery(req);
+    try {
+      const [listed, params] = await Promise.all([
+        listPresets(options.dataRoot),
+        readTargetingParams(options.dataRoot),
+      ]);
+      const payload = presetsResponseSchema.parse({
+        ok: true,
+        ...listed,
+        params,
+      });
+      sendJson(res, 200, payload);
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const getPresetFile = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const keys = [...url.searchParams.keys()];
+    if (keys.some((key) => key !== "name")) {
+      throw new HttpError(400, "unexpected_query", "Only the name query parameter is supported.");
+    }
+    const parsedName = presetFileNameSchema.safeParse(url.searchParams.get("name"));
+    if (!parsedName.success) {
+      throw new HttpError(400, "unknown_file", "Unknown targeting file.");
+    }
+    try {
+      const result = await readParamFile(options.dataRoot, parsedName.data);
+      const payload = paramFileReadResponseSchema.parse({
+        ok: true,
+        ...result,
+      });
+      sendJson(res, 200, payload);
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const postPresetFile = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_PARAM_FILE_BODY_BYTES);
+    const parsed = paramFileWriteBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message ?? "Invalid file payload.";
+      throw new HttpError(400, "invalid_payload", msg);
+    }
+    try {
+      const result = await writeParamFile(options.dataRoot, parsed.data.name, parsed.data.content);
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, paramFileWriteResponseSchema.parse({ ok: true, name: result.name }));
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const postSavePreset = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_PRESET_ACTION_BYTES);
+    const parsed = savePresetBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message ?? "Preset name is required.";
+      throw new HttpError(400, "invalid_payload", msg);
+    }
+    try {
+      const result = await savePreset(
+        options.dataRoot,
+        parsed.data.name,
+        options.now ? options.now() : new Date(),
+      );
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, presetMutationResponseSchema.parse(result));
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const postSwitchPreset = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_PRESET_ACTION_BYTES);
+    const parsed = switchPresetBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message ?? "Preset slug is required.";
+      throw new HttpError(400, "invalid_payload", msg);
+    }
+    try {
+      const result = await switchPreset(
+        options.dataRoot,
+        parsed.data.slug,
+        options.now ? options.now() : new Date(),
+      );
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, presetMutationResponseSchema.parse(result));
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const postResetPreset = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_PRESET_ACTION_BYTES);
+    const parsed = resetPresetBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(400, "invalid_payload", "Reset does not accept extra fields.");
+    }
+    try {
+      const result = await resetPreset(options.dataRoot);
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, presetMutationResponseSchema.parse(result));
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  const getTargetingRules = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    assertNoQuery(req);
+    try {
+      const rules = await readTargetingRules(options.dataRoot);
+      const payload = targetingRulesResponseSchema.parse({
+        ok: true,
+        ...rules,
+      });
+      sendJson(res, 200, payload);
+    } catch (error) {
+      rethrowAsHttp(error);
+    }
+  };
+
+  return [
+    { method: "GET", path: "/api/presets", handler: getPresets },
+    { method: "GET", path: "/api/presets/file", handler: getPresetFile },
+    { method: "POST", path: "/api/presets/file", handler: postPresetFile },
+    { method: "POST", path: "/api/presets/save", handler: postSavePreset },
+    { method: "POST", path: "/api/presets/switch", handler: postSwitchPreset },
+    { method: "POST", path: "/api/presets/reset", handler: postResetPreset },
+    { method: "GET", path: "/api/targeting-rules", handler: getTargetingRules },
+  ];
+}

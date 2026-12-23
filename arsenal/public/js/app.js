@@ -21,6 +21,7 @@ import { mountAnswers } from "./pages/answers.js";
 import { mountLearn } from "./pages/learn.js";
 import { mountPlatforms } from "./pages/platforms.js";
 import { mountWebsites } from "./pages/websites.js";
+import { mountTargeting } from "./pages/targeting.js";
 import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -344,6 +345,16 @@ function mountPage(parsed) {
       id: "websites",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "targeting") {
+    const controller = mountTargeting(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "targeting",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+      canLeave: () => controller.canLeave(),
     };
   }
   if (parsed.page === "profile") {
