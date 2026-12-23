@@ -633,7 +633,18 @@ export function mountAnswers(doc, options = {}) {
         .then((ok) => {
           if (ok) {
             const currentAdd = doc.getElementById("abAdd");
-            if (currentAdd instanceof HTMLFormElement) currentAdd.reset();
+            if (currentAdd instanceof HTMLFormElement) {
+              const curQ = currentAdd.elements.namedItem("question");
+              const curA = currentAdd.elements.namedItem("answer");
+              if (
+                curQ instanceof HTMLInputElement &&
+                curA instanceof HTMLInputElement &&
+                curQ.value.trim() === qVal &&
+                curA.value.trim() === aVal
+              ) {
+                currentAdd.reset();
+              }
+            }
           }
         })
         .finally(() => {

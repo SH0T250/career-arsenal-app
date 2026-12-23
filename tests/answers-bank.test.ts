@@ -293,4 +293,46 @@ describe("store actions, lookup precedence, and hide", () => {
       true,
     );
   });
+
+  it("prioritizes marketing opt-out ahead of SMS consent and supports long learned keys", () => {
+    expect(topicOf("Receive job alerts via SMS?")?.id).toBe("marketing");
+    expect(topicOf("Text message (SMS) consent about your application")?.id).toBe("sms");
+
+    const longQuestion =
+      "Please describe your experience with " + "distributed systems ".repeat(25);
+    const groups = harvestReports([
+      {
+        num: 3,
+        slug: "summit-grid",
+        text: [
+          "## Application Answers",
+          "",
+          "**Date:** 2026-11-08",
+          "**State:** submitted",
+          "",
+          "### Selections made",
+          "",
+          `1. **${longQuestion}:** Extensive`,
+          "",
+          "### Other field values",
+          "",
+          "1. **Security badge number:** ",
+          "2. **Former manager email:** Needs review from candidate",
+          "",
+        ].join("\n"),
+      },
+    ]);
+
+    const longGroup = groups.find((g) => g.question.startsWith("Please describe your experience"));
+    expect(longGroup).toBeTruthy();
+    expect((longGroup?.key ?? "").length).toBeLessThanOrEqual(300);
+    expect(
+      answerPostActionSchema.safeParse({ action: "hide", key: longGroup?.key ?? "" }).success,
+    ).toBe(true);
+
+    const emptyField = groups.find((g) => g.question === "Security badge number");
+    expect(emptyField?.blank).toBe(1);
+    const needsField = groups.find((g) => g.question === "Former manager email");
+    expect(needsField?.blank).toBe(1);
+  });
 });

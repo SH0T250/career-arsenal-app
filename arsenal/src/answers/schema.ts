@@ -13,7 +13,7 @@ export type AnswerSource = z.infer<typeof answerSourceSchema>;
 
 export const answerWhereSchema = z
   .object({
-    row: z.number().int().positive().nullable(),
+    row: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
     company: z.string().max(MAX_COMPANY_LEN).nullable(),
     date: z.string(),
   })
@@ -47,7 +47,7 @@ export type StandingAnswer = z.infer<typeof standingAnswerSchema>;
 export const learnedAnswerCountSchema = z
   .object({
     answer: z.string().min(1),
-    count: z.number().int().positive(),
+    count: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   })
   .strict();
 
@@ -67,7 +67,7 @@ export const learnedQuestionSchema = z
     wordings: z.array(z.string()),
     answers: z.array(learnedAnswerCountSchema),
     blank: z.number().int().nonnegative(),
-    count: z.number().int().positive(),
+    count: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     seen: z.array(learnedSeenSchema),
     covered: z.boolean(),
     mixed: z.boolean(),
@@ -123,7 +123,7 @@ export const answerNeedActionSchema = z
   .object({
     action: z.literal("need"),
     question: z.string().min(1).max(MAX_QUESTION_LEN),
-    row: z.number().int().positive().optional(),
+    row: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     company: z.string().max(MAX_COMPANY_LEN).optional(),
   })
   .strict();
@@ -133,7 +133,7 @@ export const answerLearnActionSchema = z
     action: z.literal("learn"),
     question: z.string().min(1).max(MAX_QUESTION_LEN),
     answer: z.string().min(1).max(MAX_ANSWER_LEN),
-    row: z.number().int().positive().optional(),
+    row: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     company: z.string().max(MAX_COMPANY_LEN).optional(),
   })
   .strict();

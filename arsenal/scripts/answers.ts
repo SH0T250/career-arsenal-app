@@ -1,4 +1,5 @@
 import { applyAnswerAction, buildAnswerBank, lookupAnswer } from "../src/answers/bank.ts";
+import { answerActionSchema } from "../src/answers/schema.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
 import { loadConfig } from "../src/server/config.ts";
@@ -15,7 +16,7 @@ function readFlag(args: readonly string[], name: string): string | undefined {
 function parseRow(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const num = Number(raw);
-  return Number.isInteger(num) && num > 0 ? num : undefined;
+  return Number.isSafeInteger(num) && num > 0 ? num : undefined;
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -42,32 +43,44 @@ try {
   if (cmd === "lookup") {
     const out = lookupAnswer(workspaceDb.db, config.dataRoot, rest.join(" "));
     console.log(JSON.stringify(out, null, 2));
-  } else if (cmd === "need") {
-    const question = readFlag(rest, "question") ?? "";
-    const row = parseRow(readFlag(rest, "row"));
-    const company = readFlag(rest, "company");
-    const out = applyAnswerAction(workspaceDb.db, {
-      action: "need",
-      question,
-      ...(row !== undefined ? { row } : {}),
-      ...(company !== undefined ? { company } : {}),
-    });
-    console.log(JSON.stringify(out));
-    if (!out.ok) process.exitCode = 1;
-  } else if (cmd === "learn") {
-    const question = readFlag(rest, "question") ?? "";
-    const answer = readFlag(rest, "answer") ?? "";
-    const row = parseRow(readFlag(rest, "row"));
-    const company = readFlag(rest, "company");
-    const out = applyAnswerAction(workspaceDb.db, {
-      action: "learn",
-      question,
-      answer,
-      ...(row !== undefined ? { row } : {}),
-      ...(company !== undefined ? { company } : {}),
-    });
-    console.log(JSON.stringify(out));
-    if (!out.ok) process.exitCode = 1;
+  } else if (cmd === "need" || cmd === "learn") {
+    const rawRow = readFlag(rest, "row");
+    const row = parseRow(rawRow);
+    if (rawRow !== undefined && row === undefined) {
+      console.log(JSON.stringify({ ok: false, error: "row must be a positive safe integer" }));
+      process.exitCode = 1;
+    } else {
+      const company = readFlag(rest, "company");
+      const rawAction =
+        cmd === "need"
+          ? {
+              action: "need" as const,
+              question: readFlag(rest, "question") ?? "",
+              ...(row !== undefined ? { row } : {}),
+              ...(company !== undefined ? { company } : {}),
+            }
+          : {
+              action: "learn" as const,
+              question: readFlag(rest, "question") ?? "",
+              answer: readFlag(rest, "answer") ?? "",
+              ...(row !== undefined ? { row } : {}),
+              ...(company !== undefined ? { company } : {}),
+            };
+      const parsed = answerActionSchema.safeParse(rawAction);
+      if (!parsed.success) {
+        console.log(
+          JSON.stringify({
+            ok: false,
+            error: parsed.error.issues[0]?.message ?? "Invalid arguments",
+          }),
+        );
+        process.exitCode = 1;
+      } else {
+        const out = applyAnswerAction(workspaceDb.db, parsed.data);
+        console.log(JSON.stringify(out));
+        if (!out.ok) process.exitCode = 1;
+      }
+    }
   } else {
     const bank = buildAnswerBank(workspaceDb.db, config.dataRoot);
     console.log(

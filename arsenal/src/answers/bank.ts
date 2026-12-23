@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -218,16 +218,16 @@ export const TOPICS: readonly TopicDefinition[] = [
     from: (s) => yn(s.open_to_contract_1099),
   },
   {
-    id: "sms",
-    label: "Text message (SMS) consent",
-    re: /\bsms\b|text message|receive texts?\b|texts? (consent|opt)/i,
-    from: (s) => yn(s.sms_consent),
-  },
-  {
     id: "marketing",
     label: "Marketing or job-alert opt-in",
     re: /marketing|job alert|newsletter|talent community/i,
     from: (s) => yn(s.marketing_or_job_alert_consent),
+  },
+  {
+    id: "sms",
+    label: "Text message (SMS) consent",
+    re: /\bsms\b|text message|receive texts?\b|texts? (consent|opt)/i,
+    from: (s) => yn(s.sms_consent),
   },
 ];
 
@@ -344,8 +344,7 @@ const cleanAnswerText = (value: unknown): string =>
     .trim()
     .replace(/^(yes|no)\.$/i, "$1");
 
-const BLANK_RE =
-  /^left blank\b|^needs (you|user|answer|review)\b|not in (your|candidate'?s?) files|^not recorded\.?$/i;
+const BLANK_RE = /^left blank\b|^needs \S+\b|not in \S+(?:'s)? files|^not recorded\.?$/i;
 
 export interface ReportInput {
   num: number | null;
@@ -399,7 +398,8 @@ export function harvestReports(reports: readonly ReportInput[]): HarvestedQuesti
       ...(section.fieldValues ?? [])
         .filter((entry) => {
           const x = asRec(entry);
-          return BLANK_RE.test(cleanAnswerText(x.answer ?? x.value));
+          const cleaned = cleanAnswerText(x.answer ?? x.value);
+          return cleaned === "" || BLANK_RE.test(cleaned);
         })
         .map((entry): [unknown, unknown] => {
           const x = asRec(entry);
@@ -412,8 +412,12 @@ export function harvestReports(reports: readonly ReportInput[]): HarvestedQuesti
       const a = cleanAnswerText(aRaw);
       if (!q) continue;
       const topic = topicOf(q);
-      const key = topic ? `topic:${topic.id}` : `q:${qKey(q)}`;
-      if (key === "q:") continue;
+      const rawKey = topic ? `topic:${topic.id}` : `q:${qKey(q)}`;
+      if (rawKey === "q:") continue;
+      const key =
+        rawKey.length <= MAX_KEY_LEN
+          ? rawKey
+          : `${rawKey.slice(0, MAX_KEY_LEN - 17)}:${createHash("sha256").update(rawKey).digest("hex").slice(0, 16)}`;
 
       let group = groups.get(key);
       if (!group) {
@@ -771,31 +775,38 @@ export function applyAnswerAction(
           ? [{ row: rowNum, company: company || null, date: now.slice(0, 10) }]
           : [];
 
-      const openEntries = listAnswerEntries(db).filter((e) => e.status !== "saved");
-      const existing = openEntries.find(
-        (e) => (topic !== null && e.topic === topic) || qKey(e.question) === key,
-      );
       const status = body.action === "learn" ? "review" : "needed";
+      db.exec("BEGIN IMMEDIATE;");
+      try {
+        const openEntries = listAnswerEntries(db).filter((e) => e.status !== "saved");
+        const existing = openEntries.find(
+          (e) => (topic !== null && e.topic === topic) || qKey(e.question) === key,
+        );
+        if (existing) {
+          const mergedWhere = [...whereAdd, ...existing.where].slice(0, 10);
+          const nextAnswer = answer || existing.answer;
+          const nextStatus = answer ? status : existing.status;
+          db.prepare(
+            `UPDATE main.answer_entries
+                SET answer = ?, status = ?, where_json = ?, updated_at = ?
+              WHERE id = ?`,
+          ).run(nextAnswer, nextStatus, JSON.stringify(mergedWhere), now, existing.id);
+          db.exec("COMMIT;");
+          return { ok: true, id: existing.id };
+        }
 
-      if (existing) {
-        const mergedWhere = [...whereAdd, ...existing.where].slice(0, 10);
-        const nextAnswer = answer || existing.answer;
-        const nextStatus = answer ? status : existing.status;
+        const id = makeEntryId();
         db.prepare(
-          `UPDATE main.answer_entries
-              SET answer = ?, status = ?, where_json = ?, updated_at = ?
-            WHERE id = ?`,
-        ).run(nextAnswer, nextStatus, JSON.stringify(mergedWhere), now, existing.id);
-        return { ok: true, id: existing.id };
+          `INSERT INTO main.answer_entries
+             (id, question, topic, answer, status, source, where_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'agent', ?, ?, ?)`,
+        ).run(id, question, topic, answer, status, JSON.stringify(whereAdd), now, now);
+        db.exec("COMMIT;");
+        return { ok: true, id };
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK;");
+        throw error;
       }
-
-      const id = makeEntryId();
-      db.prepare(
-        `INSERT INTO main.answer_entries
-           (id, question, topic, answer, status, source, where_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'agent', ?, ?, ?)`,
-      ).run(id, question, topic, answer, status, JSON.stringify(whereAdd), now, now);
-      return { ok: true, id };
     }
   }
 }
