@@ -500,6 +500,7 @@
 }
 
 .tg-rule-sec h3 {
+  overflow-wrap: anywhere;
   margin: 0 0 6px;
   font-family: var(--font-mono);
   font-size: 13px;
@@ -510,12 +511,14 @@
 }
 
 .tg-rule-sec p {
+  overflow-wrap: anywhere;
   margin: 0 0 6px;
   font-size: 13px;
   color: var(--muted);
 }
 
 .tg-rule-sec ul {
+  overflow-wrap: anywhere;
   margin: 0;
   padding-left: 18px;
   font-size: 13px;

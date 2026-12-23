@@ -115,6 +115,29 @@ describe("targeting display labels", () => {
     expect(formatChipLabel("mongodb")).toBe("MongoDB");
   });
 
+  it("handles punctuation, slash pairs, hyphenated small words, and more acronyms", () => {
+    const cases: [string, string][] = [
+      ["head of it", "Head of IT"],
+      ["(it) support", "(IT) Support"],
+      ["ship it", "Ship It"],
+      ["AI/ml", "AI/ML"],
+      ["ios/Android", "iOS/Android"],
+      ["ci/cd/qa", "CI/CD/QA"],
+      ["(sre)/(ml)", "(SRE)/(ML)"],
+      ["sre,devops", "SRE, DevOps"],
+      ["c#/.net", "C#/.NET"],
+      [".net", ".NET"],
+      ["r&d", "R&D"],
+      ["b2b", "B2B"],
+      ["nlp engineer", "NLP Engineer"],
+      ["mlops", "MLOps"],
+      ["go-to-market", "Go-to-Market"],
+      ["design and/or research", "Design and/or Research"],
+      ["staff_platform_engineer", "Staff Platform Engineer"],
+    ];
+    for (const [input, expected] of cases) expect(formatChipLabel(input)).toBe(expected);
+  });
+
   it("formats unlabeled profile ids as friendly names", () => {
     expect(formatProfileIdLabel("platform_ops")).toBe("Platform Ops");
     expect(formatProfileIdLabel("ai-ml-track")).toBe("AI ML Track");

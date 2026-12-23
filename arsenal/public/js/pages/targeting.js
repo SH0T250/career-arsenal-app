@@ -141,17 +141,34 @@ function fmt(n) {
  * @param {string} message
  */
 function friendlyServerMessage(message) {
-  return message
-    .replace(/modes\/_profile\.md/g, "Profile file")
-    .replace(/modes\/_brief\.md/g, "Triage Brief file")
-    .replace(/(^|[\s"(])portals\.yml/g, "$1Portals file")
-    .replace(/\bdata\/presets\/presets\.json\b/g, "preset list")
-    .replace(/\bdata\/presets\/\.targeting-tx\.json\b/g, "recovery file")
-    .replace(/\bslug\b/g, "name")
-    .replace(
-      /(\d+)-byte limit/g,
-      (_all, bytes) => String(Math.round(Number(bytes) / 1000)) + " KB limit",
-    );
+  return (
+    message
+      // Whole recovery phrases first, so the recovery file path stays visible for manual recovery.
+      .replace(
+        /The targeting recovery journal data\/presets\/\.targeting-tx\.json/g,
+        "The targeting recovery file (data/presets/.targeting-tx.json)",
+      )
+      .replace(
+        /recovery journal data\/presets\/\.targeting-tx\.json/g,
+        "recovery file (data/presets/.targeting-tx.json)",
+      )
+      .replace(/Preset manifest \(data\/presets\/presets\.json\)/g, "The saved preset list")
+      .replace(/\bdata\/presets\/presets\.json\b/g, "the saved preset list")
+      .replace(/\bmodes\/_profile\.md/g, "the Profile file")
+      .replace(/\bmodes\/_brief\.md/g, "the Triage Brief file")
+      .replace(/\bconfig\/search-profiles\.yml\b/g, "the search profiles file")
+      .replace(/\bconfig\/profile\.yml\b/g, "the workspace profile settings")
+      .replace(/\bportals\.yml\b/g, "the Portals file")
+      .replace(/\bparameter editor\b/g, "Parameter Editor")
+      .replace(/\bwith slug "/g, 'with the name "')
+      .replace(/\bslug\b(?= is (?:required|too long))/g, "name")
+      .replace(
+        /(\d+)-byte limit/g,
+        (_all, bytes) => String(Math.round(Number(bytes) / 1000)) + " KB limit",
+      )
+      // A friendly name at the start of a sentence is capitalized.
+      .replace(/(^|[.!?]\s+)the\b/g, (_all, lead) => lead + "The")
+  );
 }
 
 /**
@@ -341,7 +358,8 @@ export function mountTargeting(doc) {
           typeof json.liveRevision !== "string" ||
           !(json.active === null || typeof json.active === "string")
         ) {
-          editorLoadError = "Server returned an unexpected file response.";
+          editorLoadError =
+            "The server returned an unexpected response for this file. Reload the page and try again.";
           return null;
         }
         pendingFileExists.set(name, json.exists !== false);
@@ -401,7 +419,6 @@ export function mountTargeting(doc) {
       btn.id = tabIdFor(meta.name);
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-controls", "tg-editor-panel");
-      btn.setAttribute("aria-label", meta.label);
       btn.dataset.file = meta.name;
       const selected = meta.name === selectedFile;
       btn.setAttribute("aria-selected", selected ? "true" : "false");
@@ -558,6 +575,17 @@ export function mountTargeting(doc) {
     pendingFileExists.clear();
     if (!outcome.switched) {
       if (outcome.name) selectedFile = outcome.name;
+      // A cancelled keyboard tab switch leaves focus on the rejected tab; return it.
+      const active = doc.activeElement;
+      const selectedBtn = fileTabButtons.get(selectedFile);
+      if (
+        active &&
+        selectedBtn &&
+        active !== selectedBtn &&
+        active.getAttribute("role") === "tab"
+      ) {
+        selectedBtn.focus();
+      }
       syncEditorChrome();
       renderSummary();
       return;
@@ -704,7 +732,7 @@ export function mountTargeting(doc) {
           return;
         }
         const proceed = win.confirm(
-          'A preset matching "' + trimmed + '" already exists. Overwrite that preset?',
+          'A preset with this name already exists: "' + trimmed + '". Overwrite that preset?',
         );
         if (!proceed) return;
         res = await submitSave(true);
@@ -909,7 +937,9 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-hint tg-hint-err tg-mt",
-          data.paramsError ?? "Could not read the targeting parameter summary.",
+          data.paramsError
+            ? friendlyServerMessage(data.paramsError)
+            : "Could not read the targeting parameter summary.",
         ),
       );
     }
@@ -960,7 +990,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-empty-inline",
-          "No presets saved yet. Save your current targeting files to create your first snapshot.",
+          "No presets saved yet. Enter a name and use Save Current as Preset to save your first preset.",
         ),
       );
     }
@@ -1035,13 +1065,20 @@ export function mountTargeting(doc) {
         doc,
         "div",
         "tg-sel-sub",
-        "Active search queries (" + (params ? fmt(params.queries.length) : "Unavailable") + ")",
+        params
+          ? "Active Search Queries (" + fmt(params.queries.length) + ")"
+          : "Active Search Queries",
       ),
     );
     const queryChips = el(doc, "div", "tg-chips");
     if (params && params.queries.length > 0) {
       for (const q of params.queries) {
-        const chip = el(doc, "span", "tg-chip tg-chip-ghost", formatChipLabel(q.name || q.query));
+        const chip = el(
+          doc,
+          "span",
+          "tg-chip tg-chip-ghost",
+          q.name ? formatChipLabel(q.name) : q.query,
+        );
         chip.title = q.query;
         queryChips.append(chip);
       }
@@ -1171,7 +1208,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-empty-inline",
-          "No search profiles yet. Add search profiles to the Profile file in the Parameter Editor.",
+          "No search profiles yet. Search profiles come from your workspace search profile settings.",
         ),
       );
     }
@@ -1247,8 +1284,8 @@ export function mountTargeting(doc) {
     } else {
       showToast(
         presetsRes.message
-          ? presetsRes.message + " Showing the last copy."
-          : "Could not reload presets; showing the last copy.",
+          ? presetsRes.message + " Showing the last loaded version."
+          : "Could not refresh presets. Showing the last loaded version.",
         false,
       );
     }
@@ -1263,8 +1300,8 @@ export function mountTargeting(doc) {
     } else {
       showToast(
         rulesRes.message
-          ? rulesRes.message + " Showing the last copy."
-          : "Could not reload grading rules; showing the last copy.",
+          ? rulesRes.message + " Showing the last loaded version."
+          : "Could not refresh grading rules. Showing the last loaded version.",
         false,
       );
     }

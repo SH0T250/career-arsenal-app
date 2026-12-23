@@ -19,7 +19,7 @@ export const PARAM_FILES = Object.freeze([
   Object.freeze({
     name: "modes/_profile.md",
     label: "Profile",
-    hint: "Your target roles, background, and the priorities used to evaluate roles.",
+    hint: "Your background, target roles, and evaluation priorities.",
   }),
   Object.freeze({
     name: "modes/_brief.md",
@@ -123,7 +123,7 @@ export function createParamsEditor({ load, confirm }) {
         !force &&
         dirty &&
         loaded !== name &&
-        !confirm("Discard your unsaved edits to the previous file?")
+        !confirm("Discard your unsaved edits to the current file?")
       ) {
         return { switched: false, name: loaded };
       }
@@ -237,6 +237,25 @@ const CHIP_CASING = new Map(
     postgresql: "PostgreSQL",
     mysql: "MySQL",
     mongodb: "MongoDB",
+    ci: "CI",
+    cd: "CD",
+    nlp: "NLP",
+    llm: "LLM",
+    etl: "ETL",
+    cto: "CTO",
+    ceo: "CEO",
+    cfo: "CFO",
+    coo: "COO",
+    pm: "PM",
+    gtm: "GTM",
+    crm: "CRM",
+    seo: "SEO",
+    b2b: "B2B",
+    b2c: "B2C",
+    mlops: "MLOps",
+    ".net": ".NET",
+    "c#": "C#",
+    "r&d": "R&D",
   }),
 );
 
@@ -259,74 +278,155 @@ const CHIP_MINOR_WORDS = new Set([
 ]);
 
 /**
- * Capitalizes one chip token typed entirely in lowercase, ignoring surrounding
- * punctuation such as parentheses or commas, and handling slash pairs.
- * @param {string} token
+ * Capitalizes one word typed entirely in lowercase. Words that already contain
+ * an uppercase letter (SRE, DevOps, iOS) are left unchanged.
+ * @param {string} word
  * @returns {string}
  */
-function capitalizeChipToken(token) {
-  const match = token.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u);
+function capitalizeChipWord(word) {
+  if (!word || word !== word.toLowerCase()) return word;
+  const known = CHIP_CASING.get(word);
+  if (known) return known;
+  const first = word.search(/\p{L}/u);
+  if (first === -1) return word;
+  return word.slice(0, first) + word.charAt(first).toUpperCase() + word.slice(first + 1);
+}
+
+/**
+ * Capitalizes a core token: known names first, then slash and ampersand pairs
+ * (ml/ai, r&d) and hyphenated words (end-to-end reads End-to-End).
+ * @param {string} core
+ * @param {boolean} isFirstWord
+ * @param {boolean} isLastWord
+ * @returns {string}
+ */
+function capitalizeChipCore(core, isFirstWord, isLastWord) {
+  const known = core === core.toLowerCase() ? CHIP_CASING.get(core) : undefined;
+  if (known) return known;
+  if (/[/&]/.test(core)) {
+    const parts = core.split(/([/&])/);
+    const words = parts.filter((p) => p !== "/" && p !== "&");
+    return parts
+      .map((part, i) => {
+        if (part === "/" || part === "&" || !part) return part;
+        const wordIndex = parts.slice(0, i).filter((p) => p !== "/" && p !== "&").length;
+        return capitalizeChipCore(
+          part,
+          isFirstWord && wordIndex === 0,
+          isLastWord && wordIndex === words.length - 1,
+        );
+      })
+      .join("");
+  }
+  if (core.includes("-") && core !== "-") {
+    const parts = core.split("-");
+    const last = parts.length - 1;
+    return parts
+      .map((part, i) => {
+        if (!part) return part;
+        const first = isFirstWord && i === 0;
+        const edge = isLastWord && i === last;
+        if (!first && !edge && part === part.toLowerCase() && CHIP_MINOR_WORDS.has(part)) {
+          return part;
+        }
+        return capitalizeChipWord(part);
+      })
+      .join("-");
+  }
+  return capitalizeChipWord(core);
+}
+
+/**
+ * Capitalizes one whitespace-delimited chip token, keeping surrounding
+ * punctuation and splitting comma-joined words such as "sre,devops".
+ * @param {string} token
+ * @param {boolean} isFirstWord
+ * @param {boolean} isLastWord
+ * @returns {string}
+ */
+function capitalizeChipToken(token, isFirstWord, isLastWord) {
+  if (token.includes(",") && !/^,+$/.test(token)) {
+    const parts = token.split(",");
+    return parts
+      .map((part, i) =>
+        part
+          ? capitalizeChipToken(part, isFirstWord && i === 0, isLastWord && i === parts.length - 1)
+          : part,
+      )
+      .join(",")
+      .replace(/,(?=\S)/g, ", ");
+  }
+  if (
+    token.includes("/") && token !== token.toLowerCase()
+      ? false
+      : /[^\p{L}\p{N}.+#-]/u.test(token.replace(/\//g, "")) && token.includes("/")
+  ) {
+    // Slash pairs with inner punctuation, for example "(sre)/(ml)".
+    return token
+      .split("/")
+      .map((part) => (part ? capitalizeChipToken(part, false, false) : part))
+      .join("/");
+  }
+  // A leading dot belongs to names such as .NET; other edge punctuation is kept as typed.
+  const match = token.match(/^([^\p{L}\p{N}.]*)(\.?.*?)([^\p{L}\p{N}+#]*)$/u);
   if (!match) return token;
   const lead = match[1] ?? "";
   const core = match[2] ?? "";
   const tail = match[3] ?? "";
   if (!core) return token;
-  return lead + capitalizeChipCore(core) + tail;
+  return lead + capitalizeChipCore(core, isFirstWord, isLastWord) + tail;
 }
 
 /**
- * @param {string} core
- * @returns {string}
- */
-function capitalizeChipCore(core) {
-  if (core !== core.toLowerCase()) return core;
-  const known = CHIP_CASING.get(core);
-  if (known) return known;
-  if (core.includes("/")) {
-    return core
-      .split("/")
-      .map((part) => (part ? capitalizeChipCore(part) : part))
-      .join("/");
-  }
-  // Hyphenated words capitalize each part: full-stack -> Full-Stack.
-  if (core.includes("-")) {
-    return core
-      .split("-")
-      .map((part) => (part ? capitalizeChipCore(part) : part))
-      .join("-");
-  }
-  return core.charAt(0).toUpperCase() + core.slice(1);
-}
-
-/**
- * Display-only capitalization for Titles, Never, company, target role, and
- * search query chips. Strips word:/stem: prefixes, capitalizes words typed
- * entirely in lowercase, keeps known acronyms and product names (SRE, IT,
- * DevOps, Node.js, GitHub, CI/CD), keeps small connecting words lowercase
- * inside a phrase, ignores surrounding punctuation, and leaves words that
+ * Display-only capitalization for Titles, Never, company, and target role
+ * chips. Strips word:/stem: prefixes, capitalizes words typed entirely in
+ * lowercase, keeps known acronyms and product names (SRE, IT, DevOps, Node.js,
+ * GitHub, CI/CD, .NET), keeps small connecting words lowercase inside a phrase,
+ * handles punctuation, slash pairs, and hyphenated words, and leaves words that
  * already have an uppercase letter unchanged. The underlying files are never modified.
  * @param {string} keyword
  * @returns {string}
  */
 export function formatChipLabel(keyword) {
-  const cleaned = cleanKeyword(keyword).trim();
+  const cleaned = cleanKeyword(keyword).trim().replace(/_+/g, " ").replace(/\s+/g, " ");
   if (!cleaned) return "";
   // "it" alone is the IT acronym; inside a phrase it may be an ordinary word.
-  if (cleaned.toLowerCase() === "it" && cleaned === cleaned.toLowerCase()) return "IT";
-  // Tokens keep dotted names (node.js) and slash pairs (ci/cd) together.
+  if (cleaned === "it") return "IT";
   const pieces = cleaned.split(/(\s+)/);
-  const tokenCount = pieces.filter((piece) => piece.trim() !== "").length;
+  const tokens = pieces.filter((piece) => piece.trim() !== "");
+  const tokenCount = tokens.length;
   let index = -1;
-  return pieces
-    .map((piece) => {
-      if (piece.trim() === "") return piece;
-      index += 1;
-      const lower = piece.toLowerCase();
-      const isEdge = index === 0 || index === tokenCount - 1;
-      // A leading "it" in a phrase is the IT acronym ("it support"); elsewhere it may be a word.
-      if (index === 0 && tokenCount > 1 && piece === "it") return "IT";
-      if (!isEdge && piece === lower && CHIP_MINOR_WORDS.has(lower)) return piece;
-      return capitalizeChipToken(piece);
+  const out = pieces.map((piece) => {
+    if (piece.trim() === "") return piece;
+    index += 1;
+    return { piece, index };
+  });
+  let previousWord = "";
+  return out
+    .map((item) => {
+      if (typeof item === "string") return item;
+      const { piece, index: i } = item;
+      const bare = piece.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
+      const isFirst = i === 0;
+      const isLast = i === tokenCount - 1;
+      let result;
+      if (bare === "it" && (isFirst || previousWord === "of" || previousWord === "in")) {
+        // "IT Support", "Head of IT": the acronym, not the pronoun.
+        result = piece.replace(/it/i, "IT");
+      } else if (
+        !isFirst &&
+        !isLast &&
+        piece === piece.toLowerCase() &&
+        bare !== "" &&
+        bare.split("/").every((part) => CHIP_MINOR_WORDS.has(part))
+      ) {
+        // Small connecting words, including "(and" and "and/or", stay lowercase inside a phrase.
+        result = piece;
+      } else {
+        result = capitalizeChipToken(piece, isFirst, isLast);
+      }
+      previousWord = bare;
+      return result;
     })
     .join("");
 }
