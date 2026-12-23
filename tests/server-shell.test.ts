@@ -69,6 +69,7 @@ describe("design shell over HTTP", () => {
     expect(linkedUrls()).toEqual([
       "/brand/career-arsenal-mark.svg",
       "/css/action-queue.css",
+      "/css/answers.css",
       "/css/applications.css",
       "/css/documents.css",
       "/css/fonts.css",
@@ -85,6 +86,7 @@ describe("design shell over HTTP", () => {
       "/fonts/outfit-latin-wght-normal.woff2",
       "/js/action-queue-model.js",
       "/js/action-queue.js",
+      "/js/answers-model.js",
       "/js/app.js",
       "/js/applications-model.js",
       "/js/boot.js",
@@ -96,6 +98,7 @@ describe("design shell over HTTP", () => {
       "/js/mail-model.js",
       "/js/nav.js",
       "/js/overview-model.js",
+      "/js/pages/answers.js",
       "/js/pages/applications.js",
       "/js/pages/documents.js",
       "/js/pages/interviews.js",

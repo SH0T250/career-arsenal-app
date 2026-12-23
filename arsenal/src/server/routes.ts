@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
+import { countOpenAnswers } from "../answers/bank.ts";
+import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -31,6 +33,7 @@ export interface AppRoutesOptions {
   mail?: MailRoutesOptions;
   profile?: ProfileRoutesOptions;
   documents?: DocumentsRoutesOptions;
+  answers?: AnswersRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -90,17 +93,23 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
       method: "GET",
       path: "/api/status",
       handler: (_req, res) => {
-        const status = statusResponseSchema.parse(
-          options.getStatus
-            ? options.getStatus()
-            : {
-                ok: true,
-                live: options.liveHub !== undefined && !options.liveHub.closed,
-                dbReady: false,
-                watchedCount: 0,
-                lastChangeAt: options.liveHub?.lastChangeAt ?? null,
-              },
-        );
+        const baseStatus = options.getStatus
+          ? options.getStatus()
+          : {
+              ok: true as const,
+              live: options.liveHub !== undefined && !options.liveHub.closed,
+              dbReady: false,
+              watchedCount: 0,
+              lastChangeAt: options.liveHub?.lastChangeAt ?? null,
+            };
+        const answersOpenCount =
+          options.answers && options.answers.db.isOpen
+            ? countOpenAnswers(options.answers.db)
+            : undefined;
+        const status = statusResponseSchema.parse({
+          ...baseStatus,
+          ...(answersOpenCount !== undefined ? { answersOpenCount } : {}),
+        });
         res.setHeader("Cache-Control", "no-store");
         sendJson(res, 200, status);
       },
@@ -138,6 +147,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.documents) {
     routes.push(...documentsRoutes(options.documents));
+  }
+  if (options.answers) {
+    routes.push(...answersRoutes(options.answers));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

@@ -1069,7 +1069,33 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 14. Answers
 
-Not started. This section will be written when that pull request is built.
+### What this change adds
+
+- **Answer Bank database migration** (`arsenal/src/db/migrations/009_answers.sql`): adds `answer_entries` (for saved answers plus agent-logged `needed` and `review` questions with source and where-seen metadata) and `answer_hidden_keys` (for learned form questions the user chooses to hide).
+- **Answer Bank core and report harvester** (`arsenal/src/answers/schema.ts`, `arsenal/src/answers/bank.ts`):
+  - Defines 30 ordered question topics (with narrow patterns ahead of broad ones) and a plain-word stopword-stripped key so differently worded questions group together.
+  - Reads standing screener defaults from `config/profile.yml` without ever guessing missing fields, and always defaults every EEO self-identification topic to `"Prefer not to answer"`.
+  - Harvests `## Application Answers` sections from `reports/*.md` using the unmodified `engine/application-answers.mjs` parser, strips bold/underline formatting, counts repeated answers and blanks, and flags mixed answers.
+  - Provides `lookupAnswer` with strict precedence: saved answers win first, then standing profile / EEO defaults, while unapproved `review` entries return only as suggestions (`found: false`).
+  - Treats "without ... sponsorship" wordings (for example "without requiring any visa sponsorship" or "without employer sponsorship") as work-authorization questions, keeps onboarding "orientation" questions out of the sexual-orientation EEO topic, finds approved answers to non-Latin or stopword-only questions by exact text, and lets a saved answer keep a long harvested question (up to 4,000 characters) so the learned question is marked covered. It leaves a question for you instead of using a standing default when it asks about work authorization in a non-US country, a current or past salary, or a driver's license number or license history.
+  - Validates all inputs and responses with Zod `.strict()` schemas.
+- **Agent CLI** (`arsenal/scripts/answers.ts`, `npm run answers`): exposes `lookup`, `need`, `learn`, and `list` subcommands backed by the same local SQLite database as the running server.
+- **Answers HTTP routes** (`arsenal/src/server/answers-routes.ts`):
+  - `GET /api/answers`: returns rules, standing answers, saved/needed/review entries, and harvested learned questions with `Cache-Control: no-store`.
+  - `POST /api/answers`: enforces same-origin, `X-Dashboard: 1`, and `application/json`; accepts only `save`, `delete`, and `hide` actions; broadcasts an SSE refresh on writes.
+- **Answers page UI** (`arsenal/public/js/answers-model.js`, `arsenal/public/js/pages/answers.js`, `arsenal/public/css/answers.css`):
+  - Adds `Answers` to the left rail and mobile bottom dock with a live count badge for open `Needs your answer` items.
+  - Renders the 4-tile KPI strip, `Needs your answer` queue (Save / Approve / Dismiss), two-column `Your answers` CRUD panel + `What the agent can and can't do` rules panel, 6-card `About the EEO questions` plain-English guide, `From your profile` standing table, and `Learned from your applications` table with `No answer yet` / `All` filter, `Save an answer` prefill, and `Hide`.
+  - Preserves unsaved form drafts and active input focus across live SSE refreshes.
+  - Shows a multi-line answer in a textarea in `Needs your answer` and `Your answers`, so approving or updating it keeps the line breaks. Single-line answers keep the original text input.
+  - Uses strict DOM APIs and CSS classes only, with zero `innerHTML` and zero inline styles.
+
+### How it is tested
+
+- `tests/answers-bank.test.ts`: topic grouping, EEO always-decline rule, never-guessing unknown profile fields, report harvesting and blank counting, `need` / `learn` deduplication, `lookupAnswer` precedence, hide/delete, and strict Zod schema checks.
+- `tests/answers-model.test.ts`: pure date formatting, seen-where summaries, learned filtering, KPI counts, and static EEO guide data.
+- `tests/server-answers.test.ts`: `GET /api/answers`, `POST /api/answers` security gates (same-origin, `X-Dashboard: 1`, `Content-Type`), save/update/delete/hide lifecycle, 404 handling, and SSE refresh broadcasts.
+- `e2e/answers.spec.ts`: Playwright browser verification of the full Answers workflow (nav badge, rules, EEO guide, standing answers, Save/Approve in Needs your answer, learned prefill/add/update/delete/hide, `All` toggle, and zero CSP violations).
 
 ## PR 15. Learn
 
