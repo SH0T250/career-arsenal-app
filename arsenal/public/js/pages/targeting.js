@@ -556,7 +556,7 @@ export function mountTargeting(doc) {
     if (!trimmed || isLocked()) return;
     // Bind the save (and any overwrite confirmation) to what this page shows before any await.
     const expectedActive = shownActive();
-    const expectedLiveRevision = shownLiveRevision();
+    let expectedLiveRevision = shownLiveRevision();
     if (expectedLiveRevision === null) {
       showToast("Reload the Targeting page before saving a preset.", false);
       return;
@@ -568,6 +568,9 @@ export function mountTargeting(doc) {
       if (!saveFirst) return;
       const savedOk = await saveCurrentFile();
       if (!savedOk) return;
+      // This tab's own file save changed the live files; follow it while keeping the
+      // active preset captured before the save.
+      expectedLiveRevision = shownLiveRevision() ?? expectedLiveRevision;
     }
     busy = true;
     syncEditorChrome();
