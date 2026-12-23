@@ -19,6 +19,7 @@
     "seed": "node arsenal/scripts/seed-demo.ts",
     "answers": "node arsenal/scripts/answers.ts",
     "learn": "node arsenal/scripts/learn.ts",
+    "websites:import": "node arsenal/scripts/websites-import.ts",
     "sync": "node arsenal/scripts/upstream-sync.ts",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run guard"
   },

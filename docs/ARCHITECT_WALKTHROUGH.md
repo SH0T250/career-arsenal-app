@@ -1134,7 +1134,90 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 16. Platforms and websites
 
-Not started. This section will be written when that pull request is built.
+Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in the feature inventory). Platforms tracks curated AI-training gig platforms, local and freelance gig sites, personal status per card, rating and filter chips, and recent Craigslist rows from the scan history. Powerful Websites serves a searchable, category-filtered job-search directory with clean JSON, CSV, and Excel (.xlsx) downloads and a zero-dependency TypeScript directory builder.
+
+### What was built
+
+- **Migration `011_platforms.sql`** (`arsenal/src/db/migrations/011_platforms.sql`): adds the `platform_statuses` table (`id`, `status`, `updated_at`) for local SQLite persistence of personal platform statuses.
+- **Platforms store and schema** (`arsenal/src/platforms/schema.ts`, `arsenal/src/platforms/store.ts`):
+  - Strict Zod (`.strict()`) schemas for platform cards, guide metadata, Craigslist rows, responses, and status updates.
+  - Descriptor-verified confined file reads (`realpath` + `O_NOFOLLOW` + `fstat` identity check + byte caps) for `data/gig-platforms.json`, `data/gig-status.json`, and `data/scan-history.tsv`.
+  - Pure `craigslistRows()` parser returning recent `https://` `craigslist.org` rows, deduplicated per URL and sorted newest first.
+  - One-time legacy import of `data/gig-status.json` into SQLite, plus atomic write-back on status updates.
+  - Strict `https://` URL sanitization on every card link, search link, and source link.
+- **Websites directory builder and pure-TS Excel writer** (`arsenal/src/websites/schema.ts`, `arsenal/src/websites/builder.ts`, `arsenal/src/websites/xlsx.ts`, `arsenal/scripts/websites-import.ts`):
+  - Zero-dependency OpenXML (`.xlsx`) workbook generator using `node:zlib` that writes an anonymous workbook (blank creator and modifier fields) with an `All Websites` sheet plus one sheet per category, styled header row, frozen panes, auto-filter, column widths, wrapped cells, and external `https://` hyperlinks.
+  - Pure TypeScript builder (`npm run websites:import`) supporting `--sample`, `--input <rows.json>`, and Google Sheets `--values` + `--links` exports. Strips tracking/affiliate query parameters, drops private owner links (personal Google Docs/Sheets, Dropbox home, employer logins, loopback hosts), applies Chicago-style Title Case, and neutralizes CSV formula prefixes.
+- **API and download routes** (`arsenal/src/server/platforms-routes.ts`, `arsenal/src/server/websites-routes.ts`, `arsenal/src/server/routes.ts`, `arsenal/scripts/serve.ts`):
+  - `GET /api/platforms` and `POST /api/platforms` (enforcing same-origin, `X-Dashboard: 1`, `Content-Type: application/json`, no query params, strict Zod validation, and SSE refresh broadcast).
+  - `GET /api/websites`, `GET /download/websites.csv`, and `GET /download/websites.xlsx` with confined reads, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment` filenames.
+- **War Room UI** (`arsenal/public/js/platforms-model.js`, `arsenal/public/js/pages/platforms.js`, `arsenal/public/css/platforms.css`, `arsenal/public/js/websites-model.js`, `arsenal/public/js/pages/websites.js`, `arsenal/public/css/websites.css`, `nav.js`, `icons.js`, `app.js`, `index.html`):
+  - Adds **Platforms** and **Websites** to the navigation rail right after **Learn**.
+  - Built strictly with DOM APIs and CSS classes (zero `innerHTML`, zero inline styles).
+  - Preserves search input focus while filtering websites and restores select/chip focus on platform status or filter changes.
+
+### How it is tested
+
+- `tests/platforms-model.test.ts` and `tests/platforms-store.test.ts`: rating chips, filter chips, Craigslist TSV parsing, status validation, SQLite + file persistence, legacy import, URL sanitization, and symlink confinement.
+- `tests/websites-model.test.ts` and `tests/websites-builder.test.ts`: Title Case matrix, tracking-parameter stripping, private-link filtering, CSV formula-prefix neutralization, Google Sheets export importer, and golden `.xlsx` ZIP/OOXML structure checks on the neutral sample.
+- `tests/server-platforms.test.ts` and `tests/server-websites.test.ts`: API security gates, status persistence, CSV/XLSX download headers and magic bytes, 404 empty states, and symlink blocking.
+- `e2e/platforms.spec.ts` and `e2e/websites.spec.ts`: Playwright desktop and mobile tests covering filter chips, status persistence across reload, Craigslist feed, category chips, search focus preservation, CSV/XLSX downloads, empty states, and zero CSP violations.
+
+### Codex review fixes
+
+- **Legacy status import** (`arsenal/src/platforms/store.ts`): a missing, unreadable, oversized, or malformed `data/gig-status.json` no longer marks the one-time import complete. The marker is written only after a successful parse, or when SQLite already holds statuses, and eligibility is rechecked inside the `BEGIN IMMEDIATE` transaction. While the import is still pending and a legacy file exists, status saves skip the mirror write so the recoverable file is never overwritten.
+- **Craigslist rows**: `first_seen` values may be `YYYY-MM-DD` or ISO timestamps, headerless scanner files fall back to the scanner column order, and duplicate URLs keep the newest occurrence.
+- **Sheets import** (`arsenal/src/websites/builder.ts`): both export shapes are validated with Zod, rows are paired with link rows by their original index before blank rows are skipped, fallback URLs that already include `https://` are not prefixed again, and an import that produces no rows is rejected. `npm run websites:import` refuses to write an empty directory unless `--allow-empty` is passed.
+- **Directory publication**: the JSON, CSV, and XLSX files are staged first, checked against the server size limits (8 MB JSON, 16 MB downloads), and published together. If any rename fails, for example a workbook locked on Windows, the earlier outputs are restored from backups.
+- **Status save and focus** (`arsenal/public/js/pages/platforms.js`): a successful save applies the POST response locally before reloading, so a failed reload never leaves a stale or disabled select. Pending saves are tracked per platform id and re-enabled in `finally`. Refreshes restore focus to links as well as selects and filter chips, and a delayed save does not steal focus from a control the user moved to.
+- **Websites focus** (`arsenal/public/js/pages/websites.js`): live refreshes restore focus to a result link or the Show More button.
+- **Small fixes**: migration `011_platforms.sql` adds `STRICT` and length checks, confinement checks use `path.relative` so drive and UNC roots work, `Unreachable` gets the warning chip, and the Craigslist grid uses `minmax(min(100%, 300px), 1fr)` on narrow screens.
+
+### Second Codex and Claude Code review fixes
+
+- **Legacy status import** (`arsenal/src/platforms/store.ts`): the legacy file is read before anything marks the import complete. While it exists but cannot be read or parsed, the import stays pending and mirroring stays blocked, even after statuses were saved. Once repaired, legacy records merge with `INSERT OR IGNORE`, so newer SQLite statuses win.
+- **Sheets import**: a header row (`Category`, `Website`, ...) is skipped, and cells that are not text, numbers, or booleans are rejected.
+- **Directory publication**: backups whose restore fails are kept, and the error names those recovery copies.
+- **Craigslist rows**: duplicates are compared by the full `first_seen` value, so a later same-day timestamp wins.
+- **Duplicate platform ids**: only the first card for each id is shown.
+- **Focus**: after a save, the status select is re-enabled and then refocused. Website result links are restored by category, name, and URL instead of row index.
+- **Private-link filter**: also drops Dropbox share links and `dropboxusercontent.com`, `drive.google.com/uc`, `docs.google.com/a/<domain>/...`, shared Google Photos albums, single-label local hosts, and `100.64.0.0/10`.
+- Migration `011_platforms.sql`: its text at HEAD matches `1bfe867` and the version on PR #32 (`2ecb62a`), which added the status `CHECK`. It differs from the first branch commit `a4876f8` (no status `CHECK`) and from the local preview `be1ce39` (which briefly made it `STRICT` with length checks). It is not `STRICT`. Only a local database created from one of those preview commits would refuse to open, and deleting that local preview database fixes it. PR #32 is not merged, so `main` has no migration 011 yet.
+
+### Sixth review round fixes
+
+- **Private links in every text field** (`arsenal/src/websites/builder.ts`, `arsenal/src/server/websites-routes.ts`): `name`, `category`, `status`, and `checked` are scrubbed the same way as `notes` and `does`, both when the directory is built and when it is read. The category list is rebuilt from the scrubbed rows. Scheme-relative links (`//host/path`) are checked as https links too. Normal names, categories, statuses, and dates are unchanged.
+- **Mirror fingerprint first** (`arsenal/src/platforms/store.ts`): while the legacy import is pending, the SHA-256 of the new mirror is saved before the mirror is renamed into place, and the previous fingerprint is kept until the rename succeeds. If the fingerprint cannot be saved, no mirror is written. Whichever generated mirror is on disk is recognized, so it is never imported as legacy input.
+- **JSON published last** (`arsenal/src/websites/builder.ts`): CSV and XLSX are renamed into place first and the JSON last. Readers rebuild downloads from the JSON, so they keep seeing the previous directory until the JSON changes, and a failure before that point rolls the downloads back. A regression test fails the JSON rename on purpose and checks the real rollback.
+- **Craigslist order** (`arsenal/src/platforms/store.ts`): rows are sorted by full timestamp (or by date when no time is present) before the 30-row cap, so a newer same-day listing is not dropped.
+
+### Fourth review round fixes
+
+- **Legacy envelope** (`arsenal/src/platforms/store.ts`): a legacy status file without a `status` object counts as invalid and is preserved. A missing legacy file no longer completes the import, so a file moved away during a repair and put back later is still merged, without replacing newer SQLite statuses.
+- **Links inside text** (`arsenal/src/websites/builder.ts`, `arsenal/src/server/websites-routes.ts`): URLs written inside `notes` and `does` are scrubbed when the directory is built and again when it is read. Private links become `[private link removed]`, and other links are reduced to clean https links.
+- **Private-link filter**: also drops `drive.usercontent.google.com`, `drive.google.com/a/<domain>/...`, `docs.google.com/uc` and `/open`, Dropbox Paper, MEGA, and WeTransfer links.
+- **Small fixes**: "Not Reachable" gets the warning chip, and platform link focus identity includes the owning element type.
+- **Publication** (`arsenal/src/websites/builder.ts`): `writeWebsitesDirectory` holds an exclusive lock file (`.websites-directory.publish.lock`) in the data folder while it publishes, so two imports cannot interleave their renames. A lock left by a crashed import is removed after five minutes, and a waiting import gives up after 30 seconds with a clear error. If rollback cannot delete a newly published file on a first import, the error now says the directory may be partial.
+- **Sheets alignment** (`arsenal/src/websites/builder.ts`): when the exports say where they start (the `range` of the values export and `startRow`/`startColumn` of the links export), the import refuses if they start at different cells. A values export with `majorDimension` other than `ROWS` is refused.
+
+### Fifth review round fixes
+
+- **Legacy repair** (`arsenal/src/platforms/store.ts`): when the legacy file is away and a status is saved, the app writes a mirror and records its SHA-256 in `meta`. A mirror that matches that hash is never imported as legacy input, so the import stays pending and the original file is still merged when it is restored. The generated mirror may be refreshed, but a real pending legacy file is still never overwritten.
+- **Bare links in text** (`arsenal/src/websites/builder.ts`): private links written without `https://` (such as `docs.google.com/document/d/...`) inside `notes` and `does` are removed too. `docs.google.com/a/<domain>/uc` and `/open` are now private.
+- **Downloads** (`arsenal/src/server/websites-routes.ts`): CSV and XLSX downloads are rebuilt from the sanitized directory JSON, so files written by an older build cannot serve private links.
+- **Publish lock**: a stale lock that cannot be deleted (for example a Windows sharing violation) no longer spins; the wait still ends at the 30 second deadline.
+- **Sheets tabs**: when both exports name their sheet, exports from different sheets are refused.
+- **Craigslist**: rows are identified by their validated `craigslist.org` host, so listings whose company column holds the employer name are kept.
+
+### Third review round fixes
+
+- **Legacy entries** (`arsenal/src/platforms/store.ts`): a legacy status file with any malformed entry (wrong shape, invalid id, or unknown status) counts as invalid, so it is preserved instead of being partly imported and later overwritten.
+- **Cleared statuses**: clearing a status while the legacy import is pending is remembered in `meta`, so repairing the legacy file later does not bring the cleared status back.
+- **Catalog**: a `gig-platforms.json` containing JSON `null` returns an empty catalog instead of throwing.
+- **Craigslist duplicates**: compared by parsed instant, and a later line wins ties.
+- **Clean links** (`arsenal/src/websites/builder.ts`): URLs with embedded credentials are dropped, and sensitive query parameters such as `token`, `api_key`, `sig`, `auth`, `session`, and `invite` are stripped.
+- **Private-link filter**: trailing-dot hosts are normalized, and Dropbox `dl.` links, `docs.google.com/file` and `/drawings`, `share.icloud.com`, `notion.com` non-root paths, IPv6 link-local `fe80::/10`, and `64:ff9b::` are dropped.
+- **Focus** (`arsenal/public/js/pages/platforms.js`): only the most recent save may restore focus to its select, and focused links are restored by platform id and link role, preferring visible links.
 
 ## PR 17. Targeting
 

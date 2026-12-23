@@ -19,6 +19,8 @@ import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
 import { mountAnswers } from "./pages/answers.js";
 import { mountLearn } from "./pages/learn.js";
+import { mountPlatforms } from "./pages/platforms.js";
+import { mountWebsites } from "./pages/websites.js";
 import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -322,6 +324,24 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "learn",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "platforms") {
+    const controller = mountPlatforms(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "platforms",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "websites") {
+    const controller = mountWebsites(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "websites",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
