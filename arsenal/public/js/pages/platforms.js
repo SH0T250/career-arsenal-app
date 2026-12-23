@@ -139,6 +139,8 @@ export function mountPlatforms(doc) {
   let activeFilter = "all";
   /** @type {number | null} */
   let toastTimer = null;
+  /** @type {Set<string>} */
+  const pendingSaves = new Set();
 
   /**
    * @param {string} message
@@ -165,6 +167,8 @@ export function mountPlatforms(doc) {
    */
   async function saveStatus(id, status, selectEl) {
     selectEl.disabled = true;
+    pendingSaves.add(id);
+    let saved = false;
     try {
       const response = await fetch("/api/platforms", {
         method: "POST",
@@ -183,15 +187,50 @@ export function mountPlatforms(doc) {
           // Use default message.
         }
         showToast(message, false);
-        if (!destroyed && data) render(data, id);
+        if (!destroyed && data) render(data, focusAfterSave(id));
         return;
       }
+      /** @type {{ statusAt?: string | null }} */
+      let result = {};
+      try {
+        result = /** @type {{ statusAt?: string | null }} */ (await response.json());
+      } catch {
+        // Fall back to the requested status below.
+      }
+      saved = true;
+      // Apply the saved status locally first, so a failed reload never leaves a stale or disabled select.
+      if (data) {
+        for (const card of [...data.ai, ...data.local]) {
+          if (card.id !== id) continue;
+          card.status = /** @type {PlatformCard["status"]} */ (status);
+          card.statusAt = status ? (result.statusAt ?? null) : null;
+        }
+      }
       showToast("Status saved.", true);
-      await loadPlatforms(id);
+      if (!destroyed && data) render(data, focusAfterSave(id));
     } catch {
       showToast("Could not save status. Check that the local server is running.", false);
-      if (!destroyed && data) render(data, id);
+      if (!destroyed && data) render(data, focusAfterSave(id));
+    } finally {
+      pendingSaves.delete(id);
+      const current = body.querySelector('select[data-pf-status="' + CSS.escape(id) + '"]');
+      if (current instanceof HTMLSelectElement) current.disabled = false;
     }
+    if (saved && !destroyed) await loadPlatforms(null);
+  }
+
+  /**
+   * Returns the saved select id only when focus is still on it or was dropped to the
+   * page body (a disabled select loses focus), so a delayed save never steals focus
+   * from a control the keyboard user moved to.
+   * @param {string} id
+   * @returns {string | null}
+   */
+  function focusAfterSave(id) {
+    const active = doc.activeElement;
+    if (!active || active === doc.body || active === doc.documentElement) return id;
+    if (active instanceof HTMLElement && active.dataset.pfStatus === id) return id;
+    return null;
   }
 
   /**
@@ -310,7 +349,7 @@ export function mountPlatforms(doc) {
   function render(payload, focusSelectId = null) {
     if (destroyed) return;
     // Capture currently focused control so background SSE refreshes never drop keyboard focus.
-    /** @type {{ kind: "status" | "filter"; key: string } | null} */
+    /** @type {{ kind: "status" | "filter" | "link"; key: string; index?: number } | null} */
     let capturedFocus = focusSelectId ? { kind: "status", key: focusSelectId } : null;
     if (
       !capturedFocus &&
@@ -321,6 +360,13 @@ export function mountPlatforms(doc) {
         capturedFocus = { kind: "status", key: doc.activeElement.dataset.pfStatus };
       } else if (doc.activeElement.dataset.pfshow) {
         capturedFocus = { kind: "filter", key: doc.activeElement.dataset.pfshow };
+      } else if (doc.activeElement instanceof HTMLAnchorElement) {
+        const links = Array.from(body.querySelectorAll("a[href]"));
+        capturedFocus = {
+          kind: "link",
+          key: doc.activeElement.getAttribute("href") || "",
+          index: links.indexOf(doc.activeElement),
+        };
       }
     }
     if (payload.ai.length === 0 && payload.local.length === 0 && payload.craigslist.length === 0) {
@@ -544,13 +590,32 @@ export function mountPlatforms(doc) {
 
     body.replaceChildren(cmpPanel, detailPanel, localPanel);
 
+    for (const pendingId of pendingSaves) {
+      const pendingSelect = body.querySelector(
+        'select[data-pf-status="' + CSS.escape(pendingId) + '"]',
+      );
+      if (pendingSelect instanceof HTMLSelectElement) pendingSelect.disabled = true;
+    }
+
     if (capturedFocus) {
-      const selector =
-        capturedFocus.kind === "status"
-          ? 'select[data-pf-status="' + capturedFocus.key + '"]'
-          : 'button[data-pfshow="' + capturedFocus.key + '"]';
-      const target = body.querySelector(selector);
-      if (target instanceof HTMLElement) target.focus();
+      if (capturedFocus.kind === "link") {
+        const links = Array.from(body.querySelectorAll("a[href]"));
+        const sameIndex =
+          capturedFocus.index !== undefined ? links[capturedFocus.index] : undefined;
+        const target =
+          sameIndex instanceof HTMLAnchorElement &&
+          sameIndex.getAttribute("href") === capturedFocus.key
+            ? sameIndex
+            : links.find((a) => a.getAttribute("href") === capturedFocus.key);
+        if (target instanceof HTMLElement) target.focus();
+      } else {
+        const selector =
+          capturedFocus.kind === "status"
+            ? 'select[data-pf-status="' + CSS.escape(capturedFocus.key) + '"]'
+            : 'button[data-pfshow="' + CSS.escape(capturedFocus.key) + '"]';
+        const target = body.querySelector(selector);
+        if (target instanceof HTMLElement) target.focus();
+      }
     }
   }
 

@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "../db/database.ts";
 import {
   MAX_URL_LEN,
@@ -35,6 +35,19 @@ const MAX_SCAN_HISTORY_BYTES = 16 * 1024 * 1024;
 const LEGACY_STATUS_IMPORT_META_KEY = "platforms_legacy_status_imported";
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/;
+
+/** True when child is the root or below it, including drive and UNC roots ending in a separator. */
+function isUnderRoot(realRoot: string, child: string): boolean {
+  const rel = relative(realRoot, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
+}
+
+/** Day part of a YYYY-MM-DD or ISO timestamp value, or null when malformed. */
+function dayOf(raw: string): string | null {
+  const m = ISO_DATE_PREFIX_RE.exec(raw.trim());
+  return m?.[1] ?? null;
+}
 
 export function safeHttps(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -74,7 +87,7 @@ function readConfinedText(
     const ls = lstatSync(candidatePath);
     if (!ls.isFile() && !ls.isSymbolicLink()) return null;
     real = realpathSync(candidatePath);
-    if (real !== realRoot && !real.startsWith(realRoot + sep)) return null;
+    if (!isUnderRoot(realRoot, real)) return null;
   } catch {
     return null;
   }
@@ -144,7 +157,10 @@ function optStringList(raw: unknown, maxItems = 30, maxLen = 500): string[] | un
 }
 
 /**
- * Newest Craigslist rows from scan-history.tsv, craigslist.org https only, one per URL.
+ * Newest Craigslist rows from scan-history.tsv, craigslist.org https only, one per URL
+ * (the newest occurrence wins). Accepts YYYY-MM-DD or ISO timestamp first_seen values.
+ * Headerless files fall back to the scanner column order:
+ * url, first_seen, portal, title, company, status, location.
  * Pure function: takes the raw TSV text.
  */
 export function craigslistRows(
@@ -155,27 +171,41 @@ export function craigslistRows(
   const now = options.now ?? new Date();
   const limit = options.limit ?? 30;
   const lines = String(tsv || "").split(/\r?\n/);
-  const head = (lines.shift() ?? "").split("\t");
-  const col = (name: string) => head.indexOf(name);
-  const iUrl = col("url");
-  const iSeen = col("first_seen");
-  const iTitle = col("title");
-  const iCo = col("company");
-  const iLoc = col("location");
-  if (iUrl < 0 || iSeen < 0 || iTitle < 0 || iCo < 0) return [];
+  const head = (lines[0] ?? "").split("\t").map((h) => h.trim().toLowerCase());
+  const hasHeader = head.includes("url") && head.includes("first_seen");
+  let iUrl: number;
+  let iSeen: number;
+  let iTitle: number;
+  let iCo: number;
+  let iLoc: number;
+  if (hasHeader) {
+    const col = (name: string) => head.indexOf(name);
+    iUrl = col("url");
+    iSeen = col("first_seen");
+    iTitle = col("title");
+    iCo = col("company");
+    iLoc = col("location");
+    lines.shift();
+  } else {
+    iUrl = 0;
+    iSeen = 1;
+    iTitle = 3;
+    iCo = 4;
+    iLoc = 6;
+  }
+  if (iTitle < 0 || iCo < 0) return [];
 
   const today = now.toISOString().slice(0, 10);
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
-  const seen = new Set<string>();
-  const out: CraigslistRow[] = [];
+  const newest = new Map<string, CraigslistRow>();
 
   for (const line of lines) {
     if (!line) continue;
     const cols = line.split("\t");
     const company = cols[iCo] ?? "";
-    const firstSeen = (cols[iSeen] ?? "").trim();
+    const firstSeen = dayOf(cols[iSeen] ?? "");
     if (!/craigslist/i.test(company)) continue;
-    if (!ISO_DATE_RE.test(firstSeen) || firstSeen < cutoff || firstSeen > today) continue;
+    if (!firstSeen || firstSeen < cutoff || firstSeen > today) continue;
     const url = safeHttps(cols[iUrl]);
     if (!url) continue;
     let hostname: string;
@@ -184,9 +214,10 @@ export function craigslistRows(
     } catch {
       continue;
     }
-    if (!/(^|\.)craigslist\.org$/i.test(hostname) || seen.has(url)) continue;
-    seen.add(url);
-    out.push({
+    if (!/(^|\.)craigslist\.org$/i.test(hostname)) continue;
+    const prev = newest.get(url);
+    if (prev && prev.date >= firstSeen) continue;
+    newest.set(url, {
       url,
       date: firstSeen,
       title: (cols[iTitle] ?? "").slice(0, 160),
@@ -194,7 +225,7 @@ export function craigslistRows(
     });
   }
 
-  return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
+  return [...newest.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
 }
 
 interface StoredStatus {
@@ -202,56 +233,110 @@ interface StoredStatus {
   at: string | null;
 }
 
-function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoot: string): void {
-  const already = db
+type LegacyStatusRead =
+  { kind: "missing" } | { kind: "invalid" } | { kind: "ok"; status: Record<string, unknown> };
+
+/**
+ * Reads legacy data/gig-status.json without collapsing failures into an empty map.
+ * A missing file is distinct from a file that exists but cannot be read or parsed,
+ * so an unreadable history is never treated as imported.
+ */
+function readLegacyStatuses(realRoot: string | null, dataRoot: string): LegacyStatusRead {
+  if (!realRoot) return { kind: "invalid" };
+  const candidate = join(dataRoot, "data", "gig-status.json");
+  try {
+    lstatSync(candidate);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT"
+      ? { kind: "missing" }
+      : { kind: "invalid" };
+  }
+  const text = readConfinedText(realRoot, candidate, MAX_STATUS_JSON_BYTES);
+  if (text === null) return { kind: "invalid" };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { kind: "invalid" };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { kind: "invalid" };
+  const status = (raw as Record<string, unknown>).status;
+  if (status === undefined) return { kind: "ok", status: {} };
+  if (!status || typeof status !== "object" || Array.isArray(status)) return { kind: "invalid" };
+  return { kind: "ok", status: status as Record<string, unknown> };
+}
+
+function legacyImportDone(db: Database): boolean {
+  const row = db
     .prepare("SELECT value FROM meta WHERE key = ?")
     .get(LEGACY_STATUS_IMPORT_META_KEY) as { value: string } | undefined;
-  if (already) return;
+  return row !== undefined;
+}
 
-  const existingCount = db.prepare("SELECT COUNT(*) AS count FROM platform_statuses").get() as
-    { count: number } | undefined;
-  if ((existingCount?.count ?? 0) === 0) {
-    const raw = readJsonConfined<{ status?: Record<string, { status?: unknown; at?: unknown }> }>(
-      realRoot,
-      join(dataRoot, "data", "gig-status.json"),
-      MAX_STATUS_JSON_BYTES,
-      {},
-    );
-    const map =
-      raw && typeof raw === "object" && raw.status && typeof raw.status === "object"
-        ? raw.status
-        : {};
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const upsert = db.prepare(
-        "INSERT OR REPLACE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
-      );
-      for (const [id, entry] of Object.entries(map)) {
-        if (!platformIdRegex.test(id) || !entry || typeof entry !== "object") continue;
-        const status = typeof entry.status === "string" ? entry.status : "";
-        if (!status || !STATE_SET.has(status)) continue;
-        const at =
-          typeof entry.at === "string" && ISO_DATE_RE.test(entry.at)
-            ? entry.at
-            : new Date().toISOString().slice(0, 10);
-        upsert.run(id, status, at);
-      }
-      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
-        LEGACY_STATUS_IMPORT_META_KEY,
-        "1",
-      );
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
-    return;
-  }
-
+function markLegacyImportDone(db: Database): void {
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
     LEGACY_STATUS_IMPORT_META_KEY,
     "1",
   );
+}
+
+/**
+ * One-time import of legacy data/gig-status.json into SQLite.
+ * The imported marker is only written when the legacy file was read and parsed
+ * successfully, or when SQLite already holds statuses. A missing file leaves the
+ * import pending so a file restored later is still picked up. An unreadable,
+ * oversized, or malformed file also leaves it pending, and mirroring then refuses
+ * to overwrite that file.
+ */
+function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoot: string): void {
+  if (legacyImportDone(db)) return;
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (legacyImportDone(db)) {
+      db.exec("COMMIT");
+      return;
+    }
+    const existingCount = db.prepare("SELECT COUNT(*) AS count FROM platform_statuses").get() as
+      { count: number } | undefined;
+    if ((existingCount?.count ?? 0) > 0) {
+      markLegacyImportDone(db);
+      db.exec("COMMIT");
+      return;
+    }
+
+    const legacy = readLegacyStatuses(realRoot, dataRoot);
+    if (legacy.kind !== "ok") {
+      db.exec("COMMIT");
+      return;
+    }
+
+    const upsert = db.prepare(
+      "INSERT OR REPLACE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
+    );
+    for (const [id, entry] of Object.entries(legacy.status)) {
+      if (!platformIdRegex.test(id) || !entry || typeof entry !== "object") continue;
+      const e = entry as { status?: unknown; at?: unknown };
+      const status = typeof e.status === "string" ? e.status : "";
+      if (!status || !STATE_SET.has(status)) continue;
+      const at =
+        typeof e.at === "string" && ISO_DATE_RE.test(e.at)
+          ? e.at
+          : new Date().toISOString().slice(0, 10);
+      upsert.run(id, status, at);
+    }
+    markLegacyImportDone(db);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+/** True when mirroring would overwrite a legacy status file that has not been imported yet. */
+function legacyStatusPending(db: Database, realRoot: string | null, dataRoot: string): boolean {
+  if (legacyImportDone(db)) return false;
+  return readLegacyStatuses(realRoot, dataRoot).kind !== "missing";
 }
 
 function loadStatusMap(db: Database): Map<string, StoredStatus> {
@@ -437,9 +522,10 @@ function mirrorStatusesToFile(db: Database, dataRoot: string): void {
     const dataDir = join(realRoot, "data");
     mkdirSync(dataDir, { recursive: true });
     const realDataDir = realpathSync(dataDir);
-    if (realDataDir !== realRoot && !realDataDir.startsWith(realRoot + sep)) return;
+    if (!isUnderRoot(realRoot, realDataDir)) return;
 
     const target = join(realDataDir, "gig-status.json");
+    if (legacyStatusPending(db, realRoot, dataRoot)) return;
     try {
       const ls = lstatSync(target);
       if (ls.isSymbolicLink() || !ls.isFile()) return;

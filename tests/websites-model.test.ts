@@ -14,6 +14,7 @@ describe("websites model", () => {
     expect(websiteTone("Updated")).toBe("ok");
     expect(websiteTone("Sign-In Needed")).toBe("acc");
     expect(websiteTone("Timed Out")).toBe("warn");
+    expect(websiteTone("Unreachable")).toBe("warn");
     expect(websiteTone("")).toBe("warn");
   });
 

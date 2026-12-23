@@ -59,6 +59,38 @@ describe("craigslistRows", () => {
       },
     ]);
   });
+
+  it("reads ISO timestamp dates, headerless scanner rows, and keeps the newest duplicate", () => {
+    const stamped = [
+      "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
+      "https://sfbay.craigslist.org/cpg/d/9.html\t2026-12-19T10:00:00.000Z\tcl\tStamped gig\tCraigslist\tadded\tMetro Area",
+    ].join("\n");
+    expect(craigslistRows(stamped, { now: new Date("2026-12-20T12:00:00Z") })).toEqual([
+      {
+        url: "https://sfbay.craigslist.org/cpg/d/9.html",
+        date: "2026-12-19",
+        title: "Stamped gig",
+        location: "Metro Area",
+      },
+    ]);
+
+    const headerless = [
+      "https://sfbay.craigslist.org/cpg/d/8.html\t2026-12-15\tcl\tHeaderless gig\tCraigslist\tadded\tMetro Area",
+    ].join("\n");
+    expect(craigslistRows(headerless, { now: new Date("2026-12-20T12:00:00Z") })[0]?.title).toBe(
+      "Headerless gig",
+    );
+
+    const dupes = [
+      "url\tfirst_seen\ttitle\tcompany\tlocation",
+      "https://sfbay.craigslist.org/cpg/d/5.html\t2026-12-11\tFirst older\tCraigslist\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/5.html\t2026-12-19\tLater newer\tCraigslist\tMetro Area",
+    ].join("\n");
+    const rows = craigslistRows(dupes, { now: new Date("2026-12-20T12:00:00Z") });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.date).toBe("2026-12-19");
+    expect(rows[0]?.title).toBe("Later newer");
+  });
 });
 
 describe("platforms store", () => {
@@ -152,6 +184,65 @@ describe("platforms store", () => {
         .prepare("SELECT status, updated_at FROM platform_statuses WHERE id = ?")
         .get("beta-ai") as { status: string; updated_at: string } | undefined;
       expect(imported).toEqual({ status: "watching", updated_at: "2026-12-15" });
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("does not mark a malformed legacy gig-status.json as imported and never overwrites it", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({ ai: [{ id: "alpha-ai", name: "Alpha AI" }], local: [] }),
+    );
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    const broken = '{ "status": { "alpha-ai": { "status": "active"';
+    writeFileSync(legacyPath, broken);
+
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      const marker = () =>
+        wsDb.db
+          .prepare("SELECT value FROM meta WHERE key = ?")
+          .get("platforms_legacy_status_imported");
+      expect(marker()).toBeUndefined();
+
+      const saved = setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "watching" });
+      expect(saved.ok).toBe(true);
+      expect(readFileSync(legacyPath, "utf8")).toBe(broken);
+      expect(marker()).toBeUndefined();
+
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({ status: { "alpha-ai": { status: "applied", at: "2026-12-01" } } }),
+      );
+      // SQLite already holds a status, so the repaired file is not re-imported over it,
+      // but the import is now complete and mirroring resumes.
+      const built = buildPlatforms(wsDb.db, dataRoot);
+      expect(built.ai[0]?.status).toBe("watching");
+      expect(marker()).toBeDefined();
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("imports a repaired legacy gig-status.json on a later read when nothing was saved yet", () => {
+    const dataRoot = makeTempWorkspace();
+    const legacyPath = join(dataRoot, "data", "gig-status.json");
+    writeFileSync(legacyPath, "not json");
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      buildPlatforms(wsDb.db, dataRoot);
+      writeFileSync(
+        legacyPath,
+        JSON.stringify({ status: { "beta-ai": { status: "active", at: "2026-12-02" } } }),
+      );
+      buildPlatforms(wsDb.db, dataRoot);
+      const imported = wsDb.db
+        .prepare("SELECT status, updated_at FROM platform_statuses WHERE id = ?")
+        .get("beta-ai") as { status: string; updated_at: string } | undefined;
+      expect(imported).toEqual({ status: "active", updated_at: "2026-12-02" });
     } finally {
       wsDb.db.close();
     }

@@ -225,6 +225,29 @@ export function mountWebsites(doc) {
       if (target instanceof HTMLButtonElement) target.focus();
     }
 
+    // Capture a focused result link or pagination button so live refreshes keep keyboard focus.
+    /** @type {{ kind: "more" } | { kind: "link"; rowIdx: string; linkIdx: number; href: string } | null} */
+    let capturedResultFocus = null;
+    if (
+      focusRowIndex === null &&
+      doc.activeElement instanceof HTMLElement &&
+      resultsHost.contains(doc.activeElement)
+    ) {
+      const active = doc.activeElement;
+      if (active.matches("button[data-webmore]")) {
+        capturedResultFocus = { kind: "more" };
+      } else if (active instanceof HTMLAnchorElement) {
+        const tr = active.closest("tr");
+        const links = tr ? Array.from(tr.querySelectorAll("a[href]")) : [];
+        capturedResultFocus = {
+          kind: "link",
+          rowIdx: tr?.dataset.rowIdx ?? "",
+          linkIdx: links.indexOf(active),
+          href: active.getAttribute("href") || "",
+        };
+      }
+    }
+
     if (list.length === 0) {
       resultsHost.replaceChildren(el(doc, "p", "wb-empty", "No websites match that search."));
       return;
@@ -321,6 +344,23 @@ export function mountWebsites(doc) {
       } else {
         const moreAgain = resultsHost.querySelector("button[data-webmore]");
         if (moreAgain instanceof HTMLButtonElement) moreAgain.focus();
+      }
+    } else if (capturedResultFocus) {
+      if (capturedResultFocus.kind === "more") {
+        const moreAgain = resultsHost.querySelector("button[data-webmore]");
+        if (moreAgain instanceof HTMLButtonElement) moreAgain.focus();
+      } else {
+        const row = resultsHost.querySelector(
+          'tr[data-row-idx="' + CSS.escape(capturedResultFocus.rowIdx) + '"]',
+        );
+        const links = row ? Array.from(row.querySelectorAll("a[href]")) : [];
+        const same = links[capturedResultFocus.linkIdx];
+        const target =
+          same instanceof HTMLAnchorElement &&
+          same.getAttribute("href") === capturedResultFocus.href
+            ? same
+            : links.find((a) => a.getAttribute("href") === capturedResultFocus.href);
+        if (target instanceof HTMLElement) target.focus();
       }
     }
   }

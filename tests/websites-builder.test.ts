@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -211,5 +211,74 @@ describe("websites builder", () => {
       readFileSync(join(dir, "data", "websites-directory.json"), "utf8"),
     ) as { rows: unknown[] };
     expect(parsed.rows).toHaveLength(1);
+  });
+
+  it("pairs Sheets rows by original index when blank rows exist and keeps fully qualified fallback URLs", () => {
+    const { directory } = buildDirectoryFromSheetsExport(
+      {
+        values: [
+          [],
+          [
+            "job boards",
+            "hiring cafe",
+            "Aggregator",
+            "https://hiring.cafe/",
+            "",
+            "",
+            "",
+            "reachable",
+          ],
+          ["job boards", "levels fyi", "Pay", "levels.fyi", "", "", "", "reachable"],
+        ],
+      },
+      {
+        sheets: [
+          {
+            data: [
+              {
+                rowData: [
+                  { values: [] },
+                  { values: [{}, {}, { hyperlink: "https://hiring.cafe/jobs" }] },
+                  { values: [] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { generated: "2026-12-23" },
+    );
+    expect(directory.rows.map((r) => r.url)).toEqual([
+      "https://hiring.cafe/jobs",
+      "https://levels.fyi/",
+    ]);
+  });
+
+  it("rejects swapped, malformed, or empty Sheets exports instead of building an empty directory", () => {
+    const links = { sheets: [{ data: [{ rowData: [{ values: [] }] }] }] };
+    expect(() => buildDirectoryFromSheetsExport(links, links)).toThrow(/values export/);
+    expect(() => buildDirectoryFromSheetsExport({ values: [["a", "b"]] }, { values: [] })).toThrow(
+      /links export/,
+    );
+    expect(() =>
+      buildDirectoryFromSheetsExport({ values: [] }, { sheets: [{ data: [{ rowData: [] }] }] }),
+    ).toThrow(/no website rows/);
+  });
+
+  it("leaves existing outputs untouched when a replacement output cannot be published", () => {
+    const dir = mkdtempSync(join(tmpdir(), "arsenal-websites-"));
+    tempDirs.push(dir);
+    const { directory } = buildDirectoryFromRows(SAMPLE_WEBSITE_ROWS, { generated: "2026-12-23" });
+    writeWebsitesDirectory(dir, directory);
+    const before = ["json", "csv", "xlsx"].map((ext) =>
+      readFileSync(join(dir, "data", "websites-directory." + ext)),
+    );
+    // A directory at the workbook path makes the final rename fail after JSON and CSV were staged.
+    rmSync(join(dir, "data", "websites-directory.xlsx"));
+    mkdirSync(join(dir, "data", "websites-directory.xlsx"));
+    const changed = { ...directory, generated: "2026-12-24" };
+    expect(() => writeWebsitesDirectory(dir, changed)).toThrow();
+    expect(readFileSync(join(dir, "data", "websites-directory.json"))).toEqual(before[0]);
+    expect(readFileSync(join(dir, "data", "websites-directory.csv"))).toEqual(before[1]);
   });
 });

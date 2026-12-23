@@ -75,6 +75,13 @@ function main(): void {
     process.exit(1);
   }
 
+  if (result.directory.rows.length === 0 && !args.includes("--allow-empty")) {
+    console.error(
+      "Import produced no website rows; refusing to overwrite the directory. Pass --allow-empty to write an empty one.",
+    );
+    process.exit(1);
+  }
+
   writeWebsitesDirectory(resolve(outRoot), result.directory);
   console.log(
     JSON.stringify({

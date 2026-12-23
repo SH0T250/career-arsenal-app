@@ -9,7 +9,7 @@ import {
   statSync,
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { join, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cleanUrl, isPrivateUrl } from "../websites/builder.ts";
 import { websitesDirectorySchema } from "../websites/schema.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
@@ -29,6 +29,11 @@ function assertNoQuery(req: IncomingMessage): void {
   }
 }
 
+function isUnderRoot(realRoot: string, child: string): boolean {
+  const rel = relative(realRoot, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
+}
+
 function readConfinedBuffer(dataRoot: string, filename: string, maxBytes: number): Buffer | null {
   let realRoot: string;
   let realFile: string;
@@ -38,7 +43,7 @@ function readConfinedBuffer(dataRoot: string, filename: string, maxBytes: number
     const ls = lstatSync(candidate);
     if (!ls.isFile() && !ls.isSymbolicLink()) return null;
     realFile = realpathSync(candidate);
-    if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) return null;
+    if (!isUnderRoot(realRoot, realFile)) return null;
   } catch {
     return null;
   }

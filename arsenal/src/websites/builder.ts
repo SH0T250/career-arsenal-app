@@ -1,6 +1,16 @@
-import { lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { z } from "zod";
 import { websitesDirectorySchema, type WebsiteRow, type WebsitesDirectory } from "./schema.ts";
 import { buildWebsitesXlsx } from "./xlsx.ts";
 
@@ -290,24 +300,86 @@ export function buildDirectoryFromRows(
 }
 
 interface SheetsLinkCell {
-  hyperlink?: string;
-  textFormatRuns?: { format?: { link?: { uri?: string } } }[];
+  hyperlink?: string | undefined;
+  textFormatRuns?:
+    { format?: { link?: { uri?: string | undefined } | undefined } | undefined }[] | undefined;
 }
 
-interface SheetsLinksExport {
-  sheets?: { data?: { rowData?: { values?: SheetsLinkCell[] }[] }[] }[];
+/** Sheets values export: a values array of row arrays. */
+const sheetsValuesSchema = z.object({ values: z.array(z.array(z.unknown())) }).loose();
+
+const sheetsLinkCellSchema = z
+  .object({
+    hyperlink: z.string().optional(),
+    textFormatRuns: z
+      .array(
+        z
+          .object({
+            format: z
+              .object({ link: z.object({ uri: z.string().optional() }).loose().optional() })
+              .loose()
+              .optional(),
+          })
+          .loose(),
+      )
+      .optional(),
+  })
+  .loose();
+
+/** Sheets links export: sheets[0].data[0].rowData array. */
+const sheetsLinksSchema = z
+  .object({
+    sheets: z
+      .array(
+        z
+          .object({
+            data: z
+              .array(
+                z
+                  .object({
+                    rowData: z.array(
+                      z.object({ values: z.array(sheetsLinkCellSchema).optional() }).loose(),
+                    ),
+                  })
+                  .loose(),
+              )
+              .min(1),
+          })
+          .loose(),
+      )
+      .min(1),
+  })
+  .loose();
+
+function cellText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
 }
 
 /**
  * Compatibility importer for the Google Sheets export shape (values.json + links.json).
+ * Validates both export shapes, pairs rows by their original index before skipping
+ * blank rows, and rejects imports that would produce no rows, so swapped or
+ * malformed export files can never overwrite an existing directory with nothing.
  */
 export function buildDirectoryFromSheetsExport(
-  valuesExport: { values?: string[][] },
-  linksExport: SheetsLinksExport,
+  valuesExport: unknown,
+  linksExport: unknown,
   options: { generated?: string } = {},
 ): BuildDirectoryResult {
-  const vals = (valuesExport.values ?? []).filter((r) => Array.isArray(r) && r.length > 1 && r[1]);
-  const links = linksExport.sheets?.[0]?.data?.[0]?.rowData ?? [];
+  const valuesParsed = sheetsValuesSchema.safeParse(valuesExport);
+  if (!valuesParsed.success) {
+    throw new Error("values export is not a Sheets values export (missing values array).");
+  }
+  const linksParsed = sheetsLinksSchema.safeParse(linksExport);
+  if (!linksParsed.success) {
+    throw new Error(
+      "links export is not a Sheets links export (missing sheets[0].data[0].rowData).",
+    );
+  }
+  const vals = valuesParsed.data.values;
+  const links = linksParsed.data.sheets[0]?.data?.[0]?.rowData ?? [];
   if (vals.length !== links.length) {
     throw new Error(
       "Row count mismatch between values (" +
@@ -318,16 +390,21 @@ export function buildDirectoryFromSheetsExport(
     );
   }
 
-  const inputs: RawWebsiteInput[] = vals.map((row, idx) => {
-    const padded = [...row];
+  const inputs: RawWebsiteInput[] = [];
+  vals.forEach((row, idx) => {
+    const padded = row.map(cellText);
+    if (padded.length <= 1 || !(padded[1] ?? "").trim()) return;
     while (padded.length < 10) padded.push("");
     const cells = links[idx]?.values ?? [];
     const cell = (i: number): SheetsLinkCell => cells[i] ?? {};
-    const url = cell(2).hyperlink || (padded[3] ? "https://" + padded[3] : "");
+    const fallback = (padded[3] ?? "").trim();
+    const url =
+      cell(2).hyperlink ||
+      (!fallback ? "" : /^https?:\/\//i.test(fallback) ? fallback : "https://" + fallback);
     const noteLinks = (cell(3).textFormatRuns ?? [])
       .map((run) => run.format?.link?.uri ?? "")
       .filter(Boolean);
-    return {
+    inputs.push({
       category: padded[0] ?? "",
       name: padded[1] ?? "",
       does: padded[2] ?? "",
@@ -337,10 +414,16 @@ export function buildDirectoryFromSheetsExport(
       demo: cell(4).hyperlink ?? "",
       status: padded[7] ?? "",
       checked: padded[9] ?? "",
-    };
+    });
   });
 
-  return buildDirectoryFromRows(inputs, options);
+  const result = buildDirectoryFromRows(inputs, options);
+  if (result.directory.rows.length === 0) {
+    throw new Error(
+      "Sheets import produced no website rows; refusing to write an empty directory.",
+    );
+  }
+  return result;
 }
 
 function csvEscape(value: string): string {
@@ -389,12 +472,30 @@ export function formatWebsitesCsv(rows: readonly WebsiteRow[]): string {
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
-function writeAtomicConfined(
-  realDataDir: string,
-  filename: string,
-  content: string | Buffer,
-): void {
-  const target = join(realDataDir, filename);
+const OUTPUT_FILES = [
+  "websites-directory.json",
+  "websites-directory.csv",
+  "websites-directory.xlsx",
+] as const;
+
+// Match the server read limits so a written file is always downloadable.
+const MAX_OUTPUT_JSON_BYTES = 8 * 1024 * 1024;
+const MAX_OUTPUT_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+
+function isUnderRoot(realRoot: string, child: string): boolean {
+  const rel = relative(realRoot, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
+}
+
+function removeQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+function assertRegularOrMissing(target: string, filename: string): void {
   try {
     const ls = lstatSync(target);
     if (ls.isSymbolicLink() || !ls.isFile()) {
@@ -403,45 +504,90 @@ function writeAtomicConfined(
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
   }
-  const tmp = join(dirname(target), "." + filename + "." + randomUUID() + ".tmp");
-  try {
-    if (typeof content === "string") {
-      writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    } else {
-      writeFileSync(tmp, content, { flag: "wx", mode: 0o600 });
-    }
-    renameSync(tmp, target);
-  } catch (err) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw err;
-  }
 }
 
+/**
+ * Writes the JSON, CSV, and XLSX outputs as one publication:
+ * 1. Stage every output as a temp file and check its size against the server limits.
+ * 2. Copy existing outputs to backups.
+ * 3. Rename each staged file into place; on any failure restore every backup so the
+ *    three files never mix an old and a new directory (for example when a workbook
+ *    is locked on Windows).
+ */
 export function writeWebsitesDirectory(dataRoot: string, directory: WebsitesDirectory): void {
   const validated = websitesDirectorySchema.parse(directory);
   const realRoot = realpathSync(resolve(dataRoot));
   const dataDir = join(realRoot, "data");
   mkdirSync(dataDir, { recursive: true });
   const realDataDir = realpathSync(dataDir);
-  if (realDataDir !== realRoot && !realDataDir.startsWith(realRoot + sep)) {
+  if (!isUnderRoot(realRoot, realDataDir)) {
     throw new Error("Data directory resolves outside data root.");
   }
 
-  writeAtomicConfined(
-    realDataDir,
-    "websites-directory.json",
+  const contents: (string | Buffer)[] = [
     JSON.stringify(validated, null, 2) + "\n",
-  );
-  writeAtomicConfined(realDataDir, "websites-directory.csv", formatWebsitesCsv(validated.rows));
-  writeAtomicConfined(
-    realDataDir,
-    "websites-directory.xlsx",
+    formatWebsitesCsv(validated.rows),
     buildWebsitesXlsx(validated.rows, validated.categories),
+  ];
+  const sizes = contents.map((c) =>
+    typeof c === "string" ? Buffer.byteLength(c, "utf8") : c.length,
   );
+  if ((sizes[0] ?? 0) > MAX_OUTPUT_JSON_BYTES) {
+    throw new Error("websites-directory.json exceeds the 8 MB server limit.");
+  }
+  for (const i of [1, 2]) {
+    if ((sizes[i] ?? 0) > MAX_OUTPUT_DOWNLOAD_BYTES) {
+      throw new Error(OUTPUT_FILES[i] + " exceeds the 16 MB download limit.");
+    }
+  }
+
+  const targets = OUTPUT_FILES.map((f) => join(realDataDir, f));
+  targets.forEach((t, i) => assertRegularOrMissing(t, OUTPUT_FILES[i] ?? ""));
+
+  const staged: string[] = [];
+  const backups = new Map<number, string>();
+  const published: number[] = [];
+  try {
+    contents.forEach((content, i) => {
+      const tmp = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".tmp");
+      staged.push(tmp);
+      if (typeof content === "string") {
+        writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      } else {
+        writeFileSync(tmp, content, { flag: "wx", mode: 0o600 });
+      }
+    });
+
+    targets.forEach((target, i) => {
+      if (!existsSync(target)) return;
+      const backup = join(realDataDir, "." + OUTPUT_FILES[i] + "." + randomUUID() + ".bak");
+      copyFileSync(target, backup);
+      backups.set(i, backup);
+    });
+
+    staged.forEach((tmp, i) => {
+      const target = targets[i];
+      if (!target) return;
+      renameSync(tmp, target);
+      published.push(i);
+    });
+  } catch (err) {
+    for (const i of published) {
+      const target = targets[i];
+      if (!target) continue;
+      const backup = backups.get(i);
+      try {
+        if (backup) copyFileSync(backup, target);
+        else unlinkSync(target);
+      } catch {
+        // Best effort restore; backups are kept below if restore fails.
+      }
+    }
+    throw err;
+  } finally {
+    for (const tmp of staged) removeQuietly(tmp);
+    for (const backup of backups.values()) removeQuietly(backup);
+  }
 }
 
 /** Neutral, public, non-personal sample directory for tests and quick starts. */

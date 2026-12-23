@@ -1163,6 +1163,16 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - `tests/server-platforms.test.ts` and `tests/server-websites.test.ts`: API security gates, status persistence, CSV/XLSX download headers and magic bytes, 404 empty states, and symlink blocking.
 - `e2e/platforms.spec.ts` and `e2e/websites.spec.ts`: Playwright desktop and mobile tests covering filter chips, status persistence across reload, Craigslist feed, category chips, search focus preservation, CSV/XLSX downloads, empty states, and zero CSP violations.
 
+### Codex review fixes
+
+- **Legacy status import** (`arsenal/src/platforms/store.ts`): a missing, unreadable, oversized, or malformed `data/gig-status.json` no longer marks the one-time import complete. The marker is written only after a successful parse, or when SQLite already holds statuses, and eligibility is rechecked inside the `BEGIN IMMEDIATE` transaction. While the import is still pending and a legacy file exists, status saves skip the mirror write so the recoverable file is never overwritten.
+- **Craigslist rows**: `first_seen` values may be `YYYY-MM-DD` or ISO timestamps, headerless scanner files fall back to the scanner column order, and duplicate URLs keep the newest occurrence.
+- **Sheets import** (`arsenal/src/websites/builder.ts`): both export shapes are validated with Zod, rows are paired with link rows by their original index before blank rows are skipped, fallback URLs that already include `https://` are not prefixed again, and an import that produces no rows is rejected. `npm run websites:import` refuses to write an empty directory unless `--allow-empty` is passed.
+- **Directory publication**: the JSON, CSV, and XLSX files are staged first, checked against the server size limits (8 MB JSON, 16 MB downloads), and published together. If any rename fails, for example a workbook locked on Windows, the earlier outputs are restored from backups.
+- **Status save and focus** (`arsenal/public/js/pages/platforms.js`): a successful save applies the POST response locally before reloading, so a failed reload never leaves a stale or disabled select. Pending saves are tracked per platform id and re-enabled in `finally`. Refreshes restore focus to links as well as selects and filter chips, and a delayed save does not steal focus from a control the user moved to.
+- **Websites focus** (`arsenal/public/js/pages/websites.js`): live refreshes restore focus to a result link or the Show More button.
+- **Small fixes**: migration `011_platforms.sql` adds `STRICT` and length checks, confinement checks use `path.relative` so drive and UNC roots work, `Unreachable` gets the warning chip, and the Craigslist grid uses `minmax(min(100%, 300px), 1fr)` on narrow screens.
+
 ## PR 17. Targeting
 
 Not started. This section will be written when that pull request is built.
