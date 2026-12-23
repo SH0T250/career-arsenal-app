@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
+import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -31,6 +32,7 @@ export interface AppRoutesOptions {
   mail?: MailRoutesOptions;
   profile?: ProfileRoutesOptions;
   documents?: DocumentsRoutesOptions;
+  answers?: AnswersRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -138,6 +140,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.documents) {
     routes.push(...documentsRoutes(options.documents));
+  }
+  if (options.answers) {
+    routes.push(...answersRoutes(options.answers));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

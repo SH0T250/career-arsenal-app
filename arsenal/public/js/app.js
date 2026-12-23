@@ -17,6 +17,7 @@ import { mountLeads } from "./pages/leads.js";
 import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
 import { mountProfile } from "./pages/profile.js";
+import { mountAnswers } from "./pages/answers.js";
 import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -172,6 +173,33 @@ function syncAccentFromStorage() {
   return accent;
 }
 
+/** @param {number} count */
+function setAnswersBadge(count) {
+  const badge = document.getElementById("nbAnswers");
+  if (!badge) return;
+  if (count > 0) {
+    badge.textContent = String(count);
+    badge.hidden = false;
+  } else {
+    badge.textContent = "";
+    badge.hidden = true;
+  }
+}
+
+async function refreshAnswersBadge() {
+  try {
+    const res = await fetch("/api/answers", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const open =
+      (Array.isArray(data?.needed) ? data.needed.length : 0) +
+      (Array.isArray(data?.review) ? data.review.length : 0);
+    setAnswersBadge(open);
+  } catch {
+    // Ignore transient errors on background badge refresh.
+  }
+}
+
 function buildNav() {
   for (const item of NAV_ITEMS) {
     const li = document.createElement("li");
@@ -183,6 +211,13 @@ function buildNav() {
     label.className = "rail-label";
     label.textContent = item.label;
     link.append(createIcon(document, item.icon), label);
+    if (item.id === "answers") {
+      const badge = document.createElement("span");
+      badge.className = "rail-badge";
+      badge.id = "nbAnswers";
+      badge.hidden = true;
+      link.append(badge);
+    }
     li.append(link);
     navList.append(li);
   }
@@ -267,6 +302,17 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "documents",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "answers") {
+    const controller = mountAnswers(document, {
+      onOpenCountChange: (count) => setAnswersBadge(count),
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "answers",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
@@ -477,6 +523,7 @@ window.addEventListener(LIVE_REFRESH_EVENT, () => {
   }
   pendingRefresh = false;
   route();
+  void refreshAnswersBadge();
 });
 
 view.addEventListener("focusout", (event) => {
