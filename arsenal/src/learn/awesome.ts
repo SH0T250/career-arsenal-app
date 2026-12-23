@@ -152,6 +152,7 @@ function readLegacyFileCache(dataRoot: string): CachedAwesome | null {
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   const contentLength = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
     throw new Error("response exceeded size limit");
   }
   if (!response.body) {
@@ -208,7 +209,11 @@ export async function getAwesomeIndex(
   if (!cached) {
     const legacy = readLegacyFileCache(dataRoot);
     if (legacy && legacy.lists.length > 0) {
-      writeDbCache(db, legacy);
+      try {
+        writeDbCache(db, legacy);
+      } catch {
+        // Keep serving the legacy copy even if SQLite is busy.
+      }
       cached = legacy;
     }
   }
@@ -232,49 +237,55 @@ export async function getAwesomeIndex(
   if (existingRefresh) return existingRefresh;
 
   const doFetch = options.fetchImpl ?? fetch;
-  const refreshPromise = (async (): Promise<AwesomeIndexResponse> => {
-    try {
-      const response = await doFetch(AWESOME_README_URL, {
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!response.ok) {
-        throw new Error(`GitHub answered ${response.status}`);
-      }
-      const text = await readBoundedText(response, MAX_DOWNLOAD_BYTES);
-      const lists = parseAwesome(text);
-      if (lists.length < MIN_EXPECTED_LISTS) {
-        throw new Error("index looked incomplete");
-      }
-      const fresh: CachedAwesome = {
-        at: new Date(nowMs).toISOString(),
-        source: AWESOME_SOURCE_URL,
-        lists,
-      };
-      writeDbCache(db, fresh);
-      return {
-        at: fresh.at,
-        source: fresh.source,
-        lists: fresh.lists,
-      };
-    } catch (error) {
-      if (cached && cached.lists.length > 0) {
-        return {
-          at: cached.at,
-          source: cached.source,
-          lists: cached.lists,
-          stale: true,
+  const refreshPromise: Promise<AwesomeIndexResponse> =
+    (async (): Promise<AwesomeIndexResponse> => {
+      try {
+        const response = await doFetch(AWESOME_README_URL, {
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error(`GitHub answered ${response.status}`);
+        }
+        const text = await readBoundedText(response, MAX_DOWNLOAD_BYTES);
+        const lists = parseAwesome(text);
+        if (lists.length < MIN_EXPECTED_LISTS) {
+          throw new Error("index looked incomplete");
+        }
+        const fresh: CachedAwesome = {
+          at: new Date(nowMs).toISOString(),
+          source: AWESOME_SOURCE_URL,
+          lists,
         };
+        writeDbCache(db, fresh);
+        return {
+          at: fresh.at,
+          source: fresh.source,
+          lists: fresh.lists,
+        };
+      } catch (error) {
+        if (cached && cached.lists.length > 0) {
+          return {
+            at: cached.at,
+            source: cached.source,
+            lists: cached.lists,
+            stale: true,
+          };
+        }
+        const message = error instanceof Error ? error.message : "network error";
+        return {
+          at: null,
+          lists: [],
+          error: `Couldn't load the awesome index: ${message.slice(0, 200)}`,
+        };
+      } finally {
+        queueMicrotask(() => {
+          if (inFlightRefreshes.get(db) === refreshPromise) {
+            inFlightRefreshes.delete(db);
+          }
+        });
       }
-      const message = error instanceof Error ? error.message : "network error";
-      return {
-        at: null,
-        lists: [],
-        error: `Couldn't load the awesome index: ${message.slice(0, 200)}`,
-      };
-    } finally {
-      inFlightRefreshes.delete(db);
-    }
-  })();
+    })();
 
   inFlightRefreshes.set(db, refreshPromise);
   return refreshPromise;

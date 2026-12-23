@@ -145,32 +145,20 @@ function hasMetaFlag(db: Database, key: string): boolean {
 }
 
 function setMetaFlag(db: Database, key: string, value: string): void {
-  try {
-    db.prepare(
-      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    ).run(key, value);
-  } catch {
-    // meta table is created by 001_init.sql; ignore if absent in an isolated test.
-  }
+  db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(key, value);
 }
 
 /**
  * One-time import from legacy data/learning-path.json into SQLite when the
  * SQLite learn tables are empty and the legacy file exists.
- * Sets the imported marker atomically inside the transaction so a failed or
- * malformed import never permanently suppresses future retries.
+ * Uses BEGIN IMMEDIATE, rechecks eligibility inside the transaction, and only
+ * commits the imported marker when valid data (or an intentionally empty file)
+ * was imported.
  */
 function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void {
   if (hasMetaFlag(db, LEGACY_IMPORT_META_KEY)) return;
-  const topicCount = (db.prepare("SELECT COUNT(*) AS c FROM learn_topics").get() as { c: number })
-    .c;
-  const certCount = (
-    db.prepare("SELECT COUNT(*) AS c FROM learn_cert_statuses").get() as { c: number }
-  ).c;
-  if (topicCount > 0 || certCount > 0) {
-    setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
-    return;
-  }
 
   const read = readConfinedJson(dataRoot, join("data", "learning-path.json"));
   if (!read.exists) return;
@@ -194,9 +182,25 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
     "INSERT OR IGNORE INTO learn_cert_statuses (cert_id, status, updated_at) VALUES (?, ?, ?)",
   );
 
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
+    if (hasMetaFlag(db, LEGACY_IMPORT_META_KEY)) {
+      db.exec("COMMIT");
+      return;
+    }
+    const topicCount = (db.prepare("SELECT COUNT(*) AS c FROM learn_topics").get() as { c: number })
+      .c;
+    const certCount = (
+      db.prepare("SELECT COUNT(*) AS c FROM learn_cert_statuses").get() as { c: number }
+    ).c;
+    if (topicCount > 0 || certCount > 0) {
+      setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
+      db.exec("COMMIT");
+      return;
+    }
+
     let topicOrder = 0;
+    let certsImported = 0;
     for (const item of rawTopics) {
       if (!item || typeof item !== "object") continue;
       const t = item as Record<string, unknown>;
@@ -210,8 +214,8 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
       insertTopic.run(rawId, name, why, addedAt, topicOrder);
       topicOrder += 1;
 
-      // Preserve each valid step's original id before re-indexing so skipping an
-      // invalid step never shifts done dates onto the wrong step.
+      // Look up done state by the step's explicit original id when present; never
+      // fall back to the re-indexed position when an explicit id exists.
       const rawSteps = Array.isArray(t.steps) ? t.steps.slice(0, MAX_STEPS_PER_TOPIC) : [];
       let stepIdx = 0;
       for (const rawStep of rawSteps) {
@@ -220,11 +224,12 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
         const title = collapseString(s.title, MAX_STEP_TITLE_LEN);
         if (!title) continue;
         const newId = `s${stepIdx + 1}`;
-        const origId = typeof s.id === "string" && s.id.length > 0 ? s.id : newId;
+        const hasOrigId = typeof s.id === "string" && s.id.length > 0;
+        const lookupId = hasOrigId ? (s.id as string) : newId;
         const url = safeHttps(s.url);
         const kind: LearnStepKind =
           typeof s.kind === "string" && KIND_SET.has(s.kind) ? (s.kind as LearnStepKind) : "course";
-        const doneVal = rawDone[`${rawId}/${origId}`] ?? rawDone[`${rawId}/${newId}`];
+        const doneVal = rawDone[`${rawId}/${lookupId}`];
         const doneAt =
           typeof doneVal === "string" && /^\d{4}-\d{2}-\d{2}$/.test(doneVal) ? doneVal : null;
         insertStep.run(rawId, newId, title, url, kind, doneAt, stepIdx);
@@ -242,9 +247,13 @@ function importLegacyLearningPathIfNeeded(db: Database, dataRoot: string): void 
           ? entry.at
           : nowIso.slice(0, 10);
       insertCert.run(certId, status, at);
+      certsImported += 1;
     }
 
-    setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
+    const hadRawRecords = rawTopics.length > 0 || Object.keys(rawCerts).length > 0;
+    if (!hadRawRecords || topicOrder > 0 || certsImported > 0) {
+      setMetaFlag(db, LEGACY_IMPORT_META_KEY, "1");
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -318,12 +327,18 @@ export function buildLearn(db: Database, dataRoot: string): LearnResponse {
   }
 
   const topicNamesLower = topics.map((t) => t.name.toLowerCase());
-  const gaps = readSkillGaps(dataRoot).map((g) => ({
-    skill: g.skill,
-    postings: g.postings,
-    tier: g.tier,
-    onPath: topicNamesLower.some((name) => name.includes(g.skill.toLowerCase())),
-  }));
+  const escapeSkillRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const gaps = readSkillGaps(dataRoot).map((g) => {
+    const skillRe = new RegExp(
+      `(^|[^a-z0-9+#])${escapeSkillRe(g.skill.toLowerCase())}([^a-z0-9+#]|$)`,
+    );
+    return {
+      skill: g.skill,
+      postings: g.postings,
+      tier: g.tier,
+      onPath: topicNamesLower.some((name) => skillRe.test(name)),
+    };
+  });
 
   const certStatusRows = db
     .prepare("SELECT cert_id, status, updated_at FROM learn_cert_statuses")

@@ -170,6 +170,7 @@ export function mountLearn(doc) {
       return true;
     } catch {
       showToast("Couldn't reach the server.", false);
+      if (learnData) renderLearn();
       return false;
     }
   }
@@ -501,7 +502,7 @@ export function mountLearn(doc) {
       ).then((ok) => {
         if (ok && !destroyed) {
           const current = /** @type {HTMLInputElement | null} */ (body.querySelector("#lnAddName"));
-          if (current) current.value = "";
+          if (current && current.value.trim() === name) current.value = "";
         }
       });
     });

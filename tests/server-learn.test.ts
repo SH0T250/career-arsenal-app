@@ -60,7 +60,7 @@ async function startLearnServer(): Promise<Harness> {
   writeFileSync(
     join(dataRoot, "data", "cache", "awesome-index.json"),
     JSON.stringify({
-      at: new Date().toISOString(),
+      at: "2026-12-23T12:00:00.000Z",
       source: "https://github.com/sindresorhus/awesome",
       lists: [
         {

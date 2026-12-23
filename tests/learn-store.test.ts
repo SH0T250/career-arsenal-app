@@ -396,3 +396,66 @@ describe("Review regression tests", () => {
     expect(r2.lists).toHaveLength(105);
   });
 });
+
+describe("Round 2 review regression tests", () => {
+  it("does not inherit done date from skipped invalid s1 onto unfinished s2", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "learning-path.json"),
+      JSON.stringify({
+        topics: [
+          {
+            id: "k8s",
+            name: "Kubernetes",
+            steps: [
+              { id: "s1", title: "", kind: "course" },
+              { id: "s2", title: "Deployments", url: "https://kubernetes.io/", kind: "reading" },
+            ],
+          },
+        ],
+        done: { "k8s/s1": "2026-12-01" },
+      }),
+    );
+
+    const view = buildLearn(db, root);
+    expect(view.topics[0]?.steps).toHaveLength(1);
+    expect(view.topics[0]?.steps[0]?.done).toBeNull();
+    expect(view.topics[0]?.doneCount).toBe(0);
+  });
+
+  it("allows retry of legacy import after fixing a malformed learning-path.json", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(join(root, "data", "learning-path.json"), JSON.stringify({ topics: [{}] }));
+
+    expect(buildLearn(db, root).topics).toHaveLength(0);
+
+    writeFileSync(
+      join(root, "data", "learning-path.json"),
+      JSON.stringify({
+        topics: [{ id: "docker", name: "Docker", steps: [] }],
+      }),
+    );
+    expect(buildLearn(db, root).topics.map((t) => t.id)).toEqual(["docker"]);
+  });
+
+  it("treats YAML skills map keys as known and uses word boundaries for onPath", () => {
+    const db = makeDb();
+    const root = makeTempRoot();
+    mkdirSync(join(root, "config"), { recursive: true });
+    mkdirSync(join(root, "reports"), { recursive: true });
+    writeFileSync(join(root, "config", "profile.yml"), "skills:\n  Python: expert\n");
+    writeFileSync(join(root, "reports", "001-role.md"), "## Gaps\n- Python\n- Ales\n- JS\n");
+
+    applyLearnAction(db, { action: "addTopic", name: "Sales" });
+    applyLearnAction(db, { action: "addTopic", name: "JSON" });
+
+    const view = buildLearn(db, root);
+    expect(view.gaps.map((g) => g.skill)).toEqual(["Ales", "JS"]);
+    expect(view.gaps.find((g) => g.skill === "Ales")?.onPath).toBe(false);
+    expect(view.gaps.find((g) => g.skill === "JS")?.onPath).toBe(false);
+  });
+});

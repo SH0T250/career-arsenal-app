@@ -204,14 +204,16 @@ function stripMarkdownComments(text: string): string {
   return text.replace(/<!--[\s\S]*?-->/g, " ");
 }
 
-function extractYamlStrings(value: unknown, out: string[]): void {
+function extractYamlStrings(value: unknown, out: string[], includeKeys = false): void {
   if (typeof value === "string") {
     out.push(value);
   } else if (Array.isArray(value)) {
-    for (const item of value) extractYamlStrings(item, out);
+    for (const item of value) extractYamlStrings(item, out, includeKeys);
   } else if (value && typeof value === "object") {
-    for (const v of Object.values(value as Record<string, unknown>)) {
-      extractYamlStrings(v, out);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const childIncludeKeys = includeKeys || /^skills?$/i.test(k);
+      if (includeKeys && k.length >= 2) out.push(k);
+      extractYamlStrings(v, out, childIncludeKeys);
     }
   }
 }
@@ -263,27 +265,46 @@ export function readSkillGaps(dataRoot: string): RawSkillGap[] {
 
   if (entries.length === 0) return [];
 
-  const cv = readConfinedFileText(realRoot, join(realRoot, "cv.md"), MAX_CV_BYTES);
-  const profile = readConfinedFileText(
-    realRoot,
-    join(realRoot, "config", "profile.yml"),
-    MAX_CV_BYTES,
-  );
+  const statConfinedMtime = (candidate: string, maxBytes: number): number => {
+    try {
+      const ls = lstatSync(candidate);
+      if (!ls.isFile() && !ls.isSymbolicLink()) return 0;
+      const real = realpathSync(candidate);
+      if (real !== realRoot && !real.startsWith(realRoot + sep)) return 0;
+      const st = statSync(real);
+      return st.isFile() && st.size <= maxBytes ? st.mtimeMs : 0;
+    } catch {
+      return 0;
+    }
+  };
 
-  const reportTexts: string[] = [];
-  const fpParts: string[] = [`cv:${cv?.mtimeMs ?? 0}`, `profile:${profile?.mtimeMs ?? 0}`];
-
-  for (const name of entries) {
-    const read = readConfinedFileText(realRoot, join(realReportsDir, name), MAX_REPORT_BYTES);
-    if (!read) continue;
-    reportTexts.push(read.text);
-    fpParts.push(`${name}:${read.mtimeMs}`);
+  const limitedEntries = entries.slice(0, 2000);
+  const cvMtime = statConfinedMtime(join(realRoot, "cv.md"), MAX_CV_BYTES);
+  const profileMtime = statConfinedMtime(join(realRoot, "config", "profile.yml"), MAX_CV_BYTES);
+  const fpParts: string[] = [`cv:${cvMtime}`, `profile:${profileMtime}`];
+  for (const name of limitedEntries) {
+    const mtime = statConfinedMtime(join(realReportsDir, name), MAX_REPORT_BYTES);
+    if (mtime > 0) fpParts.push(`${name}:${mtime}`);
   }
 
   const fingerprint = fpParts.join("|");
   const cached = gapCache.get(realRoot);
   if (cached && cached.fingerprint === fingerprint) {
     return cached.gaps;
+  }
+
+  const cv =
+    cvMtime > 0 ? readConfinedFileText(realRoot, join(realRoot, "cv.md"), MAX_CV_BYTES) : null;
+  const profile =
+    profileMtime > 0
+      ? readConfinedFileText(realRoot, join(realRoot, "config", "profile.yml"), MAX_CV_BYTES)
+      : null;
+
+  const reportTexts: string[] = [];
+  for (const name of limitedEntries) {
+    const read = readConfinedFileText(realRoot, join(realReportsDir, name), MAX_REPORT_BYTES);
+    if (!read) continue;
+    reportTexts.push(read.text);
   }
 
   const knownParts: string[] = [];
