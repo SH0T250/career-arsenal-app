@@ -307,6 +307,7 @@ test.describe("mobile 390x844", () => {
       "Job Leads",
       "Ready to Send",
       "Documents",
+      "Answers",
       "Profile",
       "Settings",
     ]);
