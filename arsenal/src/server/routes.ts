@@ -6,6 +6,8 @@ import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue
 import { countOpenAnswers } from "../answers/bank.ts";
 import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
 import { learnRoutes, type LearnRoutesOptions } from "./learn-routes.ts";
+import { platformsRoutes, type PlatformsRoutesOptions } from "./platforms-routes.ts";
+import { websitesRoutes, type WebsitesRoutesOptions } from "./websites-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -36,6 +38,8 @@ export interface AppRoutesOptions {
   documents?: DocumentsRoutesOptions;
   answers?: AnswersRoutesOptions;
   learn?: LearnRoutesOptions;
+  platforms?: PlatformsRoutesOptions;
+  websites?: WebsitesRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -155,6 +159,12 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.learn) {
     routes.push(...learnRoutes(options.learn));
+  }
+  if (options.platforms) {
+    routes.push(...platformsRoutes(options.platforms));
+  }
+  if (options.websites) {
+    routes.push(...websitesRoutes(options.websites));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

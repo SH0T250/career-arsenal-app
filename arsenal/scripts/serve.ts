@@ -393,6 +393,14 @@ const server = await startServer({
       dataRoot: config.dataRoot,
       liveHub,
     },
+    platforms: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    websites: {
+      dataRoot: config.dataRoot,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,

@@ -1,0 +1,186 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  SAMPLE_WEBSITE_ROWS,
+  buildDirectoryFromRows,
+  buildDirectoryFromSheetsExport,
+  cleanUrl,
+  formatWebsitesCsv,
+  isPrivateUrl,
+  titleCase,
+  writeWebsitesDirectory,
+} from "../arsenal/src/websites/builder.ts";
+import { buildWebsitesXlsx } from "../arsenal/src/websites/xlsx.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Minimal ZIP reader for verifying generated .xlsx archives in tests. */
+function readZipEntries(buf: Buffer): Map<string, string> {
+  const entries = new Map<string, string>();
+  let offset = 0;
+  while (offset + 30 <= buf.length && buf.readUInt32LE(offset) === 0x04034b50) {
+    const compSize = buf.readUInt32LE(offset + 18);
+    const nameLen = buf.readUInt16LE(offset + 26);
+    const extraLen = buf.readUInt16LE(offset + 28);
+    const name = buf.subarray(offset + 30, offset + 30 + nameLen).toString("utf8");
+    const dataStart = offset + 30 + nameLen + extraLen;
+    const compressed = buf.subarray(dataStart, dataStart + compSize);
+    entries.set(name, inflateRawSync(compressed).toString("utf8"));
+    offset = dataStart + compSize;
+  }
+  return entries;
+}
+
+describe("websites builder", () => {
+  it("applies Chicago-style titleCase preserving brands, acronyms, domains, and compounds", () => {
+    expect(titleCase("AI training & data work")).toBe("AI Training & Data Work");
+    expect(titleCase("Sign-in needed")).toBe("Sign-In Needed");
+    expect(titleCase("Polymarket bot-build tutorial")).toBe("Polymarket Bot-Build Tutorial");
+    expect(titleCase("zty.pe")).toBe("zty.pe");
+    expect(titleCase("internet-janitor.itch.io")).toBe("internet-janitor.itch.io");
+    expect(titleCase("Zoo text-to-speech")).toBe("Zoo Text-to-Speech");
+    expect(titleCase("Built In Austin")).toBe("Built In Austin");
+    expect(titleCase("Levels.fyi - Project manager salaries")).toBe(
+      "Levels.fyi - Project Manager Salaries",
+    );
+  });
+
+  it("strips tracking parameters, rejects non-https, and detects private owner links", () => {
+    expect(cleanUrl("https://example.com/tools?utm_source=x&fbclid=123&keep=yes&ref=abc")).toBe(
+      "https://example.com/tools?keep=yes",
+    );
+    expect(cleanUrl("https://www.youtube.com/watch?v=123#t=10s")).toBe(
+      "https://www.youtube.com/watch?v=123",
+    );
+    expect(cleanUrl("http://example.com/insecure")).toBe("");
+    expect(cleanUrl("javascript:alert(1)")).toBe("");
+
+    expect(isPrivateUrl("https://docs.google.com/spreadsheets/d/abc123/edit")).toBe(true);
+    expect(isPrivateUrl("https://www.dropbox.com/home/Resume")).toBe(true);
+    expect(isPrivateUrl("http://127.0.0.1:7777/warroom")).toBe(true);
+    expect(isPrivateUrl("https://www.levels.fyi/")).toBe(false);
+  });
+
+  it("builds a clean golden directory on the neutral sample and drops private rows", () => {
+    const { directory, dropped } = buildDirectoryFromRows(
+      [
+        ...SAMPLE_WEBSITE_ROWS,
+        {
+          category: "Private",
+          name: "My Private Sheet",
+          url: "https://docs.google.com/spreadsheets/d/private123/edit",
+        },
+      ],
+      { generated: "2026-12-23" },
+    );
+
+    expect(dropped).toEqual(["My Private Sheet"]);
+    expect(directory.generated).toBe("2026-12-23");
+    expect(directory.rows).toHaveLength(SAMPLE_WEBSITE_ROWS.length);
+    expect(directory.categories).toEqual([
+      "AI Training & Data Work",
+      "Job Boards",
+      "Resume & Interview Prep",
+      "Salary & Research",
+    ]);
+
+    const csv = formatWebsitesCsv(directory.rows);
+    expect(
+      csv.startsWith(
+        "\uFEFFCategory,Website,What It Does,URL,Notes,Extra Links,Demo,Link Status,Checked",
+      ),
+    ).toBe(true);
+    expect(csv).toContain("Levels.fyi");
+
+    const xlsx = buildWebsitesXlsx(directory.rows, directory.categories);
+    const entries = readZipEntries(xlsx);
+    expect(entries.has("[Content_Types].xml")).toBe(true);
+    expect(entries.has("xl/workbook.xml")).toBe(true);
+    expect(entries.get("docProps/core.xml")).toContain("<dc:creator></dc:creator>");
+    expect(entries.get("xl/workbook.xml")).toContain('name="All Websites"');
+    expect(entries.get("xl/workbook.xml")).toContain('name="Job Boards"');
+    expect(entries.get("xl/worksheets/sheet1.xml")).toContain("Levels.fyi");
+    expect(entries.get("xl/worksheets/_rels/sheet1.xml.rels")).toContain("https://www.levels.fyi/");
+  });
+
+  it("neutralizes spreadsheet formula prefixes in CSV output", () => {
+    const csv = formatWebsitesCsv([
+      {
+        category: "Tools",
+        name: "=CMD()",
+        does: "+1+1",
+        url: "https://example.com/",
+        notes: "@sum(A1)",
+        noteLinks: [],
+        demo: "",
+        status: "Reachable",
+        checked: "2026-12-23",
+      },
+    ]);
+    expect(csv).toContain("'=CMD()");
+    expect(csv).toContain("'+1+1");
+    expect(csv).toContain("'@sum(A1)");
+  });
+
+  it("supports Google Sheets values + links export and writes all three output files", () => {
+    const { directory, dropped } = buildDirectoryFromSheetsExport(
+      {
+        values: [
+          [
+            "job boards",
+            "hiring cafe",
+            "Direct company aggregator",
+            "hiring.cafe",
+            "Great filters",
+            "",
+            "",
+            "reachable",
+            "",
+            "2026-12-20",
+          ],
+        ],
+      },
+      {
+        sheets: [
+          {
+            data: [
+              {
+                rowData: [
+                  {
+                    values: [{}, {}, { hyperlink: "https://hiring.cafe/?utm_source=test" }, {}, {}],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { generated: "2026-12-23" },
+    );
+
+    expect(dropped).toEqual([]);
+    expect(directory.rows[0]?.url).toBe("https://hiring.cafe/");
+    expect(directory.rows[0]?.category).toBe("Job Boards");
+
+    const dir = mkdtempSync(join(tmpdir(), "arsenal-websites-"));
+    tempDirs.push(dir);
+    writeWebsitesDirectory(dir, directory);
+    expect(existsSync(join(dir, "data", "websites-directory.json"))).toBe(true);
+    expect(existsSync(join(dir, "data", "websites-directory.csv"))).toBe(true);
+    expect(existsSync(join(dir, "data", "websites-directory.xlsx"))).toBe(true);
+    const parsed = JSON.parse(
+      readFileSync(join(dir, "data", "websites-directory.json"), "utf8"),
+    ) as { rows: unknown[] };
+    expect(parsed.rows).toHaveLength(1);
+  });
+});

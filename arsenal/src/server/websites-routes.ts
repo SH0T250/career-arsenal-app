@@ -1,0 +1,149 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join, resolve, sep } from "node:path";
+import { cleanUrl } from "../websites/builder.ts";
+import { websitesDirectorySchema } from "../websites/schema.ts";
+import { HttpError, sendJson, type Route } from "./app.ts";
+
+const MAX_WEBSITES_JSON_BYTES = 8 * 1024 * 1024;
+const MAX_WEBSITES_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+
+export interface WebsitesRoutesOptions {
+  dataRoot: string;
+}
+
+function assertNoQuery(req: IncomingMessage): void {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if ([...url.searchParams.keys()].length > 0) {
+    throw new HttpError(400, "unexpected_query", "This endpoint does not accept query parameters.");
+  }
+}
+
+function readConfinedBuffer(dataRoot: string, filename: string, maxBytes: number): Buffer | null {
+  let realRoot: string;
+  let realFile: string;
+  try {
+    realRoot = realpathSync(resolve(dataRoot));
+    const candidate = join(realRoot, "data", filename);
+    const ls = lstatSync(candidate);
+    if (!ls.isFile() && !ls.isSymbolicLink()) return null;
+    realFile = realpathSync(candidate);
+    if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) return null;
+  } catch {
+    return null;
+  }
+
+  let fd: number | null = null;
+  try {
+    const expected = statSync(realFile);
+    if (!expected.isFile() || expected.size > maxBytes) return null;
+    fd = openSync(realFile, constants.O_RDONLY | NOFOLLOW_FLAG);
+    const actual = fstatSync(fd);
+    if (!actual.isFile() || actual.size > maxBytes) return null;
+    if (actual.dev !== expected.dev || actual.ino !== expected.ino) return null;
+    return readFileSync(fd);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+/**
+ * Routes for the Powerful Websites page:
+ * - GET /api/websites              websites directory JSON (validated + https-only URLs)
+ * - GET /download/websites.csv     downloadable CSV attachment
+ * - GET /download/websites.xlsx    downloadable Excel workbook attachment
+ */
+export function websitesRoutes(options: WebsitesRoutesOptions): Route[] {
+  const getJsonHandler = (req: IncomingMessage, res: ServerResponse): void => {
+    res.setHeader("Cache-Control", "no-store");
+    assertNoQuery(req);
+    const buf = readConfinedBuffer(
+      options.dataRoot,
+      "websites-directory.json",
+      MAX_WEBSITES_JSON_BYTES,
+    );
+    if (buf === null) {
+      throw new HttpError(404, "not_found", "Websites directory has not been built yet.");
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(buf.toString("utf8"));
+    } catch {
+      throw new HttpError(500, "invalid_directory", "Websites directory file is not valid JSON.");
+    }
+    const parsed = websitesDirectorySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new HttpError(
+        500,
+        "invalid_directory",
+        "Websites directory file has an unexpected shape.",
+      );
+    }
+    // Sanitize all external URLs to https:// on read as defense-in-depth.
+    const sanitized = {
+      ...parsed.data,
+      rows: parsed.data.rows.map((row) => ({
+        ...row,
+        url: cleanUrl(row.url),
+        demo: cleanUrl(row.demo),
+        noteLinks: row.noteLinks.map((u) => cleanUrl(u)).filter(Boolean),
+      })),
+    };
+    sendJson(res, 200, sanitized);
+  };
+
+  const makeDownloadHandler =
+    (ext: "csv" | "xlsx", contentType: string) =>
+    (req: IncomingMessage, res: ServerResponse): void => {
+      assertNoQuery(req);
+      const filename = "websites-directory." + ext;
+      const buf = readConfinedBuffer(options.dataRoot, filename, MAX_WEBSITES_DOWNLOAD_BYTES);
+      if (buf === null) {
+        res.setHeader("Cache-Control", "no-store");
+        throw new HttpError(404, "not_found", "Websites directory has not been built yet.");
+      }
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Content-Length": String(buf.length),
+        "Content-Disposition": 'attachment; filename="' + filename + '"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(buf);
+    };
+
+  return [
+    { method: "GET", path: "/api/websites", handler: getJsonHandler },
+    {
+      method: "GET",
+      path: "/download/websites.csv",
+      handler: makeDownloadHandler("csv", "text/csv; charset=utf-8"),
+    },
+    {
+      method: "GET",
+      path: "/download/websites.xlsx",
+      handler: makeDownloadHandler(
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ),
+    },
+  ];
+}

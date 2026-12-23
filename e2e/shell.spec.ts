@@ -253,6 +253,8 @@ test.describe("desktop 1280x800", () => {
       "Documents",
       "Answers",
       "Learn",
+      "Platforms",
+      "Websites",
       "Profile",
       "Settings",
     ]);
@@ -293,7 +295,7 @@ test.describe("mobile 390x844", () => {
     expect(box?.width).toBe(390);
     expect(box?.height).toBe(71);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(844);
-    await expect(page.locator(".rail-link")).toHaveCount(11);
+    await expect(page.locator(".rail-link")).toHaveCount(13);
     // Every dock label is fully visible and centered: no ellipsis, no clipping.
     for (const label of await page.locator(".rail-label").all()) {
       await expect(label).toHaveCSS("text-align", "center");
@@ -310,6 +312,8 @@ test.describe("mobile 390x844", () => {
       "Documents",
       "Answers",
       "Learn",
+      "Platforms",
+      "Websites",
       "Profile",
       "Settings",
     ]);
@@ -324,6 +328,8 @@ test.describe("mobile 390x844", () => {
     await expect(page.locator(".rail-link").nth(8)).toBeVisible();
     await expect(page.locator(".rail-link").nth(9)).toBeVisible();
     await expect(page.locator(".rail-link").nth(10)).toBeVisible();
+    await expect(page.locator(".rail-link").nth(11)).toBeVisible();
+    await expect(page.locator(".rail-link").nth(12)).toBeVisible();
   });
 });
 
@@ -388,12 +394,12 @@ test.describe("motion", () => {
   });
 });
 
-test("lists only War Room, Applications, Interviews, Email Sweep, Job Leads, Ready to Send, Documents, Answers, Learn, Profile, and Settings and sends unknown hashes back to Overview", async ({
+test("lists only War Room, Applications, Interviews, Email Sweep, Job Leads, Ready to Send, Documents, Answers, Learn, Platforms, Websites, Profile, and Settings and sends unknown hashes back to Overview", async ({
   page,
 }) => {
   await page.goto("/");
   const links = page.locator("nav.rail a");
-  await expect(links).toHaveCount(11);
+  await expect(links).toHaveCount(13);
   await expect(links.nth(0)).toHaveText("War Room");
   await expect(links.nth(0)).toHaveAttribute("href", "#overview");
   await expect(links.nth(1)).toHaveText("Applications");
@@ -412,15 +418,19 @@ test("lists only War Room, Applications, Interviews, Email Sweep, Job Leads, Rea
   await expect(links.nth(7)).toHaveAttribute("href", "#answers");
   await expect(links.nth(8)).toHaveText("Learn");
   await expect(links.nth(8)).toHaveAttribute("href", "#learn");
-  await expect(links.nth(9)).toHaveText("Profile");
-  await expect(links.nth(9)).toHaveAttribute("href", "#profile");
-  await expect(links.nth(10)).toHaveText("Settings");
-  await expect(links.nth(10)).toHaveAttribute("href", "#settings");
+  await expect(links.nth(9)).toHaveText("Platforms");
+  await expect(links.nth(9)).toHaveAttribute("href", "#platforms");
+  await expect(links.nth(10)).toHaveText("Websites");
+  await expect(links.nth(10)).toHaveAttribute("href", "#websites");
+  await expect(links.nth(11)).toHaveText("Profile");
+  await expect(links.nth(11)).toHaveAttribute("href", "#profile");
+  await expect(links.nth(12)).toHaveText("Settings");
+  await expect(links.nth(12)).toHaveAttribute("href", "#settings");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.getByTestId("overview-empty")).toContainText("No tracker file found");
 
-  await links.nth(10).click();
+  await links.nth(12).click();
   await expect(page).toHaveURL(/\/#settings$/);
   await expect(page).toHaveTitle("Settings | Career Arsenal");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();

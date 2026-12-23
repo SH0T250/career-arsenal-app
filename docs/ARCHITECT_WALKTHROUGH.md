@@ -1134,7 +1134,34 @@ Unlike `applications`, which is a rebuildable index of `data/applications.md`, `
 
 ## PR 16. Platforms and websites
 
-Not started. This section will be written when that pull request is built.
+Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in the feature inventory). Platforms tracks curated AI-training gig platforms, local and freelance gig sites, personal status per card, rating and filter chips, and recent Craigslist rows from the scan history. Powerful Websites serves a searchable, category-filtered job-search directory with clean JSON, CSV, and Excel (.xlsx) downloads and a zero-dependency TypeScript directory builder.
+
+### What was built
+
+- **Migration `011_platforms.sql`** (`arsenal/src/db/migrations/011_platforms.sql`): adds the `platform_statuses` table (`id`, `status`, `updated_at`) for local SQLite persistence of personal platform statuses.
+- **Platforms store and schema** (`arsenal/src/platforms/schema.ts`, `arsenal/src/platforms/store.ts`):
+  - Strict Zod (`.strict()`) schemas for platform cards, guide metadata, Craigslist rows, responses, and status updates.
+  - Descriptor-verified confined file reads (`realpath` + `O_NOFOLLOW` + `fstat` identity check + byte caps) for `data/gig-platforms.json`, `data/gig-status.json`, and `data/scan-history.tsv`.
+  - Pure `craigslistRows()` parser returning recent `https://` `craigslist.org` rows, deduplicated per URL and sorted newest first.
+  - One-time legacy import of `data/gig-status.json` into SQLite, plus atomic write-back on status updates.
+  - Strict `https://` URL sanitization on every card link, search link, and source link.
+- **Websites directory builder and pure-TS Excel writer** (`arsenal/src/websites/schema.ts`, `arsenal/src/websites/builder.ts`, `arsenal/src/websites/xlsx.ts`, `arsenal/scripts/websites-import.ts`):
+  - Zero-dependency OpenXML (`.xlsx`) workbook generator using `node:zlib` that writes an anonymous workbook (blank creator and modifier fields) with an `All Websites` sheet plus one sheet per category, styled header row, frozen panes, auto-filter, column widths, wrapped cells, and external `https://` hyperlinks.
+  - Pure TypeScript builder (`npm run websites:import`) supporting `--sample`, `--input <rows.json>`, and Google Sheets `--values` + `--links` exports. Strips tracking/affiliate query parameters, drops private owner links (personal Google Docs/Sheets, Dropbox home, employer logins, loopback hosts), applies Chicago-style Title Case, and neutralizes CSV formula prefixes.
+- **API and download routes** (`arsenal/src/server/platforms-routes.ts`, `arsenal/src/server/websites-routes.ts`, `arsenal/src/server/routes.ts`, `arsenal/scripts/serve.ts`):
+  - `GET /api/platforms` and `POST /api/platforms` (enforcing same-origin, `X-Dashboard: 1`, `Content-Type: application/json`, no query params, strict Zod validation, and SSE refresh broadcast).
+  - `GET /api/websites`, `GET /download/websites.csv`, and `GET /download/websites.xlsx` with confined reads, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment` filenames.
+- **War Room UI** (`arsenal/public/js/platforms-model.js`, `arsenal/public/js/pages/platforms.js`, `arsenal/public/css/platforms.css`, `arsenal/public/js/websites-model.js`, `arsenal/public/js/pages/websites.js`, `arsenal/public/css/websites.css`, `nav.js`, `icons.js`, `app.js`, `index.html`):
+  - Adds **Platforms** and **Websites** to the navigation rail right after **Learn**.
+  - Built strictly with DOM APIs and CSS classes (zero `innerHTML`, zero inline styles).
+  - Preserves search input focus while filtering websites and restores select/chip focus on platform status or filter changes.
+
+### How it is tested
+
+- `tests/platforms-model.test.ts` and `tests/platforms-store.test.ts`: rating chips, filter chips, Craigslist TSV parsing, status validation, SQLite + file persistence, legacy import, URL sanitization, and symlink confinement.
+- `tests/websites-model.test.ts` and `tests/websites-builder.test.ts`: Title Case matrix, tracking-parameter stripping, private-link filtering, CSV formula-prefix neutralization, Google Sheets export importer, and golden `.xlsx` ZIP/OOXML structure checks on the neutral sample.
+- `tests/server-platforms.test.ts` and `tests/server-websites.test.ts`: API security gates, status persistence, CSV/XLSX download headers and magic bytes, 404 empty states, and symlink blocking.
+- `e2e/platforms.spec.ts` and `e2e/websites.spec.ts`: Playwright desktop and mobile tests covering filter chips, status persistence across reload, Craigslist feed, category chips, search focus preservation, CSV/XLSX downloads, empty states, and zero CSP violations.
 
 ## PR 17. Targeting
 

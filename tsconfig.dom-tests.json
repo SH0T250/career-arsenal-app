@@ -23,6 +23,8 @@
     "tests/documents-model.test.ts",
     "tests/answers-model.test.ts",
     "tests/learn-model.test.ts",
+    "tests/platforms-model.test.ts",
+    "tests/websites-model.test.ts",
     "tests/mail-model.test.ts",
     "tests/profile-model.test.ts",
     "tests/router.test.ts",
