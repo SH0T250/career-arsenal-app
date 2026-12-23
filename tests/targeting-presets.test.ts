@@ -14,6 +14,7 @@ import {
   listPresets,
   readParamFile,
   readTargetingParams,
+  withWorkspaceLock,
   resetPreset,
   savePreset,
   slugifyPresetName,
@@ -25,6 +26,10 @@ import {
 import { MAX_PARAM_FILE_BYTES } from "../arsenal/src/targeting/schema.ts";
 
 const dirs: string[] = [];
+
+function listPresetsLocked(root: string) {
+  return withWorkspaceLock(root, () => listPresets(root));
+}
 
 function makeWorkspace(): string {
   const root = mkdtempSync(join(tmpdir(), "arsenal-targeting-"));
@@ -296,5 +301,234 @@ describe("readTargetingParams", () => {
     expect(demoParams.target_roles).toEqual(["Platform Engineer"]);
     expect(demoParams.boardsEnabled).toBe(0);
     expect(demoParams.boardsTotal).toBe(1);
+  });
+
+  it("rejects inherited object keys such as constructor as switch targets without touching live files", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "A-portals", "utf8");
+    await savePreset(root, "Preset A");
+    for (const slug of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      await expect(switchPreset(root, slug)).rejects.toMatchObject({
+        status: 404,
+        code: "preset_not_found",
+      });
+    }
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("A-profile");
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("A-brief");
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("A-portals");
+  });
+
+  it("treats structurally corrupt manifests as manifest_corrupt", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "A");
+    mkdirSync(join(root, "data", "presets", "b"), { recursive: true });
+    const manifestFile = join(root, "data", "presets", "presets.json");
+    const bad = [
+      { active: "a", presets: { a: null }, history: [] },
+      { active: "a", presets: { a: { name: "A", saved: "", files: ["evil.txt"] } }, history: [] },
+      { active: "missing", presets: { a: { name: "A", saved: "" } }, history: [] },
+      { active: "a", presets: { a: { name: "A", saved: "" } }, history: [{ slug: "A!", at: "x" }] },
+      { active: "a", presets: { A: { name: "A", saved: "" } }, history: [] },
+    ];
+    for (const manifest of bad) {
+      writeFileSync(manifestFile, JSON.stringify(manifest), "utf8");
+      await expect(listPresets(root)).rejects.toMatchObject({ code: "manifest_corrupt" });
+      await expect(savePreset(root, "B")).rejects.toMatchObject({ code: "manifest_corrupt" });
+    }
+  });
+
+  it("never deletes live files for legacy presets without recorded presence", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Live-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "Live-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "Live-portals", "utf8");
+    mkdirSync(join(root, "data", "presets"), { recursive: true });
+    const manifestFile = join(root, "data", "presets", "presets.json");
+    writeFileSync(
+      manifestFile,
+      JSON.stringify({ active: "legacy", presets: { legacy: { name: "Legacy", saved: "" } } }),
+      "utf8",
+    );
+    await expect(resetPreset(root)).rejects.toMatchObject({ code: "preset_incomplete" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Live-profile");
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("Live-portals");
+
+    mkdirSync(join(root, "data", "presets", "legacy"), { recursive: true });
+    writeFileSync(join(root, "data", "presets", "legacy", "_profile.md"), "Legacy-profile", "utf8");
+    await resetPreset(root);
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Legacy-profile");
+    // Missing legacy snapshot files are not treated as intentional deletions.
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("Live-brief");
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("Live-portals");
+  });
+
+  it("rejects stray snapshot files that the manifest records as absent", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    await savePreset(root, "A");
+    writeFileSync(join(root, "data", "presets", "a", "portals.yml"), "stray", "utf8");
+    await expect(resetPreset(root)).rejects.toMatchObject({ code: "preset_incomplete" });
+    expect(existsSync(join(root, "portals.yml"))).toBe(false);
+  });
+
+  it("refuses to switch when no preset is active and live files exist", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "A");
+    await savePreset(root, "B");
+    const manifestFile = join(root, "data", "presets", "presets.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { active: string | null };
+    manifest.active = null;
+    writeFileSync(manifestFile, JSON.stringify(manifest), "utf8");
+    writeFileSync(join(root, "modes", "_profile.md"), "Unsaved live edit", "utf8");
+    await expect(switchPreset(root, "a")).rejects.toMatchObject({
+      status: 409,
+      code: "no_active_preset",
+    });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Unsaved live edit");
+  });
+
+  it("reports rollback_failed, keeps a recovery journal, and recovers on the next operation", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "A-portals", "utf8");
+    await savePreset(root, "Preset A");
+    await writeParamFile(root, "modes/_profile.md", "B-profile");
+    await writeParamFile(root, "modes/_brief.md", "B-brief");
+    await writeParamFile(root, "portals.yml", "B-portals");
+    await savePreset(root, "Preset B");
+
+    let writes = 0;
+    const brokenOps: FileWriteOps = {
+      writeAtomic: async (targetPath, data) => {
+        writes += 1;
+        if (writes >= 5) throw Object.assign(new Error("Disk failure"), { code: "EIO" });
+        writeFileSync(targetPath, data);
+      },
+      removeFile: async () => {
+        throw Object.assign(new Error("Disk failure"), { code: "EIO" });
+      },
+    };
+    await expect(switchPreset(root, "preset-a", { ops: brokenOps })).rejects.toThrow(
+      "Disk failure",
+    );
+    const journal = join(root, "data", "presets", ".targeting-tx.json");
+    // Rollback through the injected ops failed, but the journal restored the files.
+    expect(existsSync(journal)).toBe(false);
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("B-brief");
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("B-portals");
+  });
+
+  it("rejects stale editor saves when the active preset or file content changed", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    await writeParamFile(root, "modes/_profile.md", "B-profile");
+    await savePreset(root, "Preset B");
+    await switchPreset(root, "preset-a");
+
+    const loaded = await readParamFile(root, "modes/_profile.md");
+    expect(loaded.active).toBe("preset-a");
+    await switchPreset(root, "preset-b");
+    await expect(
+      writeParamFile(root, "modes/_profile.md", "Stale A draft", {
+        expected: { expectedActive: loaded.active, expectedRevision: loaded.revision },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+
+    const loadedB = await readParamFile(root, "modes/_profile.md");
+    await writeParamFile(root, "modes/_profile.md", "Outside edit");
+    await expect(
+      writeParamFile(root, "modes/_profile.md", "Stale draft", {
+        expected: { expectedActive: loadedB.active, expectedRevision: loadedB.revision },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "file_changed" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Outside edit");
+
+    const fresh = await readParamFile(root, "modes/_profile.md");
+    const saved = await writeParamFile(root, "modes/_profile.md", "Fresh save", {
+      expected: { expectedActive: fresh.active, expectedRevision: fresh.revision },
+    });
+    expect(saved.revision).toBe((await readParamFile(root, "modes/_profile.md")).revision);
+  });
+
+  it("refuses targeting mutations when the workspace is the protected engine directory", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Engine profile", "utf8");
+    await expect(savePreset(root, "Nope", { engineDir: root })).rejects.toMatchObject({
+      status: 403,
+      code: "protected_path",
+    });
+    await expect(
+      writeParamFile(root, "modes/_profile.md", "Changed", { engineDir: root }),
+    ).rejects.toMatchObject({ status: 403, code: "protected_path" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Engine profile");
+    expect(existsSync(join(root, "data", "presets"))).toBe(false);
+  });
+
+  it("surfaces invalid YAML instead of reporting an empty summary", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "portals.yml"), "queries: [unclosed\n", "utf8");
+    await expect(readTargetingParams(root)).rejects.toMatchObject({ code: "yaml_invalid" });
+  });
+
+  it("ignores company board entries without a nonempty name", async () => {
+    const root = makeWorkspace();
+    writeFileSync(
+      join(root, "portals.yml"),
+      [
+        "companies:",
+        "  - name: Northwind",
+        "  - careers_url: https://example.com",
+        "  - name: '  '",
+      ].join("\n"),
+      "utf8",
+    );
+    const params = await readTargetingParams(root);
+    expect(params.boardsTotal).toBe(1);
+    expect(params.boardsEnabled).toBe(1);
+  });
+
+  it("recovers a pending journal left behind by a crash or failed rollback", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "B-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "B-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "B-portals", "utf8");
+    await savePreset(root, "Preset B");
+    const presetsDir = join(root, "data", "presets");
+    const journal = join(presetsDir, ".targeting-tx.json");
+    writeFileSync(
+      journal,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            rel: ["modes", "_profile.md"],
+            prev: Buffer.from("B-profile", "utf8").toString("base64"),
+          },
+          { rel: ["modes", "_brief.md"], prev: Buffer.from("B-brief", "utf8").toString("base64") },
+          { rel: ["portals.yml"], prev: null },
+        ],
+      }),
+      "utf8",
+    );
+    // Mixed state left by an interrupted switch.
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "portals.yml"), "A-portals", "utf8");
+
+    expect((await listPresetsLocked(root)).active).toBe("preset-b");
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("B-brief");
+    expect(existsSync(join(root, "portals.yml"))).toBe(false);
   });
 });

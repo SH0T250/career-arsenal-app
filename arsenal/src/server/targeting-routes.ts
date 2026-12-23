@@ -27,11 +27,18 @@ import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import type { LiveHub } from "./events.ts";
 
 const MAX_PRESET_ACTION_BYTES = 8 * 1024;
-/** Allows JSON escaping overhead for any valid 500 KB UTF-8 file while Zod enforces the decoded 500,000-byte cap. */
-const MAX_PARAM_FILE_BODY_BYTES = 1_200_000;
+/**
+ * Transport limit for POST /api/presets/file. JSON.stringify escapes control
+ * characters as \u00XX (6 bytes each), so the worst case for a decoded
+ * 500,000-byte UTF-8 file is 3,000,000 bytes plus the small JSON envelope.
+ * Zod separately enforces the decoded 500,000-byte cap.
+ */
+const MAX_PARAM_FILE_BODY_BYTES = 3_100_000;
 
 export interface TargetingRoutesOptions {
   dataRoot: string;
+  /** Protected imported engine directory; targeting mutations refuse to write inside it. */
+  engineDir?: string;
   liveHub?: LiveHub;
   now?: () => Date;
 }
@@ -124,9 +131,25 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "invalid_payload", msg);
     }
     try {
-      const result = await writeParamFile(options.dataRoot, parsed.data.name, parsed.data.content);
+      const result = await writeParamFile(options.dataRoot, parsed.data.name, parsed.data.content, {
+        ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
+        expected: {
+          expectedActive: parsed.data.expectedActive,
+          expectedRevision: parsed.data.expectedRevision,
+        },
+      });
+      sendJson(
+        res,
+        200,
+        paramFileWriteResponseSchema.parse({
+          ok: true,
+          name: result.name,
+          active: result.active,
+          revision: result.revision,
+        }),
+      );
       options.liveHub?.broadcastRefresh();
-      sendJson(res, 200, paramFileWriteResponseSchema.parse({ ok: true, name: result.name }));
+      return;
     } catch (error) {
       rethrowAsHttp(error);
     }
@@ -147,6 +170,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     try {
       const result = await savePreset(options.dataRoot, parsed.data.name, {
         now: options.now ? options.now() : new Date(),
+        ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
         ...(parsed.data.overwrite !== undefined ? { overwrite: parsed.data.overwrite } : {}),
       });
       options.liveHub?.broadcastRefresh();
@@ -171,6 +195,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     try {
       const result = await switchPreset(options.dataRoot, parsed.data.slug, {
         now: options.now ? options.now() : new Date(),
+        ...(options.engineDir !== undefined ? { engineDir: options.engineDir } : {}),
       });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
@@ -191,7 +216,10 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "invalid_payload", "Reset does not accept extra fields.");
     }
     try {
-      const result = await resetPreset(options.dataRoot);
+      const result = await resetPreset(
+        options.dataRoot,
+        options.engineDir !== undefined ? { engineDir: options.engineDir } : {},
+      );
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
     } catch (error) {

@@ -1,5 +1,5 @@
 import { parse as parseYaml } from "yaml";
-import { readConfinedBufferBounded } from "./presets.ts";
+import { readConfinedBufferBounded, TargetingError } from "./presets.ts";
 import {
   MAX_PARAM_FILE_BYTES,
   type AiSortLane,
@@ -23,7 +23,6 @@ export const BRIEF_SECTIONS = [
 
 const MAX_LINES_PER_SECTION = 16;
 const EXCLUDED_SUBHEADING_RE = /^#{3,6}\s+stackability\b/i;
-const SUBHEADING_RE = /^#{3,6}\s+/;
 
 function plainMarkdown(value: string): string {
   return String(value)
@@ -43,29 +42,31 @@ const TABLE_HEADER_CELL_RE =
 export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   const out: BriefRuleSection[] = [];
   let current: BriefRuleSection | null = null;
-  let skippingSubsection = false;
+  // Heading level of the excluded subsection being skipped, or null when not skipping.
+  let excludedDepth: number | null = null;
 
-  for (const raw of String(md ?? "").split(/\r?\n/)) {
+  // Drop complete HTML comments (including multiline ones) before parsing.
+  const text = String(md ?? "").replace(/<!--[\s\S]*?-->/g, "");
+  for (const raw of text.split(/\r?\n/)) {
     const heading = raw.match(/^##\s+(.+)/);
     if (heading) {
       const headingText = (heading[1] ?? "").trim();
       const matched = BRIEF_SECTIONS.some((prefix) => headingText.startsWith(prefix));
       current = matched ? { title: plainMarkdown(headingText), lines: [] } : null;
-      skippingSubsection = false;
+      excludedDepth = null;
       if (current) out.push(current);
       continue;
     }
     if (!current || current.lines.length >= MAX_LINES_PER_SECTION) continue;
 
-    if (EXCLUDED_SUBHEADING_RE.test(raw)) {
-      skippingSubsection = true;
+    const subheading = raw.match(/^(#{3,6})\s+/);
+    if (subheading) {
+      const level = (subheading[1] ?? "").length;
+      if (excludedDepth !== null && level > excludedDepth) continue;
+      excludedDepth = EXCLUDED_SUBHEADING_RE.test(raw) ? level : null;
       continue;
     }
-    if (SUBHEADING_RE.test(raw)) {
-      skippingSubsection = false;
-      continue;
-    }
-    if (skippingSubsection) continue;
+    if (excludedDepth !== null) continue;
 
     const line = raw.trim();
     if (!line || /^<!--/.test(line) || /^\|\s*:?-{2,}/.test(line)) continue;
@@ -99,7 +100,7 @@ function asStringList(value: unknown): string[] {
 
 /** Excludes legacy excluded profile ids without dropping legitimate fullstack profiles. */
 function isExcludedProfileId(id: string): boolean {
-  return /^(?:stack|stack[-_].*|.*[-_]stack)$/i.test(id.trim());
+  return /^stack(?:[-_].*)?$/i.test(id.trim());
 }
 
 /**
@@ -180,7 +181,11 @@ export async function readTargetingRules(dataRoot: string): Promise<{
     try {
       parsedProfiles = parseYaml(profilesText);
     } catch {
-      parsedProfiles = null;
+      throw new TargetingError(
+        422,
+        "yaml_invalid",
+        "config/search-profiles.yml is not valid YAML. Fix it in a text editor.",
+      );
     }
   }
 

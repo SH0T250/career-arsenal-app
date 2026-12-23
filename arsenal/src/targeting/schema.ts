@@ -62,6 +62,8 @@ export const paramFileReadResponseSchema = z
     name: presetFileNameSchema,
     content: z.string(),
     exists: z.boolean(),
+    active: z.string().nullable(),
+    revision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 
@@ -74,6 +76,8 @@ export const paramFileWriteBodySchema = z
         (value) => Buffer.byteLength(value, "utf8") <= MAX_PARAM_FILE_BYTES,
         "Content must be a string under 500 KB.",
       ),
+    expectedActive: z.string().max(40).nullable(),
+    expectedRevision: z.string().regex(/^[0-9a-f]{32}$/, "expectedRevision is invalid."),
   })
   .strict();
 
@@ -81,6 +85,8 @@ export const paramFileWriteResponseSchema = z
   .object({
     ok: z.literal(true),
     name: presetFileNameSchema,
+    active: z.string().nullable(),
+    revision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 

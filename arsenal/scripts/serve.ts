@@ -403,6 +403,7 @@ const server = await startServer({
     },
     targeting: {
       dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
       liveHub,
     },
     ready: {

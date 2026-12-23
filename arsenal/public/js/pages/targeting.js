@@ -164,6 +164,16 @@ export function mountTargeting(doc) {
   /** @type {string | null} */
   let editorLoadError = null;
   let presetNameDraft = "";
+  /** @type {string | null} */
+  let lastSummaryFocusKey = null;
+  /** Active preset recorded when the editor file was loaded. @type {string | null} */
+  let editorActive = null;
+  /** Content revision recorded when the editor file was loaded. @type {string | null} */
+  let editorRevision = null;
+  /** Latest server error message when the presets summary failed to load. @type {string | null} */
+  let presetsLoadError = null;
+  /** Latest server error message when grading rules failed to load. @type {string | null} */
+  let rulesLoadError = null;
 
   /** @type {PresetsPayload | null | undefined} */
   let presetsData = undefined;
@@ -252,11 +262,22 @@ export function mountTargeting(doc) {
           editorLoadError = info.message;
           return null;
         }
-        const json = /** @type {{ ok?: boolean, content?: unknown }} */ (await res.json());
-        if (!json || json.ok !== true || typeof json.content !== "string") {
+        const json =
+          /** @type {{ ok?: boolean, content?: unknown, active?: unknown, revision?: unknown }} */ (
+            await res.json()
+          );
+        if (
+          !json ||
+          json.ok !== true ||
+          typeof json.content !== "string" ||
+          typeof json.revision !== "string" ||
+          !(json.active === null || typeof json.active === "string")
+        ) {
           editorLoadError = "Server returned an unexpected file response.";
           return null;
         }
+        editorActive = /** @type {string | null} */ (json.active);
+        editorRevision = json.revision;
         return json.content;
       } catch {
         editorLoadError = "Could not reach the server to load " + name + ".";
@@ -305,11 +326,11 @@ export function mountTargeting(doc) {
       btn.setAttribute("aria-selected", selected ? "true" : "false");
       btn.tabIndex = selected ? 0 : -1;
       btn.addEventListener("click", () => {
-        if (isLocked()) return;
+        if (isLocked() || editorLoading) return;
         void openFileInEditor(meta.name);
       });
       btn.addEventListener("keydown", (event) => {
-        if (isLocked()) return;
+        if (isLocked() || editorLoading) return;
         let nextIndex = -1;
         if (event.key === "ArrowRight") nextIndex = (index + 1) % PARAM_FILES.length;
         else if (event.key === "ArrowLeft") {
@@ -383,7 +404,9 @@ export function mountTargeting(doc) {
       const selected = name === selectedFile;
       btn.setAttribute("aria-selected", selected ? "true" : "false");
       btn.tabIndex = selected ? 0 : -1;
-      btn.disabled = editorLoading || locked;
+      // aria-disabled keeps the focused tab focusable so arrow-key navigation keeps working while loading.
+      if (editorLoading || locked) btn.setAttribute("aria-disabled", "true");
+      else btn.removeAttribute("aria-disabled");
     }
     if (editorTabPanel) {
       editorTabPanel.setAttribute("aria-labelledby", tabIdFor(selectedFile));
@@ -468,16 +491,27 @@ export function mountTargeting(doc) {
     syncEditorChrome();
     renderSummary();
     try {
+      if (editorRevision === null) {
+        showToast("Reload " + target + " before saving.", false);
+        return false;
+      }
       const res = await win.fetch("/api/presets/file", {
         method: "POST",
         headers: WRITE_HEADERS,
-        body: JSON.stringify({ name: target, content }),
+        body: JSON.stringify({
+          name: target,
+          content,
+          expectedActive: editorActive,
+          expectedRevision: editorRevision,
+        }),
       });
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not save " + target + ".");
         showToast(info.message, false);
         return false;
       }
+      const saved = /** @type {{ revision?: unknown }} */ (await res.json().catch(() => null));
+      if (saved && typeof saved.revision === "string") editorRevision = saved.revision;
       editor.markSaved();
       showToast("Saved " + target + ".", true);
       await loadSummaryAndRules();
@@ -533,6 +567,10 @@ export function mountTargeting(doc) {
         showToast(info.message, false);
         return;
       }
+      // Saving a preset activates it without changing the live files, so the editor's
+      // active-preset baseline follows this tab's own preset save.
+      const savedPreset = /** @type {{ slug?: unknown }} */ (await res.json().catch(() => null));
+      if (savedPreset && typeof savedPreset.slug === "string") editorActive = savedPreset.slug;
       presetNameDraft = "";
       const inputEl = doc.getElementById("tg-preset-name");
       if (inputEl instanceof HTMLInputElement) inputEl.value = "";
@@ -621,8 +659,14 @@ export function mountTargeting(doc) {
 
   function renderSummary() {
     const focusedEl = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+    const focusLostToBody = focusedEl === null || focusedEl === doc.body;
     const focusKey =
-      focusedEl && summaryHost.contains(focusedEl) ? (focusedEl.dataset.focusKey ?? null) : null;
+      focusedEl && summaryHost.contains(focusedEl)
+        ? (focusedEl.dataset.focusKey ?? null)
+        : focusLostToBody
+          ? lastSummaryFocusKey
+          : null;
+    if (focusedEl && summaryHost.contains(focusedEl)) lastSummaryFocusKey = focusKey;
     const activeInput = doc.getElementById("tg-preset-name");
     let selStart = null;
     let selEnd = null;
@@ -645,7 +689,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-loading",
-          "Could not load presets. Check that the local server is running.",
+          presetsLoadError ?? "Could not load presets. Check that the local server is running.",
         ),
       );
       return;
@@ -700,7 +744,10 @@ export function mountTargeting(doc) {
         info.append(el(doc, "small", "", "saved " + formatShortDate(item.saved)));
         li.append(info);
         if (item.slug === data.active) {
-          li.append(el(doc, "span", "tg-chip tg-chip-acc", "Active"));
+          const activeChip = el(doc, "span", "tg-chip tg-chip-acc", "Active");
+          activeChip.tabIndex = -1;
+          activeChip.dataset.focusKey = "preset-active:" + item.slug;
+          li.append(activeChip);
         } else {
           const switchBtn = el(doc, "button", "tg-btn tg-btn-sm", "Switch to this");
           switchBtn.type = "button";
@@ -813,9 +860,17 @@ export function mountTargeting(doc) {
     summaryHost.append(queriesPanel);
 
     if (focusKey) {
-      const restore = summaryHost.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
+      let restore = summaryHost.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
+      if (!restore && focusKey.startsWith("preset-switch:")) {
+        restore = summaryHost.querySelector(
+          '[data-focus-key="preset-active:' +
+            CSS.escape(focusKey.slice("preset-switch:".length)) +
+            '"]',
+        );
+      }
       if (restore instanceof HTMLElement && !restore.hasAttribute("disabled")) {
         restore.focus();
+        lastSummaryFocusKey = focusKey;
         if (restore instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
           try {
             restore.setSelectionRange(selStart, selEnd);
@@ -834,7 +889,9 @@ export function mountTargeting(doc) {
       return;
     }
     if (rulesData === null) {
-      rulesHost.append(el(doc, "p", "tg-loading", "Could not load grading rules."));
+      rulesHost.append(
+        el(doc, "p", "tg-loading", rulesLoadError ?? "Could not load grading rules."),
+      );
       return;
     }
 
@@ -966,34 +1023,65 @@ export function mountTargeting(doc) {
     rulesHost.append(briefPanel);
   }
 
+  /**
+   * @param {Response} response
+   * @param {string} fallback
+   * @returns {Promise<{ ok: boolean, body: unknown, message: string | null }>}
+   */
+  async function readPayload(response, fallback) {
+    if (response.ok) {
+      return { ok: true, body: await response.json().catch(() => null), message: null };
+    }
+    const info = await readErrorInfo(response, fallback);
+    return { ok: false, body: null, message: info.message };
+  }
+
   async function loadSummaryAndRules() {
     const seq = ++loadSeq;
     const [presetsRes, rulesRes] = await Promise.all([
       win
         .fetch("/api/presets", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+        .then((r) =>
+          readPayload(r, "Could not load presets. Check that the local server is running."),
+        )
+        .catch(() => ({ ok: false, body: null, message: null })),
       win
         .fetch("/api/targeting-rules", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+        .then((r) => readPayload(r, "Could not load grading rules."))
+        .catch(() => ({ ok: false, body: null, message: null })),
     ]);
     if (destroyed || seq !== loadSeq) return;
 
-    if (presetsRes && presetsRes.ok === true) {
-      presetsData = /** @type {PresetsPayload} */ (presetsRes);
-    } else if (presetsData === undefined) {
+    const presetsBody = /** @type {{ ok?: unknown } | null} */ (presetsRes.body);
+    if (presetsRes.ok && presetsBody && presetsBody.ok === true) {
+      presetsData = /** @type {PresetsPayload} */ (presetsRes.body);
+      presetsLoadError = null;
+    } else if (presetsData === undefined || presetsData === null) {
       presetsData = null;
+      presetsLoadError = presetsRes.message;
     } else {
-      showToast("Could not reload presets; showing the last copy.", false);
+      showToast(
+        presetsRes.message
+          ? presetsRes.message + " Showing the last copy."
+          : "Could not reload presets; showing the last copy.",
+        false,
+      );
     }
 
-    if (rulesRes && rulesRes.ok === true) {
-      rulesData = /** @type {RulesPayload} */ (rulesRes);
-    } else if (rulesData === undefined) {
+    const rulesBody = /** @type {{ ok?: unknown } | null} */ (rulesRes.body);
+    if (rulesRes.ok && rulesBody && rulesBody.ok === true) {
+      rulesData = /** @type {RulesPayload} */ (rulesRes.body);
+      rulesLoadError = null;
+    } else if (rulesData === undefined || rulesData === null) {
       rulesData = null;
+      rulesLoadError = rulesRes.message;
     } else {
-      showToast("Could not reload grading rules; showing the last copy.", false);
+      showToast(
+        rulesRes.message
+          ? rulesRes.message + " Showing the last copy."
+          : "Could not reload grading rules; showing the last copy.",
+        false,
+      );
     }
 
     renderSummary();
@@ -1010,7 +1098,8 @@ export function mountTargeting(doc) {
     element: root,
     onRefresh: () => {
       void loadSummaryAndRules();
-      if (!editor.dirty && !isLocked() && doc.activeElement !== editorTextarea) {
+      // Never let a live refresh cancel a file load the user explicitly requested.
+      if (!editor.dirty && !isLocked() && !editorLoading && doc.activeElement !== editorTextarea) {
         void openFileInEditor(selectedFile, { force: true });
       }
     },

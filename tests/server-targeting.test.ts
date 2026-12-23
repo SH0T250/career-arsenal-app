@@ -24,6 +24,15 @@ afterEach(async () => {
   }
 });
 
+async function currentFileState(
+  server: RunningServer,
+  name: string,
+): Promise<{ expectedActive: string | null; expectedRevision: string }> {
+  const res = await fetch(server.url + "/api/presets/file?name=" + encodeURIComponent(name));
+  const json = (await res.json()) as ParamFileReadResponse;
+  return { expectedActive: json.active, expectedRevision: json.revision };
+}
+
 async function startTestServer(): Promise<{ server: RunningServer; dataRoot: string }> {
   const dataRoot = mkdtempSync(join(tmpdir(), "arsenal-srv-targeting-"));
   mkdirSync(join(dataRoot, "modes"), { recursive: true });
@@ -121,14 +130,22 @@ describe("targeting HTTP routes", () => {
     const heavyRes = await fetch(server.url + "/api/presets/file", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "modes/_brief.md", content: heavyJsonEscaped }),
+      body: JSON.stringify({
+        name: "modes/_brief.md",
+        content: heavyJsonEscaped,
+        ...(await currentFileState(server, "modes/_brief.md")),
+      }),
     });
     expect(heavyRes.status).toBe(200);
     // Restore brief.
     await fetch(server.url + "/api/presets/file", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "modes/_brief.md", content: "## Hard DQ\n- No unpaid work\n" }),
+      body: JSON.stringify({
+        name: "modes/_brief.md",
+        content: "## Hard DQ\n- No unpaid work\n",
+        ...(await currentFileState(server, "modes/_brief.md")),
+      }),
     });
 
     // Over 500 KB decoded content rejected.
@@ -138,6 +155,7 @@ describe("targeting HTTP routes", () => {
       body: JSON.stringify({
         name: "modes/_brief.md",
         content: "a".repeat(MAX_PARAM_FILE_BYTES + 1),
+        ...(await currentFileState(server, "modes/_brief.md")),
       }),
     });
     expect(tooBig.status).toBe(400);
@@ -160,7 +178,11 @@ describe("targeting HTTP routes", () => {
     const edit1 = await fetch(server.url + "/api/presets/file", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "modes/_profile.md", content: "# Track B Profile\n" }),
+      body: JSON.stringify({
+        name: "modes/_profile.md",
+        content: "# Track B Profile\n",
+        ...(await currentFileState(server, "modes/_profile.md")),
+      }),
     });
     expect(edit1.status).toBe(200);
 

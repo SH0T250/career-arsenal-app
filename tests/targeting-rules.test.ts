@@ -46,6 +46,31 @@ describe("briefRules", () => {
     expect(sections[1]?.lines).toEqual(["Target $150k+ base"]);
     expect(sections[2]?.lines).toEqual(["On-site 5 days/week outside metro"]);
   });
+
+  it("keeps deeper child headings inside an excluded subsection hidden", () => {
+    const md = [
+      "## Target Archetypes",
+      "- Platform Engineer",
+      "### Stackability",
+      "#### Details",
+      "- Hidden child bullet",
+      "### Signals",
+      "- Visible signal",
+    ].join("\n");
+    const sections = briefRules(md);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.lines).toEqual(["Platform Engineer", "Visible signal"]);
+  });
+
+  it("removes multiline HTML comments", () => {
+    const md = [
+      "## Target Archetypes",
+      "<!-- Optional note that spans",
+      "     a second comment line -->",
+      "- Platform Engineer",
+    ].join("\n");
+    expect(briefRules(md)[0]?.lines).toEqual(["Platform Engineer"]);
+  });
 });
 
 describe("profileRules", () => {
@@ -74,6 +99,17 @@ describe("profileRules", () => {
         company_keywords: ["Northwind"],
       },
     ]);
+  });
+
+  it("keeps full-stack style profile ids while excluding legacy stack ids", () => {
+    const rules = profileRules({
+      "full-stack": { label: "Full stack" },
+      full_stack: { label: "Full stack underscore" },
+      "frontend-stack": { label: "Frontend" },
+      stack: { label: "Legacy" },
+      "stack-legacy": { label: "Legacy" },
+    });
+    expect(rules.map((r) => r.id)).toEqual(["full-stack", "full_stack", "frontend-stack"]);
   });
 });
 
