@@ -465,4 +465,125 @@ describe("store actions, lookup precedence, and hide", () => {
     expect(after.learned.find((g) => g.question === longQuestion)?.covered).toBe(true);
     expect(after.saved[0]?.question).toBe(longQuestion);
   });
+
+  it("keeps non-US work authorization, current or past pay, and license details off US standing defaults", () => {
+    for (const q of [
+      "Are you legally authorized to work in Canada?",
+      "Are you legally authorized to work in the United Kingdom?",
+      "Do you have the right to work in the UK?",
+      "Are you eligible to work in the EU?",
+      "Are you authorized to work in Australia?",
+      "Are you legally authorized to work in Mexico?",
+      "Are you authorized to work in Canada without sponsorship?",
+    ]) {
+      expect(topicOf(q), q).toBeNull();
+    }
+    for (const q of [
+      "Are you legally authorized to work in the United States?",
+      "Are you legally authorized to work in the US?",
+      "Are you legally authorized to work?",
+      "Are you authorized to work without requiring sponsorship?",
+      "Are you authorized to work in the US without an employer's sponsorship?",
+      "Are you authorized to work in the US without an employer\u2019s sponsorship?",
+      "Are you authorized to work for us without sponsorship?",
+      "Are you legally authorized to work in the US or Canada?",
+    ]) {
+      expect(topicOf(q)?.id, q).toBe("work_auth");
+    }
+
+    for (const q of [
+      "Current salary",
+      "What is your current salary?",
+      "Previous compensation",
+      "What was your last salary?",
+      "Salary history",
+    ]) {
+      expect(topicOf(q), q).toBeNull();
+    }
+    for (const q of [
+      "Desired salary",
+      "What is your expected salary?",
+      "What are your salary expectations?",
+      "What is your salary requirement?",
+      "What is your current desired salary?",
+      "What is your current salary expectation?",
+    ]) {
+      expect(topicOf(q)?.id, q).toBe("salary");
+    }
+
+    for (const q of [
+      "Driver's license number",
+      "Driver's License No.",
+      "Driver's license #",
+      "Was your driver's license ever suspended?",
+      "Has your driver's license ever been revoked or restricted?",
+      "Do you have any moving violations on your driver's license?",
+    ]) {
+      expect(topicOf(q), q).toBeNull();
+    }
+    for (const q of [
+      "Do you have a valid driver's license?",
+      "Do you have a valid driver's license and reliable transportation?",
+    ]) {
+      expect(topicOf(q)?.id, q).toBe("license");
+    }
+  });
+
+  it("does not answer Canada work authorization, current salary, or license numbers from standing defaults", () => {
+    const db = createDb();
+    const root = createWorkspace();
+    writeFileSync(
+      join(root, "config", "profile.yml"),
+      [
+        "application_defaults:",
+        "  screener_answers:",
+        "    legally_authorized_to_work_in_us: true",
+        "    has_valid_drivers_license: true",
+        "  salary_answer:",
+        "    anchor: '$115,000'",
+      ].join("\n"),
+    );
+
+    const us = lookupAnswer(db, root, "Are you legally authorized to work in the US?");
+    expect(us.found && us.answer).toBe("Yes");
+    const desired = lookupAnswer(db, root, "What is your desired salary?");
+    expect(desired.found && desired.answer).toBe("$115,000");
+    const valid = lookupAnswer(db, root, "Do you have a valid driver's license?");
+    expect(valid.found && valid.answer).toBe("Yes");
+
+    for (const q of [
+      "Are you legally authorized to work in Canada?",
+      "Current salary",
+      "Driver's license number",
+      "Was your driver's license ever suspended?",
+    ]) {
+      expect(lookupAnswer(db, root, q).found, q).toBe(false);
+    }
+
+    // A saved current salary stays its own answer and never overrides the desired salary.
+    expect(
+      applyAnswerAction(db, { action: "save", question: "Current salary", answer: "$85,000" }).ok,
+    ).toBe(true);
+    const desiredAfter = lookupAnswer(db, root, "What is your desired salary?");
+    expect(desiredAfter.found && desiredAfter.answer).toBe("$115,000");
+    const current = lookupAnswer(db, root, "Current salary");
+    expect(current.found && current.answer).toBe("$85,000");
+  });
+
+  it("keeps line breaks in a learned multi-line answer through approval", () => {
+    const db = createDb();
+    const root = createWorkspace();
+    const multi = "Line one of the answer\nLine two of the answer";
+    expect(
+      applyAnswerAction(db, {
+        action: "learn",
+        question: "Describe a project you led.",
+        answer: multi,
+      }).ok,
+    ).toBe(true);
+    const review = buildAnswerBank(db, root).review[0];
+    expect(review?.answer).toBe(multi);
+    expect(applyAnswerAction(db, { action: "save", id: review?.id, answer: multi }).ok).toBe(true);
+    expect(buildAnswerBank(db, root).saved[0]?.answer).toBe(multi);
+  });
 });

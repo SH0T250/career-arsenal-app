@@ -232,6 +232,50 @@ export const TOPICS: readonly TopicDefinition[] = [
   },
 ];
 
+/**
+ * Countries and regions other than the US. A work-authorization question that names one of
+ * these without also naming the US (for example "authorized to work in Canada?") is not
+ * answered by the US work-authorization default.
+ */
+const NON_US_PLACE_RE =
+  /\b(?:canada|canadian|united kingdom|u\.?k\.?|britain|british|england|scotland|wales|ireland|irish|europe|european union|eu|eea|schengen|australia|australian|new zealand|mexico|mexican|germany|german|france|french|spain|spanish|italy|italian|netherlands|dutch|belgium|switzerland|swiss|austria|sweden|norway|denmark|finland|portugal|poland|india|indian|singapore|japan|japanese|china|chinese|hong kong|south korea|philippines|brazil|argentina|chile|colombia|south africa|israel|united arab emirates|uae|dubai|saudi arabia|qatar)\b/i;
+
+/** US references. The bare abbreviation "US" is case-sensitive so the pronoun "us" never counts. */
+const US_PLACE_RE =
+  /\b[Uu]nited [Ss]tates\b|\b[Uu]\.[Ss]\.|\b[Uu]\.[Ss]\.[Aa]\.|\b[Uu][Ss][Aa]\b|\bUS\b|\b[Aa]merica(?:n)?\b/;
+
+/** Questions about a past or present salary, which the desired-salary default must not answer. */
+const CURRENT_OR_PAST_PAY_RE =
+  /\b(?:current(?:ly)?|present|previous(?:ly)?|prior|last|former|most recent|recent)\b[^?]*\b(?:salary|salaries|compensation|pay|wage|wages|earnings|income)\b|\b(?:salary|compensation|pay|wage)\s+history\b/i;
+
+/** Desired, expected, or target pay wording, which keeps a question on the desired-salary topic. */
+const DESIRED_PAY_RE =
+  /\b(?:desired|expect(?:ed|ations?)?|target|seeking|requested|requirements?|asking|looking for|hope|hoping)\b/i;
+
+/** Driver's license number fields and license history questions, not "do you have a license". */
+const LICENSE_DETAIL_RE =
+  /\b(?:number|num)\b|\bno\.|#|\b(?:suspend(?:ed|sion)?|revok(?:ed|e|ation)|restrict(?:ed|ion|ions)?|violations?|tickets?|infractions?|points|convict(?:ed|ions?)|dui|dwi|offen[cs]es?)\b/i;
+
+function isOutsideTopic(topicId: string, text: string): boolean {
+  if (topicId === "work_auth") {
+    return NON_US_PLACE_RE.test(text) && !US_PLACE_RE.test(text);
+  }
+  if (topicId === "salary") {
+    return CURRENT_OR_PAST_PAY_RE.test(text) && !DESIRED_PAY_RE.test(text);
+  }
+  if (topicId === "license") {
+    return LICENSE_DETAIL_RE.test(text);
+  }
+  if (
+    topicId === "orientation" &&
+    !/sexual|lgbt|transgender/i.test(text) &&
+    NOT_EEO_ORIENTATION_RE.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Onboarding, scheduling, and workspace-layout questions that only use "orientation" loosely. */
 const NOT_EEO_ORIENTATION_RE =
   /\b(?:attend|onboarding|new[- ]hires?|orientation (?:session|week|day|program|class)|office|layout|desk|seating)\b/i;
@@ -239,13 +283,10 @@ const NOT_EEO_ORIENTATION_RE =
 export function topicOf(question: string): TopicDefinition | null {
   const text = String(question || "");
   const topic = TOPICS.find((t) => t.re.test(text)) ?? null;
-  if (
-    topic?.id === "orientation" &&
-    !/sexual|lgbt|transgender/i.test(text) &&
-    NOT_EEO_ORIENTATION_RE.test(text)
-  ) {
-    return null;
-  }
+  // A question that matched a topic but asks something that topic's standing answer
+  // cannot answer (non-US work authorization, current or past pay, license number or
+  // history, loose "orientation") is left for the user instead of guessed.
+  if (topic && isOutsideTopic(topic.id, text)) return null;
   return topic;
 }
 

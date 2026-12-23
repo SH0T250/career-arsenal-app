@@ -161,6 +161,44 @@ export function mountAnswers(doc, options = {}) {
   }
 
   /**
+   * Builds the answer field for a queue or saved row. A single-line answer uses a text input.
+   * An answer that spans several lines uses a textarea, because a text input silently drops
+   * line breaks and would join the lines together when the answer is approved or updated.
+   *
+   * @param {Document} doc
+   * @param {string} value
+   * @returns {HTMLInputElement | HTMLTextAreaElement}
+   */
+  function makeAnswerField(doc, value) {
+    if (/[\r\n]/.test(value)) {
+      const area = el(doc, "textarea", "ab-textarea");
+      area.name = "answer";
+      area.defaultValue = value;
+      area.value = value;
+      area.rows = Math.min(8, Math.max(2, value.split(/\r?\n/).length));
+      area.maxLength = 2000;
+      area.autocomplete = "off";
+      return area;
+    }
+    const input = el(doc, "input");
+    input.type = "text";
+    input.name = "answer";
+    input.defaultValue = value;
+    input.value = value;
+    input.maxLength = 2000;
+    input.autocomplete = "off";
+    return input;
+  }
+
+  /**
+   * @param {unknown} control
+   * @returns {control is HTMLInputElement | HTMLTextAreaElement}
+   */
+  function isTextControl(control) {
+    return control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement;
+  }
+
+  /**
    * Captures dirty input values and active focus across forms before re-rendering.
    * @returns {Map<string, { name: string, value: string, focused: boolean }[]>}
    */
@@ -175,7 +213,7 @@ export function mountAnswers(doc, options = {}) {
       /** @type {{ name: string, value: string, focused: boolean }[]} */
       const items = [];
       for (const control of formNode.elements) {
-        if (!(control instanceof HTMLInputElement)) continue;
+        if (!isTextControl(control)) continue;
         if (!control.name) continue;
         if (control.value !== control.defaultValue) {
           items.push({
@@ -207,7 +245,7 @@ export function mountAnswers(doc, options = {}) {
       if (!target) continue;
       for (const item of items) {
         const control = target.elements.namedItem(item.name);
-        if (control instanceof HTMLInputElement) {
+        if (isTextControl(control)) {
           control.value = item.value;
           if (item.focused) control.focus();
         }
@@ -275,15 +313,9 @@ export function mountAnswers(doc, options = {}) {
     }
     qCol.append(meta);
 
-    const input = el(doc, "input");
-    input.type = "text";
-    input.name = "answer";
-    input.defaultValue = entry.answer || "";
-    input.value = entry.answer || "";
+    const input = makeAnswerField(doc, entry.answer || "");
     input.placeholder = "Your answer";
     input.setAttribute("aria-label", `Answer for: ${entry.question}`);
-    input.maxLength = 2000;
-    input.autocomplete = "off";
 
     const btns = el(doc, "div", "ab-btns");
     const submitBtn = el(
@@ -338,14 +370,8 @@ export function mountAnswers(doc, options = {}) {
     const shortDate = formatShortDate(entry.at);
     qCol.append(el(doc, "small", "", shortDate ? `${sourceLabel} · ${shortDate}` : sourceLabel));
 
-    const input = el(doc, "input");
-    input.type = "text";
-    input.name = "answer";
-    input.defaultValue = entry.answer;
-    input.value = entry.answer;
+    const input = makeAnswerField(doc, entry.answer);
     input.setAttribute("aria-label", `Answer for: ${entry.question}`);
-    input.maxLength = 2000;
-    input.autocomplete = "off";
 
     const btns = el(doc, "div", "ab-btns");
     const updateBtn = el(doc, "button", "ab-btn ab-btn--sm", "Update");

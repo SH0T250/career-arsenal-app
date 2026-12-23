@@ -253,7 +253,8 @@
 }
 
 .ab-row input,
-.ab-add input {
+.ab-add input,
+.ab-row textarea {
   background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -266,20 +267,31 @@
 }
 
 .ab-row input:hover,
-.ab-add input:hover {
+.ab-add input:hover,
+.ab-row textarea:hover {
   border-color: var(--line-strong);
 }
 
 .ab-row input:focus,
-.ab-add input:focus {
+.ab-add input:focus,
+.ab-row textarea:focus {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .ab-row input::placeholder,
-.ab-add input::placeholder {
+.ab-add input::placeholder,
+.ab-row textarea::placeholder {
   color: var(--faint);
+}
+
+.ab-row textarea {
+  height: auto;
+  min-height: 34px;
+  padding: 7px 10px;
+  line-height: 1.4;
+  resize: vertical;
 }
 
 .ab-btns {

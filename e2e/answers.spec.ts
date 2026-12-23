@@ -107,6 +107,7 @@ async function startIsolatedAnswersServer() {
 
   return {
     url: server.url,
+    dataRoot,
     close: async () => {
       await server.close();
       rmSync(base, { recursive: true, force: true });
@@ -188,6 +189,57 @@ test("Answers page: save, approve, update, delete, learned prefill, hide, and ze
     await expect(
       page.getByText("Visa sponsorship (H-1B or other), now or future").first(),
     ).toBeVisible();
+
+    const violations = await page.evaluate(() => window.__cspViolations ?? []);
+    expect(violations).toEqual([]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Answers page: approving a multi-line learned answer keeps its line breaks", async ({
+  page,
+}) => {
+  const srv = await startIsolatedAnswersServer();
+  const multi = "Led a rollout across three sites.\nOwned the schedule and the budget.";
+  try {
+    // The agent logs a learned answer through the CLI path, which the dashboard POST does not expose.
+    const seedDb = openWorkspaceDatabase({ dataRoot: srv.dataRoot, engineDir });
+    try {
+      const res = applyAnswerAction(seedDb.db, {
+        action: "learn",
+        question: "Describe a project you led.",
+        answer: multi,
+      });
+      expect(res.ok).toBe(true);
+    } finally {
+      seedDb.close();
+    }
+
+    await page.goto(srv.url + "/#answers");
+    const field = page.getByLabel("Answer for: Describe a project you led.");
+    await expect(field).toHaveJSProperty("tagName", "TEXTAREA");
+    await expect(field).toHaveValue(multi);
+
+    // A single-line learned answer still uses the original text input.
+    await expect(page.getByLabel("Answer for: Do you hold a PMP certification?")).toHaveJSProperty(
+      "tagName",
+      "INPUT",
+    );
+
+    await field.locator("..").getByRole("button", { name: "Approve" }).click();
+    const saved = page.getByLabel("Answer for: Describe a project you led.");
+    await expect(saved).toHaveJSProperty("tagName", "TEXTAREA");
+    await expect(saved).toHaveValue(multi);
+
+    await page.reload();
+    await expect(page.getByLabel("Answer for: Describe a project you led.")).toHaveValue(multi);
+
+    const bank = await page.request.get(srv.url + "/api/answers");
+    const body = (await bank.json()) as { saved: { question: string; answer: string }[] };
+    expect(body.saved.find((e) => e.question === "Describe a project you led.")?.answer).toBe(
+      multi,
+    );
 
     const violations = await page.evaluate(() => window.__cspViolations ?? []);
     expect(violations).toEqual([]);
