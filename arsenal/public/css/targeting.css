@@ -535,6 +535,12 @@
   }
 }
 
+@media (max-width: 420px) {
+  .tg-inline-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 560px) {
   .tg-panel-h {
     flex-direction: column;
