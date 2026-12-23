@@ -91,6 +91,16 @@ describe("craigslistRows", () => {
     expect(rows[0]?.date).toBe("2026-12-19");
     expect(rows[0]?.title).toBe("Later newer");
   });
+
+  it("keeps the later same-day occurrence when duplicates carry ISO timestamps", () => {
+    const tsv = [
+      "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
+      "https://sfbay.craigslist.org/cpg/d/3.html\t2026-12-19T09:00:00.000Z\tcl\tMorning\tCraigslist\tadded\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/3.html\t2026-12-19T15:00:00.000Z\tcl\tAfternoon\tCraigslist\tadded\tMetro Area",
+    ].join("\n");
+    const rows = craigslistRows(tsv, { now: new Date("2026-12-20T12:00:00Z") });
+    expect(rows.map((r) => r.title)).toEqual(["Afternoon"]);
+  });
 });
 
 describe("platforms store", () => {
@@ -213,15 +223,31 @@ describe("platforms store", () => {
       expect(readFileSync(legacyPath, "utf8")).toBe(broken);
       expect(marker()).toBeUndefined();
 
+      // Still broken across a page load: the import stays pending and the file stays intact.
+      buildPlatforms(wsDb.db, dataRoot);
+      expect(marker()).toBeUndefined();
+      expect(setPlatformStatus(wsDb.db, dataRoot, { id: "alpha-ai", status: "applied" }).ok).toBe(
+        true,
+      );
+      expect(readFileSync(legacyPath, "utf8")).toBe(broken);
+
       writeFileSync(
         legacyPath,
-        JSON.stringify({ status: { "alpha-ai": { status: "applied", at: "2026-12-01" } } }),
+        JSON.stringify({
+          status: {
+            "alpha-ai": { status: "dropped", at: "2026-12-01" },
+            "gamma-ai": { status: "active", at: "2026-12-03" },
+          },
+        }),
       );
-      // SQLite already holds a status, so the repaired file is not re-imported over it,
-      // but the import is now complete and mirroring resumes.
+      // Once repaired, legacy records merge in without replacing the newer SQLite status.
       const built = buildPlatforms(wsDb.db, dataRoot);
-      expect(built.ai[0]?.status).toBe("watching");
+      expect(built.ai[0]?.status).toBe("applied");
       expect(marker()).toBeDefined();
+      const gamma = wsDb.db
+        .prepare("SELECT status FROM platform_statuses WHERE id = ?")
+        .get("gamma-ai") as { status: string } | undefined;
+      expect(gamma).toEqual({ status: "active" });
     } finally {
       wsDb.db.close();
     }
@@ -243,6 +269,28 @@ describe("platforms store", () => {
         .prepare("SELECT status, updated_at FROM platform_statuses WHERE id = ?")
         .get("beta-ai") as { status: string; updated_at: string } | undefined;
       expect(imported).toEqual({ status: "active", updated_at: "2026-12-02" });
+    } finally {
+      wsDb.db.close();
+    }
+  });
+
+  it("keeps only the first card when the catalog repeats a platform id", () => {
+    const dataRoot = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "gig-platforms.json"),
+      JSON.stringify({
+        ai: [
+          { id: "alpha-ai", name: "Alpha AI" },
+          { id: "alpha-ai", name: "Alpha AI copy" },
+        ],
+        local: [{ id: "alpha-ai", name: "Alpha local copy" }],
+      }),
+    );
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    try {
+      const built = buildPlatforms(wsDb.db, dataRoot);
+      expect(built.ai.map((c) => c.name)).toEqual(["Alpha AI"]);
+      expect(built.local).toEqual([]);
     } finally {
       wsDb.db.close();
     }

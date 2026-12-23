@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { websitesDirectorySchema, type WebsiteRow, type WebsitesDirectory } from "./schema.ts";
 import { buildWebsitesXlsx } from "./xlsx.ts";
@@ -75,6 +75,7 @@ function isPrivateIpv4(host: string): boolean {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
 }
 
@@ -103,6 +104,9 @@ export function isPrivateUrl(raw: string): boolean {
   ) {
     return true;
   }
+  // Single-label hosts (https://intranet/) are local network names, never public sites.
+  if (!host.includes(".") && !host.startsWith("[") && !/^\d+$/.test(host)) return true;
+
   if (host.startsWith("[") && host.endsWith("]")) {
     const v6 = host.slice(1, -1);
     if (
@@ -120,21 +124,29 @@ export function isPrivateUrl(raw: string): boolean {
   // Personal Google Docs, Sheets, Slides, Forms, and Drive folders/files (with optional /u/<n>)
   if (
     host === "docs.google.com" &&
-    /^\/(document|spreadsheets|presentation|forms)(?:\/u\/\d+)?\/d\//.test(path)
+    /^\/(?:a\/[^/]+\/)?(document|spreadsheets|presentation|forms)(?:\/u\/\d+)?\/d\//.test(path)
   ) {
     return true;
   }
   if (
     host === "drive.google.com" &&
-    /^\/(file|drive(?:\/u\/\d+)?\/folders|open(?:\/|$))/.test(path)
+    /^\/(file|drive(?:\/u\/\d+)?\/folders|open(?:\/|$)|uc(?:\/|$))/.test(path)
   ) {
     return true;
   }
 
+  // Shared Google Photos albums
+  if (host === "photos.app.goo.gl") return true;
+  if (host === "photos.google.com" && /^\/(share|album)(?:\/|$)/.test(path)) return true;
+
   // Personal Dropbox home and ElevenLabs studio projects
-  if ((host === "dropbox.com" || host === "www.dropbox.com") && path.split("/")[1] === "home") {
+  if (
+    (host === "dropbox.com" || host === "www.dropbox.com") &&
+    /^(home|s|sh|scl)(?:\/|$)/.test(path.split("/").slice(1).join("/"))
+  ) {
     return true;
   }
+  if (host === "dropboxusercontent.com" || host.endsWith(".dropboxusercontent.com")) return true;
   if (
     (host === "elevenlabs.io" || host === "www.elevenlabs.io") &&
     path.startsWith("/app/studio/")
@@ -352,9 +364,10 @@ const sheetsLinksSchema = z
   .loose();
 
 function cellText(value: unknown): string {
+  if (value === null || value === undefined) return "";
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return "";
+  throw new Error("values export contains a cell that is not text, a number, or a boolean.");
 }
 
 /**
@@ -394,6 +407,13 @@ export function buildDirectoryFromSheetsExport(
   vals.forEach((row, idx) => {
     const padded = row.map(cellText);
     if (padded.length <= 1 || !(padded[1] ?? "").trim()) return;
+    // Skip a header row (export range starting at A1) so it never becomes a bogus website.
+    if (
+      (padded[1] ?? "").trim().toLowerCase() === "website" &&
+      (padded[0] ?? "").trim().toLowerCase() === "category"
+    ) {
+      return;
+    }
     while (padded.length < 10) padded.push("");
     const cells = links[idx]?.values ?? [];
     const cell = (i: number): SheetsLinkCell => cells[i] ?? {};
@@ -571,7 +591,10 @@ export function writeWebsitesDirectory(dataRoot: string, directory: WebsitesDire
       renameSync(tmp, target);
       published.push(i);
     });
+    for (const tmp of staged) removeQuietly(tmp);
+    staged.length = 0;
   } catch (err) {
+    const unrestored: string[] = [];
     for (const i of published) {
       const target = targets[i];
       if (!target) continue;
@@ -580,8 +603,19 @@ export function writeWebsitesDirectory(dataRoot: string, directory: WebsitesDire
         if (backup) copyFileSync(backup, target);
         else unlinkSync(target);
       } catch {
-        // Best effort restore; backups are kept below if restore fails.
+        if (backup) unrestored.push(backup);
       }
+    }
+    for (const backup of unrestored) {
+      for (const [i, path] of backups) if (path === backup) backups.delete(i);
+    }
+    if (unrestored.length > 0) {
+      throw new Error(
+        "Publishing the websites directory failed and some previous files could not be restored. " +
+          "Recovery copies were kept in the data folder: " +
+          unrestored.map((b) => basename(b)).join(", "),
+        { cause: err },
+      );
     }
     throw err;
   } finally {

@@ -226,7 +226,7 @@ export function mountWebsites(doc) {
     }
 
     // Capture a focused result link or pagination button so live refreshes keep keyboard focus.
-    /** @type {{ kind: "more" } | { kind: "link"; rowIdx: string; linkIdx: number; href: string } | null} */
+    /** @type {{ kind: "more" } | { kind: "link"; rowKey: string; linkIdx: number; href: string } | null} */
     let capturedResultFocus = null;
     if (
       focusRowIndex === null &&
@@ -241,7 +241,7 @@ export function mountWebsites(doc) {
         const links = tr ? Array.from(tr.querySelectorAll("a[href]")) : [];
         capturedResultFocus = {
           kind: "link",
-          rowIdx: tr?.dataset.rowIdx ?? "",
+          rowKey: tr?.dataset.rowKey ?? "",
           linkIdx: links.indexOf(active),
           href: active.getAttribute("href") || "",
         };
@@ -270,6 +270,7 @@ export function mountWebsites(doc) {
       if (!row) continue;
       const tr = doc.createElement("tr");
       tr.dataset.rowIdx = String(idx);
+      tr.dataset.rowKey = row.category + "\n" + row.name + "\n" + row.url;
 
       const tdName = doc.createElement("td");
       const b = doc.createElement("b");
@@ -350,8 +351,9 @@ export function mountWebsites(doc) {
         const moreAgain = resultsHost.querySelector("button[data-webmore]");
         if (moreAgain instanceof HTMLButtonElement) moreAgain.focus();
       } else {
-        const row = resultsHost.querySelector(
-          'tr[data-row-idx="' + CSS.escape(capturedResultFocus.rowIdx) + '"]',
+        // Match the same website by stable identity, even if filtering or sorting moved it.
+        const row = Array.from(resultsHost.querySelectorAll("tr[data-row-key]")).find(
+          (tr) => tr instanceof HTMLElement && tr.dataset.rowKey === capturedResultFocus.rowKey,
         );
         const links = row ? Array.from(row.querySelectorAll("a[href]")) : [];
         const same = links[capturedResultFocus.linkIdx];

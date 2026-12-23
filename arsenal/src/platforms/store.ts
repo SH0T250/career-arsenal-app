@@ -198,6 +198,7 @@ export function craigslistRows(
   const today = now.toISOString().slice(0, 10);
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
   const newest = new Map<string, CraigslistRow>();
+  const newestAt = new Map<string, string>();
 
   for (const line of lines) {
     if (!line) continue;
@@ -215,8 +216,10 @@ export function craigslistRows(
       continue;
     }
     if (!/(^|\.)craigslist\.org$/i.test(hostname)) continue;
-    const prev = newest.get(url);
-    if (prev && prev.date >= firstSeen) continue;
+    const seenKey = (cols[iSeen] ?? "").trim();
+    const prev = newestAt.get(url);
+    if (prev !== undefined && prev >= seenKey) continue;
+    newestAt.set(url, seenKey);
     newest.set(url, {
       url,
       date: firstSeen,
@@ -283,7 +286,8 @@ function markLegacyImportDone(db: Database): void {
 /**
  * One-time import of legacy data/gig-status.json into SQLite.
  * The imported marker is only written when the legacy file was read and parsed
- * successfully, or when SQLite already holds statuses. A missing file leaves the
+ * successfully (merged without replacing newer SQLite statuses), or when the file
+ * is missing and SQLite already holds statuses. A missing file leaves the
  * import pending so a file restored later is still picked up. An unreadable,
  * oversized, or malformed file also leaves it pending, and mirroring then refuses
  * to overwrite that file.
@@ -299,20 +303,24 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
     }
     const existingCount = db.prepare("SELECT COUNT(*) AS count FROM platform_statuses").get() as
       { count: number } | undefined;
-    if ((existingCount?.count ?? 0) > 0) {
-      markLegacyImportDone(db);
-      db.exec("COMMIT");
-      return;
-    }
+    const hasStatuses = (existingCount?.count ?? 0) > 0;
 
     const legacy = readLegacyStatuses(realRoot, dataRoot);
-    if (legacy.kind !== "ok") {
+    if (legacy.kind === "invalid") {
+      // Never complete the import while a legacy file exists but cannot be read or parsed,
+      // even if SQLite already holds statuses. Mirroring stays blocked until the file is repaired.
+      db.exec("COMMIT");
+      return;
+    }
+    if (legacy.kind === "missing") {
+      if (hasStatuses) markLegacyImportDone(db);
       db.exec("COMMIT");
       return;
     }
 
+    // Merge legacy records without replacing statuses already saved in SQLite.
     const upsert = db.prepare(
-      "INSERT OR REPLACE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
+      "INSERT OR IGNORE INTO platform_statuses (id, status, updated_at) VALUES (?, ?, ?)",
     );
     for (const [id, entry] of Object.entries(legacy.status)) {
       if (!platformIdRegex.test(id) || !entry || typeof entry !== "object") continue;
@@ -496,6 +504,16 @@ export function buildPlatforms(
     .map((entry) => cleanCard(entry, statuses))
     .filter((entry): entry is PlatformCard => entry !== null);
 
+  // Keep the first card for each id so one status select maps to exactly one platform.
+  const seenIds = new Set<string>();
+  const uniqueById = (card: PlatformCard): boolean => {
+    if (seenIds.has(card.id)) return false;
+    seenIds.add(card.id);
+    return true;
+  };
+  const aiUnique = ai.filter(uniqueById);
+  const localUnique = local.filter(uniqueById);
+
   const tsv = realRoot
     ? (readConfinedText(
         realRoot,
@@ -508,8 +526,8 @@ export function buildPlatforms(
     checked: optString(cardsRaw.checked, 40) ?? null,
     guide: cleanGuide(cardsRaw.guide),
     note: optString(cardsRaw.note, 1000) ?? "",
-    ai,
-    local,
+    ai: aiUnique,
+    local: localUnique,
     craigslist: craigslistRows(tsv, options.now ? { now: options.now } : {}),
   };
 }

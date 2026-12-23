@@ -1173,6 +1173,17 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 - **Websites focus** (`arsenal/public/js/pages/websites.js`): live refreshes restore focus to a result link or the Show More button.
 - **Small fixes**: migration `011_platforms.sql` adds `STRICT` and length checks, confinement checks use `path.relative` so drive and UNC roots work, `Unreachable` gets the warning chip, and the Craigslist grid uses `minmax(min(100%, 300px), 1fr)` on narrow screens.
 
+### Second Codex and Claude Code review fixes
+
+- **Legacy status import** (`arsenal/src/platforms/store.ts`): the legacy file is read before anything marks the import complete. While it exists but cannot be read or parsed, the import stays pending and mirroring stays blocked, even after statuses were saved. Once repaired, legacy records merge with `INSERT OR IGNORE`, so newer SQLite statuses win.
+- **Sheets import**: a header row (`Category`, `Website`, ...) is skipped, and cells that are not text, numbers, or booleans are rejected.
+- **Directory publication**: backups whose restore fails are kept, and the error names those recovery copies.
+- **Craigslist rows**: duplicates are compared by the full `first_seen` value, so a later same-day timestamp wins.
+- **Duplicate platform ids**: only the first card for each id is shown.
+- **Focus**: after a save, the status select is re-enabled and then refocused. Website result links are restored by category, name, and URL instead of row index.
+- **Private-link filter**: also drops Dropbox share links and `dropboxusercontent.com`, `drive.google.com/uc`, `docs.google.com/a/<domain>/...`, shared Google Photos albums, single-label local hosts, and `100.64.0.0/10`.
+- Migration `011_platforms.sql` keeps its earlier content, so databases created from the previous preview commit keep their checksum.
+
 ## PR 17. Targeting
 
 Not started. This section will be written when that pull request is built.

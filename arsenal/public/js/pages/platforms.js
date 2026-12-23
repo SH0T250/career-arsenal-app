@@ -214,7 +214,11 @@ export function mountPlatforms(doc) {
     } finally {
       pendingSaves.delete(id);
       const current = body.querySelector('select[data-pf-status="' + CSS.escape(id) + '"]');
-      if (current instanceof HTMLSelectElement) current.disabled = false;
+      if (current instanceof HTMLSelectElement) {
+        current.disabled = false;
+        // The redraw above ran while this select was still disabled, so restore focus now.
+        if (!destroyed && focusAfterSave(id) === id) current.focus();
+      }
     }
     if (saved && !destroyed) await loadPlatforms(null);
   }

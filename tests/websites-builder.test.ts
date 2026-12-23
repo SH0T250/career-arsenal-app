@@ -281,4 +281,55 @@ describe("websites builder", () => {
     expect(readFileSync(join(dir, "data", "websites-directory.json"))).toEqual(before[0]);
     expect(readFileSync(join(dir, "data", "websites-directory.csv"))).toEqual(before[1]);
   });
+
+  it("skips a Sheets header row and rejects non-text cells", () => {
+    const header = ["Category", "Website", "What It Does", "URL"];
+    expect(() =>
+      buildDirectoryFromSheetsExport(
+        { values: [header] },
+        { sheets: [{ data: [{ rowData: [{ values: [] }] }] }] },
+      ),
+    ).toThrow(/no website rows/);
+    const { directory } = buildDirectoryFromSheetsExport(
+      {
+        values: [
+          header,
+          ["job boards", "hiring cafe", "Aggregator", "hiring.cafe", "", "", "", "reachable"],
+        ],
+      },
+      { sheets: [{ data: [{ rowData: [{ values: [] }, { values: [] }] }] }] },
+      { generated: "2026-12-23" },
+    );
+    expect(directory.rows.map((r) => r.name)).toEqual(["Hiring Cafe"]);
+    expect(() =>
+      buildDirectoryFromSheetsExport(
+        { values: [[{ nested: true }, "name"]] },
+        { sheets: [{ data: [{ rowData: [{ values: [] }] }] }] },
+      ),
+    ).toThrow(/not text/);
+  });
+
+  it("drops Dropbox shares, Drive downloads, domain Docs links, shared photos, and local hosts", () => {
+    for (const url of [
+      "https://www.dropbox.com/s/abc123/file.pdf",
+      "https://www.dropbox.com/scl/fi/abc123/file.pdf",
+      "https://www.dropbox.com/scl/fo/abc123/folder",
+      "https://dl.dropboxusercontent.com/s/abc123/file.pdf",
+      "https://drive.google.com/uc?id=abc123",
+      "https://docs.google.com/a/example.com/document/d/abc123/edit",
+      "https://photos.google.com/share/abc123",
+      "https://photos.app.goo.gl/abc123",
+      "https://intranet/",
+      "https://100.64.0.1/",
+    ]) {
+      expect(isPrivateUrl(url), url).toBe(true);
+    }
+    for (const url of [
+      "https://www.dropbox.com/",
+      "https://photos.google.com/",
+      "https://hiring.cafe/",
+    ]) {
+      expect(isPrivateUrl(url), url).toBe(false);
+    }
+  });
 });
