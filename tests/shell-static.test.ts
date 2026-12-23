@@ -9,6 +9,7 @@ describe("design shell source", () => {
     expect(publicCodeFiles()).toEqual([
       "css/action-queue.css",
       "css/applications.css",
+      "css/documents.css",
       "css/fonts.css",
       "css/interviews.css",
       "css/leads.css",
@@ -25,6 +26,7 @@ describe("design shell source", () => {
       "js/app.js",
       "js/applications-model.js",
       "js/boot.js",
+      "js/documents-model.js",
       "js/icons.js",
       "js/interviews-model.js",
       "js/leads-model.js",
@@ -33,6 +35,7 @@ describe("design shell source", () => {
       "js/nav.js",
       "js/overview-model.js",
       "js/pages/applications.js",
+      "js/pages/documents.js",
       "js/pages/interviews.js",
       "js/pages/leads.js",
       "js/pages/mail.js",

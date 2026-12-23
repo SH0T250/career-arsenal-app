@@ -8,6 +8,7 @@ import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-rou
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
 import { mailRoutes, type MailRoutesOptions } from "./mail-routes.ts";
 import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
+import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes.ts";
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
@@ -29,6 +30,7 @@ export interface AppRoutesOptions {
   leads?: LeadsRoutesOptions;
   mail?: MailRoutesOptions;
   profile?: ProfileRoutesOptions;
+  documents?: DocumentsRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -133,6 +135,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.profile) {
     routes.push(...profileRoutes(options.profile));
+  }
+  if (options.documents) {
+    routes.push(...documentsRoutes(options.documents));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

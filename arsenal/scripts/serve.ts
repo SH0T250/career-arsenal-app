@@ -378,6 +378,11 @@ const server = await startServer({
     profile: {
       dataRoot: config.dataRoot,
     },
+    documents: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
