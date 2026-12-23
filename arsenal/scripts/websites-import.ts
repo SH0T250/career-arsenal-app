@@ -3,19 +3,35 @@
  * Build data/websites-directory.{json,csv,xlsx} for a Career Arsenal workspace.
  *
  * Usage:
- *   npm run websites:import -- --sample --out ./demo
+ *   npm run websites:import -- --sample --out ./tmp-workspace
  *   npm run websites:import -- --input ./rows.json --out /path/to/workspace
  *   npm run websites:import -- --values ./values.json --links ./links.json --out /path/to/workspace
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { z } from "zod";
 import {
   SAMPLE_WEBSITE_ROWS,
   buildDirectoryFromRows,
   buildDirectoryFromSheetsExport,
   writeWebsitesDirectory,
-  type RawWebsiteInput,
 } from "../src/websites/builder.ts";
+
+const rawInputRowSchema = z
+  .object({
+    category: z.string(),
+    name: z.string(),
+    does: z.string().optional(),
+    url: z.string().optional(),
+    notes: z.string().optional(),
+    noteLinks: z.array(z.string()).optional(),
+    demo: z.string().optional(),
+    status: z.string().optional(),
+    checked: z.string().optional(),
+  })
+  .strict();
+
+const rawInputArraySchema = z.array(rawInputRowSchema);
 
 function argValue(args: string[], flag: string): string | null {
   const idx = args.indexOf(flag);
@@ -42,12 +58,14 @@ function main(): void {
   if (useSample) {
     result = buildDirectoryFromRows(SAMPLE_WEBSITE_ROWS, buildOpts);
   } else if (inputPath) {
-    const raw = JSON.parse(readFileSync(resolve(inputPath), "utf8")) as RawWebsiteInput[];
-    if (!Array.isArray(raw)) {
-      console.error("--input file must contain a JSON array of website rows.");
+    const parsed = rawInputArraySchema.safeParse(
+      JSON.parse(readFileSync(resolve(inputPath), "utf8")),
+    );
+    if (!parsed.success) {
+      console.error("--input file has an invalid row shape:", parsed.error.message);
       process.exit(1);
     }
-    result = buildDirectoryFromRows(raw, buildOpts);
+    result = buildDirectoryFromRows(parsed.data, buildOpts);
   } else if (valuesPath && linksPath) {
     const values = JSON.parse(readFileSync(resolve(valuesPath), "utf8")) as { values?: string[][] };
     const links = JSON.parse(readFileSync(resolve(linksPath), "utf8")) as Record<string, unknown>;

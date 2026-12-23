@@ -123,6 +123,7 @@ test.describe("Powerful Websites page", () => {
       await expect(page.locator(".wb-empty")).toContainText(
         "The websites list has not been built yet.",
       );
+      await expect(page.locator(".wb-page-btns")).toBeHidden();
     } finally {
       await srv.close();
     }

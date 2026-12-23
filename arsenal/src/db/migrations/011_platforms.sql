@@ -2,6 +2,6 @@
 
 CREATE TABLE IF NOT EXISTS platform_statuses (
   id TEXT PRIMARY KEY,
-  status TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('watching', 'applied', 'assessment', 'active', 'dropped')),
   updated_at TEXT NOT NULL
 );

@@ -78,6 +78,7 @@ export function mountWebsites(doc) {
   headerText.append(title, subtitle);
 
   const pageBtns = el(doc, "div", "wb-page-btns");
+  pageBtns.hidden = true;
   const xlsxLink = doc.createElement("a");
   xlsxLink.className = "wb-btn wb-btn-primary";
   xlsxLink.href = "/download/websites.xlsx";
@@ -93,19 +94,46 @@ export function mountWebsites(doc) {
   pageBtns.append(xlsxLink, csvLink);
   pageHeader.append(headerText, pageBtns);
 
+  const toastHost = doc.createElement("div");
+  toastHost.setAttribute("role", "status");
+  toastHost.setAttribute("aria-live", "polite");
+
   const body = el(doc, "div", "wb-body");
   body.id = "wbBody";
   body.append(el(doc, "p", "wb-loading", "Loading websites..."));
 
-  section.append(pageHeader, body);
+  section.append(pageHeader, toastHost, body);
 
   let destroyed = false;
   let fetchSeq = 0;
+  /** @type {AbortController | null} */
+  let activeController = null;
+  /** @type {number | null} */
+  let toastTimer = null;
   /** @type {WebsitesDirectory | null} */
   let directory = null;
+  let shellMounted = false;
   let activeCategory = "all";
   let query = "";
   let limit = WEBSITES_PAGE_SIZE;
+
+  /**
+   * @param {string} message
+   * @param {boolean} [ok=true]
+   */
+  function showToast(message, ok = true) {
+    if (destroyed) return;
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    const p = el(doc, "p", "wb-toast " + (ok ? "wb-toast-ok" : "wb-toast-err"), message);
+    toastHost.replaceChildren(p);
+    toastTimer = window.setTimeout(() => {
+      if (!destroyed) toastHost.replaceChildren();
+      toastTimer = null;
+    }, 4000);
+  }
 
   // Keep a single stable search input element so typing never drops focus.
   const searchInput = doc.createElement("input");
@@ -126,6 +154,8 @@ export function mountWebsites(doc) {
   /** @type {HTMLElement | null} */
   let countEl = null;
   /** @type {HTMLElement | null} */
+  let metaEl = null;
+  /** @type {HTMLElement | null} */
   let chipsHost = null;
   /** @type {HTMLElement | null} */
   let resultsHost = null;
@@ -133,16 +163,36 @@ export function mountWebsites(doc) {
   /**
    * @param {WebsitesDirectory} dir
    */
-  function renderResults(dir) {
+  function updateMeta(dir) {
+    if (!metaEl) return;
+    const checkedDate = formatWebsiteDate(dir.rows[0]?.checked) || "not checked";
+    const builtDate = formatWebsiteDate(dir.generated) || "unknown";
+    metaEl.textContent = "Links checked " + checkedDate + " \u00b7 Copy built " + builtDate;
+  }
+
+  /**
+   * @param {WebsitesDirectory} dir
+   * @param {number | null} [focusRowIndex=null]
+   */
+  function renderResults(dir, focusRowIndex = null) {
     if (destroyed || !headingEl || !countEl || !chipsHost || !resultsHost) return;
+    if (activeCategory !== "all" && !dir.categories.includes(activeCategory)) {
+      activeCategory = "all";
+    }
     const list = filterWebsites(dir.rows, activeCategory, query);
     const counts = categoryCounts(dir.rows);
+    const showCategoryCol = activeCategory === "all";
 
-    headingEl.textContent = (activeCategory === "all" ? "All Websites" : activeCategory) + " ";
+    headingEl.textContent = (showCategoryCol ? "All Websites" : activeCategory) + " ";
     countEl.textContent = list.length.toLocaleString("en-US");
     headingEl.append(countEl);
 
-    // Update chip bar
+    // Capture focused category chip before replacing chips
+    let focusedChipKey = null;
+    if (doc.activeElement instanceof HTMLElement && chipsHost.contains(doc.activeElement)) {
+      focusedChipKey = doc.activeElement.dataset.webcat ?? null;
+    }
+
     /** @type {[string, string, number][]} */
     const chipSpecs = [
       ["all", "All", dir.rows.length],
@@ -168,6 +218,13 @@ export function mountWebsites(doc) {
     });
     chipsHost.replaceChildren(...chipNodes);
 
+    if (focusedChipKey) {
+      const target = chipsHost.querySelector(
+        'button[data-webcat="' + CSS.escape(focusedChipKey) + '"]',
+      );
+      if (target instanceof HTMLButtonElement) target.focus();
+    }
+
     if (list.length === 0) {
       resultsHost.replaceChildren(el(doc, "p", "wb-empty", "No websites match that search."));
       return;
@@ -177,19 +234,19 @@ export function mountWebsites(doc) {
     const table = el(doc, "table", "wb-tbl");
     const thead = doc.createElement("thead");
     const headRow = doc.createElement("tr");
-    const headers = [
-      "Website",
-      "What It Does",
-      activeCategory === "all" ? "Category" : "",
-      "Demo",
-      "Link Status",
-    ];
+    const headers = showCategoryCol
+      ? ["Website", "What It Does", "Category", "Demo", "Link Status"]
+      : ["Website", "What It Does", "Demo", "Link Status"];
     for (const h of headers) headRow.append(el(doc, "th", "", h));
     thead.append(headRow);
 
     const tbody = doc.createElement("tbody");
-    for (const row of list.slice(0, limit)) {
+    const visible = list.slice(0, limit);
+    for (let idx = 0; idx < visible.length; idx++) {
+      const row = visible[idx];
+      if (!row) continue;
       const tr = doc.createElement("tr");
+      tr.dataset.rowIdx = String(idx);
 
       const tdName = doc.createElement("td");
       const b = doc.createElement("b");
@@ -206,17 +263,15 @@ export function mountWebsites(doc) {
       if (row.notes || validExtra.length > 0) {
         const noteSmall = el(doc, "small", "wb-note");
         if (row.notes) noteSmall.append(doc.createTextNode(row.notes));
-        if (row.notes && validExtra.length > 0) noteSmall.append(doc.createTextNode(" · "));
-        validExtra.forEach((u, idx) => {
-          if (idx > 0) noteSmall.append(doc.createTextNode(" · "));
+        if (row.notes && validExtra.length > 0) noteSmall.append(doc.createTextNode(" \u00b7 "));
+        validExtra.forEach((u, linkIdx) => {
+          if (linkIdx > 0) noteSmall.append(doc.createTextNode(" \u00b7 "));
           noteSmall.append(
-            extLink(doc, u, validExtra.length > 1 ? "Link " + String(idx + 1) : "Extra Link"),
+            extLink(doc, u, validExtra.length > 1 ? "Link " + String(linkIdx + 1) : "Extra Link"),
           );
         });
         tdDoes.append(noteSmall);
       }
-
-      const tdCat = el(doc, "td", "wb-cat", activeCategory === "all" ? row.category : "");
 
       const tdDemo = doc.createElement("td");
       const safeDemo = safeHttpsUrl(row.demo);
@@ -226,7 +281,12 @@ export function mountWebsites(doc) {
       const statusText = row.status || "Not Checked";
       tdStatus.append(el(doc, "span", "wb-chip wb-chip-" + websiteTone(statusText), statusText));
 
-      tr.append(tdName, tdDoes, tdCat, tdDemo, tdStatus);
+      if (showCategoryCol) {
+        const tdCat = el(doc, "td", "wb-cat", row.category);
+        tr.append(tdName, tdDoes, tdCat, tdDemo, tdStatus);
+      } else {
+        tr.append(tdName, tdDoes, tdDemo, tdStatus);
+      }
       tbody.append(tr);
     }
     table.append(thead, tbody);
@@ -244,12 +304,25 @@ export function mountWebsites(doc) {
       moreBtn.textContent =
         "Show " + step.toLocaleString("en-US") + " More of " + remaining.toLocaleString("en-US");
       moreBtn.addEventListener("click", () => {
+        const prevCount = limit;
         limit += WEBSITES_PAGE_SIZE;
-        if (directory) renderResults(directory);
+        if (directory) renderResults(directory, prevCount);
       });
       children.push(moreBtn);
     }
     resultsHost.replaceChildren(...children);
+
+    if (focusRowIndex !== null) {
+      const firstNewLink = resultsHost.querySelector(
+        'tr[data-row-idx="' + String(focusRowIndex) + '"] a',
+      );
+      if (firstNewLink instanceof HTMLElement) {
+        firstNewLink.focus();
+      } else {
+        const moreAgain = resultsHost.querySelector("button[data-webmore]");
+        if (moreAgain instanceof HTMLButtonElement) moreAgain.focus();
+      }
+    }
   }
 
   /**
@@ -257,9 +330,14 @@ export function mountWebsites(doc) {
    */
   function renderShell(dir) {
     if (destroyed) return;
-    if (activeCategory !== "all" && !dir.categories.includes(activeCategory)) {
-      activeCategory = "all";
+    pageBtns.hidden = false;
+    if (shellMounted) {
+      // Keep the mounted shell and searchInput intact so live refreshes never blur typing.
+      updateMeta(dir);
+      renderResults(dir);
+      return;
     }
+
     const panel = el(doc, "section", "wb-panel");
     panel.setAttribute("aria-labelledby", "wbListT");
 
@@ -270,10 +348,9 @@ export function mountWebsites(doc) {
     countEl = el(doc, "span", "wb-count", "0");
     headingEl.append(countEl);
 
-    const checkedDate = formatWebsiteDate(dir.rows[0]?.checked) || "not checked";
-    const builtDate = formatWebsiteDate(dir.generated) || "unknown";
-    const metaP = el(doc, "p", "", "Links checked " + checkedDate + " · Copy built " + builtDate);
-    headText.append(headingEl, metaP);
+    metaEl = doc.createElement("p");
+    updateMeta(dir);
+    headText.append(headingEl, metaEl);
     searchInput.value = query;
     panelH.append(headText, searchInput);
 
@@ -285,16 +362,23 @@ export function mountWebsites(doc) {
     panel.append(panelH, chipsHost, resultsHost);
 
     body.replaceChildren(panel);
+    shellMounted = true;
     renderResults(dir);
   }
 
   async function loadWebsites() {
     const seq = ++fetchSeq;
+    if (activeController) activeController.abort();
+    const controller = new AbortController();
+    activeController = controller;
     let status = 0;
     /** @type {WebsitesDirectory | null} */
     let next = null;
     try {
-      const response = await fetch("/api/websites", { cache: "no-store" });
+      const response = await fetch("/api/websites", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       status = response.status;
       if (response.ok) {
         next = /** @type {WebsitesDirectory} */ (await response.json());
@@ -304,6 +388,13 @@ export function mountWebsites(doc) {
     }
     if (destroyed || seq !== fetchSeq) return;
     if (!next) {
+      if (directory && status !== 404) {
+        showToast("Could not reload websites; showing the last copy.", false);
+        return;
+      }
+      directory = null;
+      shellMounted = false;
+      pageBtns.hidden = true;
       const panel = el(doc, "section", "wb-panel");
       const msg =
         status === 404
@@ -326,6 +417,14 @@ export function mountWebsites(doc) {
     },
     destroy: () => {
       destroyed = true;
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      if (toastTimer !== null) {
+        window.clearTimeout(toastTimer);
+        toastTimer = null;
+      }
     },
   };
 }

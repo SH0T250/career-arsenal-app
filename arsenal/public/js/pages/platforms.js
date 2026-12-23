@@ -131,6 +131,8 @@ export function mountPlatforms(doc) {
 
   let destroyed = false;
   let fetchSeq = 0;
+  /** @type {AbortController | null} */
+  let activeController = null;
   /** @type {PlatformsPayload | null} */
   let data = null;
   /** @type {PlatformFilterId} */
@@ -243,7 +245,7 @@ export function mountPlatforms(doc) {
       ["How you get in", card.howIn],
       ["Pay", card.pay],
       ["How steady", card.steady],
-      ["Fit for you", card.fit],
+      ["Role fit", card.fit],
       ["Workers report", card.signal],
       ["Bottom line", card.take],
     ];
@@ -307,6 +309,20 @@ export function mountPlatforms(doc) {
    */
   function render(payload, focusSelectId = null) {
     if (destroyed) return;
+    // Capture currently focused control so background SSE refreshes never drop keyboard focus.
+    /** @type {{ kind: "status" | "filter"; key: string } | null} */
+    let capturedFocus = focusSelectId ? { kind: "status", key: focusSelectId } : null;
+    if (
+      !capturedFocus &&
+      doc.activeElement instanceof HTMLElement &&
+      body.contains(doc.activeElement)
+    ) {
+      if (doc.activeElement.dataset.pfStatus) {
+        capturedFocus = { kind: "status", key: doc.activeElement.dataset.pfStatus };
+      } else if (doc.activeElement.dataset.pfshow) {
+        capturedFocus = { kind: "filter", key: doc.activeElement.dataset.pfshow };
+      }
+    }
     if (payload.ai.length === 0 && payload.local.length === 0 && payload.craigslist.length === 0) {
       const panel = el(doc, "section", "pf-panel");
       panel.append(
@@ -414,14 +430,7 @@ export function mountPlatforms(doc) {
         else b.textContent = c.name;
         tdName.append(b);
         if (c.priority != null) {
-          tdName.append(
-            el(
-              doc,
-              "small",
-              "pf-pri",
-              c.priority === 6 ? "Shortlist side pick" : "Shortlist #" + String(c.priority),
-            ),
-          );
+          tdName.append(el(doc, "small", "pf-pri", "Shortlist #" + String(c.priority)));
         }
 
         const tdRate = doc.createElement("td");
@@ -535,9 +544,13 @@ export function mountPlatforms(doc) {
 
     body.replaceChildren(cmpPanel, detailPanel, localPanel);
 
-    if (focusSelectId) {
-      const sel = body.querySelector('select[data-pf-status="' + focusSelectId + '"]');
-      if (sel instanceof HTMLSelectElement) sel.focus();
+    if (capturedFocus) {
+      const selector =
+        capturedFocus.kind === "status"
+          ? 'select[data-pf-status="' + capturedFocus.key + '"]'
+          : 'button[data-pfshow="' + capturedFocus.key + '"]';
+      const target = body.querySelector(selector);
+      if (target instanceof HTMLElement) target.focus();
     }
   }
 
@@ -546,10 +559,16 @@ export function mountPlatforms(doc) {
    */
   async function loadPlatforms(focusSelectId = null) {
     const seq = ++fetchSeq;
+    if (activeController) activeController.abort();
+    const controller = new AbortController();
+    activeController = controller;
     /** @type {PlatformsPayload | null} */
     let next = null;
     try {
-      const response = await fetch("/api/platforms", { cache: "no-store" });
+      const response = await fetch("/api/platforms", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (response.ok) {
         next = /** @type {PlatformsPayload} */ (await response.json());
       }
@@ -582,6 +601,10 @@ export function mountPlatforms(doc) {
     },
     destroy: () => {
       destroyed = true;
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
       if (toastTimer !== null) {
         window.clearTimeout(toastTimer);
         toastTimer = null;

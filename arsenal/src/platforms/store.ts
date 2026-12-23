@@ -5,7 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -34,6 +34,7 @@ const MAX_STATUS_JSON_BYTES = 256 * 1024;
 const MAX_SCAN_HISTORY_BYTES = 16 * 1024 * 1024;
 const LEGACY_STATUS_IMPORT_META_KEY = "platforms_legacy_status_imported";
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function safeHttps(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -45,6 +46,22 @@ export function safeHttps(raw: unknown): string {
   } catch {
     return "";
   }
+}
+
+function readBoundedFd(fd: number, maxBytes: number): Buffer | null {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.alloc(Math.min(65_536, maxBytes + 1));
+  for (;;) {
+    const remaining = maxBytes + 1 - total;
+    const toRead = Math.min(buf.length, remaining);
+    const n = readSync(fd, buf, 0, toRead, null);
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) return null;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function readConfinedText(
@@ -70,7 +87,8 @@ function readConfinedText(
     const actual = fstatSync(fd);
     if (!actual.isFile() || actual.size > maxBytes) return null;
     if (actual.dev !== expected.dev || actual.ino !== expected.ino) return null;
-    return readFileSync(fd, "utf8");
+    const data = readBoundedFd(fd, maxBytes);
+    return data ? data.toString("utf8") : null;
   } catch {
     return null;
   } finally {
@@ -146,6 +164,7 @@ export function craigslistRows(
   const iLoc = col("location");
   if (iUrl < 0 || iSeen < 0 || iTitle < 0 || iCo < 0) return [];
 
+  const today = now.toISOString().slice(0, 10);
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
   const seen = new Set<string>();
   const out: CraigslistRow[] = [];
@@ -154,8 +173,9 @@ export function craigslistRows(
     if (!line) continue;
     const cols = line.split("\t");
     const company = cols[iCo] ?? "";
-    const firstSeen = cols[iSeen] ?? "";
-    if (!/craigslist/i.test(company) || firstSeen < cutoff) continue;
+    const firstSeen = (cols[iSeen] ?? "").trim();
+    if (!/craigslist/i.test(company)) continue;
+    if (!ISO_DATE_RE.test(firstSeen) || firstSeen < cutoff || firstSeen > today) continue;
     const url = safeHttps(cols[iUrl]);
     if (!url) continue;
     let hostname: string;
@@ -211,7 +231,7 @@ function importLegacyStatusesOnce(db: Database, realRoot: string | null, dataRoo
         const status = typeof entry.status === "string" ? entry.status : "";
         if (!status || !STATE_SET.has(status)) continue;
         const at =
-          typeof entry.at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.at)
+          typeof entry.at === "string" && ISO_DATE_RE.test(entry.at)
             ? entry.at
             : new Date().toISOString().slice(0, 10);
         upsert.run(id, status, at);
@@ -343,6 +363,28 @@ function cleanGuide(raw: unknown): PlatformGuide | null {
   return Object.keys(guide).length > 0 ? guide : null;
 }
 
+function catalogPlatformIds(realRoot: string | null, dataRoot: string): Set<string> {
+  const cardsRaw = readJsonConfined<Record<string, unknown>>(
+    realRoot,
+    join(dataRoot, "data", "gig-platforms.json"),
+    MAX_PLATFORMS_JSON_BYTES,
+    {},
+  );
+  const ids = new Set<string>();
+  for (const list of [cardsRaw.ai, cardsRaw.local]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id =
+        typeof (item as Record<string, unknown>).id === "string"
+          ? ((item as Record<string, unknown>).id as string).trim()
+          : "";
+      if (platformIdRegex.test(id)) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 export function buildPlatforms(
   db: Database,
   dataRoot: string,
@@ -388,43 +430,52 @@ export function buildPlatforms(
 }
 
 function mirrorStatusesToFile(db: Database, dataRoot: string): void {
-  const realRoot = resolveRealRoot(dataRoot);
-  if (!realRoot) return;
-  const dataDir = join(realRoot, "data");
-  mkdirSync(dataDir, { recursive: true });
-  const realDataDir = realpathSync(dataDir);
-  if (realDataDir !== realRoot && !realDataDir.startsWith(realRoot + sep)) return;
-
-  const target = join(realDataDir, "gig-status.json");
+  let tmp: string | null = null;
   try {
-    const ls = lstatSync(target);
-    if (ls.isSymbolicLink() || !ls.isFile()) return;
-  } catch {
-    // File does not exist yet.
-  }
+    const realRoot = resolveRealRoot(dataRoot);
+    if (!realRoot) return;
+    const dataDir = join(realRoot, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const realDataDir = realpathSync(dataDir);
+    if (realDataDir !== realRoot && !realDataDir.startsWith(realRoot + sep)) return;
 
-  const statuses = loadStatusMap(db);
-  const payload: { status: Record<string, { status: PlatformState; at: string }> } = {
-    status: {},
-  };
-  for (const [id, entry] of statuses.entries()) {
-    if (entry.status) {
-      payload.status[id] = {
-        status: entry.status,
-        at: entry.at ?? new Date().toISOString().slice(0, 10),
-      };
-    }
-  }
-
-  const tmp = join(dirname(target), ".gig-status." + randomUUID() + ".tmp");
-  try {
-    writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
-    renameSync(tmp, target);
-  } catch {
+    const target = join(realDataDir, "gig-status.json");
     try {
-      unlinkSync(tmp);
+      const ls = lstatSync(target);
+      if (ls.isSymbolicLink() || !ls.isFile()) return;
     } catch {
-      // Ignore cleanup errors.
+      // File does not exist yet.
+    }
+
+    const statuses = loadStatusMap(db);
+    const payload: { status: Record<string, { status: PlatformState; at: string }> } = {
+      status: {},
+    };
+    for (const [id, entry] of statuses.entries()) {
+      if (entry.status) {
+        payload.status[id] = {
+          status: entry.status,
+          at: entry.at ?? new Date().toISOString().slice(0, 10),
+        };
+      }
+    }
+
+    tmp = join(dirname(target), ".gig-status." + randomUUID() + ".tmp");
+    writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    });
+    renameSync(tmp, target);
+    tmp = null;
+  } catch {
+    // SQLite is the source of truth; never fail a committed status update if the mirror write fails.
+    if (tmp) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // Ignore cleanup errors.
+      }
     }
   }
 }
@@ -449,6 +500,11 @@ export function setPlatformStatus(
   }
   const { id, status } = parsed.data;
   const realRoot = resolveRealRoot(dataRoot);
+  const knownIds = catalogPlatformIds(realRoot, dataRoot);
+  if (!knownIds.has(id)) {
+    return { ok: false, error: "Unknown platform." };
+  }
+
   importLegacyStatusesOnce(db, realRoot, dataRoot);
 
   const today = (options.now ?? new Date()).toISOString().slice(0, 10);

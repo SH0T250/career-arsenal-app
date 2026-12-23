@@ -32,28 +32,30 @@ describe("craigslistRows", () => {
   it("keeps recent craigslist.org https rows only, deduplicated per URL, newest first", () => {
     const tsv = [
       "url\tfirst_seen\ttitle\tcompany\tlocation",
-      "https://austin.craigslist.org/cpg/d/1.html\t2026-12-10\tOlder gig\tCraigslist\tAustin",
-      "https://austin.craigslist.org/cpg/d/2.html\t2026-12-18\tNewer gig\tCraigslist\tAustin",
-      "https://austin.craigslist.org/cpg/d/2.html\t2026-12-17\tDuplicate\tCraigslist\tAustin",
-      "http://austin.craigslist.org/cpg/d/3.html\t2026-12-19\tHttp only\tCraigslist\tAustin",
-      "https://evil.example/craigslist.org\t2026-12-19\tSpoofed host\tCraigslist\tAustin",
-      "https://austin.craigslist.org/cpg/d/4.html\t2026-10-01\tToo old\tCraigslist\tAustin",
+      "https://sfbay.craigslist.org/cpg/d/1.html\t2026-12-10\tOlder gig\tCraigslist\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/2.html\t2026-12-18\tNewer gig\tCraigslist\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/2.html\t2026-12-17\tDuplicate\tCraigslist\tMetro Area",
+      "http://sfbay.craigslist.org/cpg/d/3.html\t2026-12-19\tHttp only\tCraigslist\tMetro Area",
+      "https://evil.example/craigslist.org\t2026-12-19\tSpoofed host\tCraigslist\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/4.html\t2026-10-01\tToo old\tCraigslist\tMetro Area",
       "https://example.com/job/5\t2026-12-19\tNot CL\tNorthwind\tRemote",
+      "https://sfbay.craigslist.org/cpg/d/6.html\t2099-01-01\tFuture date\tCraigslist\tMetro Area",
+      "https://sfbay.craigslist.org/cpg/d/7.html\tzzz\tMalformed date\tCraigslist\tMetro Area",
     ].join("\n");
 
     const rows = craigslistRows(tsv, { now: new Date("2026-12-20T12:00:00Z") });
     expect(rows).toEqual([
       {
-        url: "https://austin.craigslist.org/cpg/d/2.html",
+        url: "https://sfbay.craigslist.org/cpg/d/2.html",
         date: "2026-12-18",
         title: "Newer gig",
-        location: "Austin",
+        location: "Metro Area",
       },
       {
-        url: "https://austin.craigslist.org/cpg/d/1.html",
+        url: "https://sfbay.craigslist.org/cpg/d/1.html",
         date: "2026-12-10",
         title: "Older gig",
-        location: "Austin",
+        location: "Metro Area",
       },
     ]);
   });
@@ -88,6 +90,9 @@ describe("platforms store", () => {
         false,
       );
       expect(setPlatformStatus(wsDb.db, dataRoot, { id: "../x", status: "active" }).ok).toBe(false);
+      expect(
+        setPlatformStatus(wsDb.db, dataRoot, { id: "not-in-catalog", status: "active" }).ok,
+      ).toBe(false);
 
       const saved = setPlatformStatus(
         wsDb.db,

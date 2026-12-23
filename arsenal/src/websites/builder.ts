@@ -7,16 +7,22 @@ import { buildWebsitesXlsx } from "./xlsx.ts";
 /**
  * Pure TypeScript builder for the Powerful Websites directory.
  * Produces anonymous data/websites-directory.{json,csv,xlsx}:
- * - Drops links to personal files, cloud folders, employer logins, or loopback hosts
+ * - Drops links to personal files, cloud folders, private workspaces, or loopback/private network hosts
  * - Strips tracking and affiliate query parameters
  * - Applies Chicago-style Title Case to names, categories, and link statuses
  */
 
-const PRIVATE_URL_RE =
-  /docs\.google\.com\/(document|spreadsheets)\/d\/|dropbox\.com\/home\/|elevenlabs\.io\/app\/studio\/|readypayonline\.com|^https?:\/\/(127\.0\.0\.1|localhost)(?::|\/|\?|$)/i;
-
 const TRACKING_PARAM_RE =
   /^(utm_.*|fpr|ref|trk|ad_id|wa_ref|md|di|fbclid|gclid|required_extension_.*)$/i;
+
+const PRIVATE_CLOUD_HOSTS = new Set([
+  "onedrive.live.com",
+  "1drv.ms",
+  "icloud.com",
+  "www.icloud.com",
+  "notion.so",
+  "www.notion.so",
+]);
 
 const SMALL_WORDS = new Set([
   "a",
@@ -48,14 +54,88 @@ const SMALL_WORDS = new Set([
 
 const BREAK_TOKENS = new Set(["\u2014", "\u2013", "-", "|"]);
 
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/**
+ * Returns true if a URL points to a personal file/cloud folder, private workspace,
+ * loopback address, local network hostname, or private IP range.
+ */
 export function isPrivateUrl(raw: string): boolean {
-  return PRIVATE_URL_RE.test(raw.trim());
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+
+  // Loopback, unspecified, local mDNS, IPv6 loopback, and RFC1918 / link-local IPv4
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host === "[::1]" ||
+    host === "::1" ||
+    isPrivateIpv4(host)
+  ) {
+    return true;
+  }
+
+  // Personal Google Docs, Sheets, Slides, Forms, and Drive folders/files
+  if (
+    host === "docs.google.com" &&
+    /^\/(document|spreadsheets|presentation|forms)\/d\//.test(path)
+  ) {
+    return true;
+  }
+  if (host === "drive.google.com" && /^\/(file|drive\/folders)/.test(path)) {
+    return true;
+  }
+
+  // Personal Dropbox home and ElevenLabs studio projects
+  if ((host === "dropbox.com" || host === "www.dropbox.com") && path.split("/")[1] === "home") {
+    return true;
+  }
+  if (
+    (host === "elevenlabs.io" || host === "www.elevenlabs.io") &&
+    path.startsWith("/app/studio/")
+  ) {
+    return true;
+  }
+
+  // Personal cloud drives and private workspace hosts
+  if (
+    PRIVATE_CLOUD_HOSTS.has(host) ||
+    host.endsWith(".sharepoint.com") ||
+    host === "sharepoint.com" ||
+    host.endsWith(".box.com") ||
+    host === "box.com" ||
+    host.endsWith(".notion.site")
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
  * Title Case for names, categories, and statuses (Chicago style).
  * Words containing capitals, digits, dots, @, or / keep their spelling
- * (e.g. ChatGPT, AI, i10x, zty.pe, Levels.fyi, Built In Austin).
+ * (e.g. ChatGPT, AI, i10x, zty.pe, Levels.fyi, Built In Chicago).
  */
 export function titleCase(raw: string): string {
   const tokens = raw.trim().split(/(\s+)/);
@@ -124,13 +204,13 @@ export function cleanUrl(raw: string): string {
 export interface RawWebsiteInput {
   category: string;
   name: string;
-  does?: string;
-  url?: string;
-  notes?: string;
-  noteLinks?: string[];
-  demo?: string;
-  status?: string;
-  checked?: string;
+  does?: string | undefined;
+  url?: string | undefined;
+  notes?: string | undefined;
+  noteLinks?: string[] | undefined;
+  demo?: string | undefined;
+  status?: string | undefined;
+  checked?: string | undefined;
 }
 
 export interface BuildDirectoryResult {
@@ -200,8 +280,7 @@ interface SheetsLinksExport {
 }
 
 /**
- * Compatibility importer for the Google Sheets export shape used by the live dashboard's
- * websites-import.py (values.json + links.json).
+ * Compatibility importer for the Google Sheets export shape (values.json + links.json).
  */
 export function buildDirectoryFromSheetsExport(
   valuesExport: { values?: string[][] },
@@ -246,8 +325,8 @@ export function buildDirectoryFromSheetsExport(
 }
 
 function csvEscape(value: string): string {
-  // Neutralize spreadsheet formula triggers if a cell starts with =, +, -, or @.
-  const safe = /^[=+\-@]/.test(value) ? "'" + value : value;
+  // Neutralize spreadsheet formula triggers including leading whitespace, tab, or CR.
+  const safe = /^[\t\r]|^[\s]*[=+\-@]/.test(value) ? "'" + value : value;
   if (/[",\r\n]/.test(safe)) {
     return '"' + safe.replace(/"/g, '""') + '"';
   }
@@ -308,9 +387,9 @@ function writeAtomicConfined(
   const tmp = join(dirname(target), "." + filename + "." + randomUUID() + ".tmp");
   try {
     if (typeof content === "string") {
-      writeFileSync(tmp, content, "utf8");
+      writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
     } else {
-      writeFileSync(tmp, content);
+      writeFileSync(tmp, content, { flag: "wx", mode: 0o600 });
     }
     renameSync(tmp, target);
   } catch (err) {

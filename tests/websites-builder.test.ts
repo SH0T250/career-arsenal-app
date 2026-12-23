@@ -49,7 +49,7 @@ describe("websites builder", () => {
     expect(titleCase("zty.pe")).toBe("zty.pe");
     expect(titleCase("internet-janitor.itch.io")).toBe("internet-janitor.itch.io");
     expect(titleCase("Zoo text-to-speech")).toBe("Zoo Text-to-Speech");
-    expect(titleCase("Built In Austin")).toBe("Built In Austin");
+    expect(titleCase("Built In Chicago")).toBe("Built In Chicago");
     expect(titleCase("Levels.fyi - Project manager salaries")).toBe(
       "Levels.fyi - Project Manager Salaries",
     );
@@ -68,6 +68,23 @@ describe("websites builder", () => {
     expect(isPrivateUrl("https://docs.google.com/spreadsheets/d/abc123/edit")).toBe(true);
     expect(isPrivateUrl("https://www.dropbox.com/home/Resume")).toBe(true);
     expect(isPrivateUrl("http://127.0.0.1:7777/warroom")).toBe(true);
+    expect(isPrivateUrl("https://drive.google.com/drive/folders/abc123")).toBe(true);
+    expect(isPrivateUrl("https://docs.google.com/presentation/d/abc123/edit")).toBe(true);
+    expect(isPrivateUrl("https://docs.google.com/forms/d/abc123/viewform")).toBe(true);
+    expect(isPrivateUrl("https://onedrive.live.com/edit.aspx?id=1")).toBe(true);
+    expect(isPrivateUrl("https://1drv.ms/x/s!abc")).toBe(true);
+    expect(isPrivateUrl("https://contoso.sharepoint.com/sites/team")).toBe(true);
+    expect(isPrivateUrl("https://app.box.com/s/abc")).toBe(true);
+    expect(isPrivateUrl("https://www.icloud.com/iclouddrive/abc")).toBe(true);
+    expect(isPrivateUrl("https://www.notion.so/my-workspace-123")).toBe(true);
+    expect(isPrivateUrl("https://team.notion.site/notes")).toBe(true);
+    expect(isPrivateUrl("http://[::1]:7777/")).toBe(true);
+    expect(isPrivateUrl("http://0.0.0.0:8080/")).toBe(true);
+    expect(isPrivateUrl("http://10.0.0.5/")).toBe(true);
+    expect(isPrivateUrl("http://172.16.0.1/")).toBe(true);
+    expect(isPrivateUrl("http://192.168.1.10/")).toBe(true);
+    expect(isPrivateUrl("http://169.254.169.254/")).toBe(true);
+    expect(isPrivateUrl("https://printer.local/")).toBe(true);
     expect(isPrivateUrl("https://www.levels.fyi/")).toBe(false);
   });
 
@@ -120,16 +137,17 @@ describe("websites builder", () => {
         name: "=CMD()",
         does: "+1+1",
         url: "https://example.com/",
-        notes: "@sum(A1)",
+        notes: " =cmd",
         noteLinks: [],
         demo: "",
         status: "Reachable",
-        checked: "2026-12-23",
+        checked: "\t=1+1",
       },
     ]);
     expect(csv).toContain("'=CMD()");
     expect(csv).toContain("'+1+1");
-    expect(csv).toContain("'@sum(A1)");
+    expect(csv).toContain("' =cmd");
+    expect(csv).toContain("'\t=1+1");
   });
 
   it("supports Google Sheets values + links export and writes all three output files", () => {

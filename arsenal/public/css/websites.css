@@ -38,6 +38,10 @@
   gap: var(--space-2);
 }
 
+.wb-page-btns[hidden] {
+  display: none;
+}
+
 .wb-btn {
   display: inline-flex;
   align-items: center;
@@ -68,6 +72,26 @@
 .wb-btn-primary:hover {
   opacity: 0.92;
   color: var(--accent-ink);
+}
+
+.wb-toast {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+}
+
+.wb-toast-ok {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+}
+
+.wb-toast-err {
+  border-color: color-mix(in srgb, #ff6b81 55%, var(--line));
+  color: #ff6b81;
 }
 
 .wb-body {

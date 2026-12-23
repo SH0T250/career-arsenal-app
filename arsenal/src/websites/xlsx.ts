@@ -97,13 +97,27 @@ function buildZip(entries: readonly ZipEntry[]): Buffer {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+const MAX_XLSX_CELL_CHARS = 32_767;
+const MAX_XLSX_HYPERLINK_CHARS = 2_079;
+
 function escapeXml(raw: string): string {
-  // Strip invalid XML 1.0 control characters before escaping.
+  // Strip invalid XML 1.0 control chars, lone surrogates, and U+FFFE/U+FFFF.
+  const capped = raw.length > MAX_XLSX_CELL_CHARS ? raw.slice(0, MAX_XLSX_CELL_CHARS) : raw;
   let clean = "";
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
+  for (let i = 0; i < capped.length; i++) {
+    const code = capped.charCodeAt(i);
+    if (code === 0xfffe || code === 0xffff) continue;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < capped.length ? capped.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        clean += capped[i]! + capped[i + 1]!;
+        i++;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
     if (code === 0x09 || code === 0x0a || code === 0x0d || code >= 0x20) {
-      clean += raw[i]!;
+      clean += capped[i]!;
     }
   }
   return clean
@@ -115,8 +129,12 @@ function escapeXml(raw: string): string {
 }
 
 function sanitizeSheetName(raw: string, used: Set<string>): string {
-  const cleaned = raw.replace(/[\\/*?:[\]]/g, "").trim() || "Sheet";
-  let base = cleaned.slice(0, 31);
+  let cleaned = raw
+    .replace(/[\\/*?:[\]]/g, "")
+    .replace(/^'+|'+$/g, "")
+    .trim();
+  if (!cleaned || cleaned.toLowerCase() === "history") cleaned = "Sheet";
+  let base = Array.from(cleaned).slice(0, 31).join("");
   if (!used.has(base.toLowerCase())) {
     used.add(base.toLowerCase());
     return base;
@@ -187,7 +205,7 @@ function buildWorksheetXml(items: readonly WebsiteRow[]): {
     const demoText = r.demo ? "Watch Demo" : "";
 
     let nameStyle = 4;
-    if (r.url) {
+    if (r.url && r.url.length <= MAX_XLSX_HYPERLINK_CHARS) {
       nameStyle = 3;
       hyperlinks.push({
         ref: "B" + String(rowNum),
@@ -196,7 +214,7 @@ function buildWorksheetXml(items: readonly WebsiteRow[]): {
       });
     }
     let demoStyle = 4;
-    if (r.demo) {
+    if (r.demo && r.demo.length <= MAX_XLSX_HYPERLINK_CHARS) {
       demoStyle = 3;
       hyperlinks.push({
         ref: "E" + String(rowNum),

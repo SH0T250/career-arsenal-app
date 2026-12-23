@@ -4,7 +4,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readFileSync,
+  readSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -51,7 +51,17 @@ function readConfinedBuffer(dataRoot: string, filename: string, maxBytes: number
     const actual = fstatSync(fd);
     if (!actual.isFile() || actual.size > maxBytes) return null;
     if (actual.dev !== expected.dev || actual.ino !== expected.ino) return null;
-    return readFileSync(fd);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.alloc(Math.min(65_536, maxBytes + 1));
+    for (;;) {
+      const n = readSync(fd, chunk, 0, Math.min(chunk.length, maxBytes + 1 - total), null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return null;
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total);
   } catch {
     return null;
   } finally {
