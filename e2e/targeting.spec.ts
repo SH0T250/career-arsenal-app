@@ -148,11 +148,13 @@ test.describe("Targeting page", () => {
       await expect(page.locator(".tg-rules-host")).toContainText("Core Engineering");
       await expect(page.locator(".tg-rules-host")).toContainText("Target Archetypes");
 
-      // Save preset A, edit _profile.md, save preset B, switch back to A, and verify editor updates.
+      // Save preset A and verify input clears.
       await page.fill("#tg-preset-name", "Platform Track");
       await page.click("#tg-save-form button[type=submit]");
       await expect(page.locator(".tg-big")).toHaveText("Platform Track");
+      await expect(page.locator("#tg-preset-name")).toHaveValue("");
 
+      // Edit _profile.md and save as preset B (activates B without corrupting A).
       const editor = page.locator("#tg-editor-input");
       await expect(editor).toHaveValue(/Platform Track Profile/);
       await editor.fill("# Data Track Profile\nFocus on analytics pipelines.\n");
@@ -161,17 +163,20 @@ test.describe("Targeting page", () => {
 
       await page.fill("#tg-preset-name", "Data Track");
       await page.click("#tg-save-form button[type=submit]");
-      await expect(page.locator(".tg-presets")).toContainText("Data Track");
-
-      // Switch to Data Track, then back to Platform Track.
-      await page.click('button[data-preset-switch="data-track"]');
       await expect(page.locator(".tg-big")).toHaveText("Data Track");
+
+      // Switch back to Platform Track and verify A's original _profile.md is restored.
       await page.click('button[data-preset-switch="platform-track"]');
       await expect(page.locator(".tg-big")).toHaveText("Platform Track");
-      await expect(page.locator(".tg-history")).toContainText("Data Track");
+      await expect(editor).toHaveValue(/Platform Track Profile/);
+      await expect(page.locator(".tg-history")).toContainText("Platform Track");
+
+      // Clicking the already-selected tab must NOT discard unsaved edits.
+      await editor.fill("# Unsaved Draft\n");
+      await page.click('button[data-file="modes/_profile.md"]');
+      await expect(editor).toHaveValue("# Unsaved Draft\n");
 
       // Safe-switch guard: dirty editor + cancelled confirm keeps current file and text.
-      await editor.fill("# Unsaved Draft\n");
       page.once("dialog", (dialog) => dialog.dismiss());
       await page.click('button[data-file="modes/_brief.md"]');
       await expect(editor).toHaveValue("# Unsaved Draft\n");
@@ -189,6 +194,13 @@ test.describe("Targeting page", () => {
       await page.fill("#tg-preset-name", "<img src=x onerror=alert(1)>");
       await page.click("#tg-save-form button[type=submit]");
       await expect(page.locator(".tg-presets")).toContainText("<img src=x onerror=alert(1)>");
+
+      // Check populated mobile layout with history has zero horizontal overflow.
+      await page.setViewportSize({ width: 390, height: 844 });
+      const populatedOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(populatedOverflow).toBeLessThanOrEqual(0);
 
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);

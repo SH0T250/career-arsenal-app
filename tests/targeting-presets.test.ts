@@ -1,4 +1,12 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +20,7 @@ import {
   switchPreset,
   TargetingError,
   writeParamFile,
+  type FileWriteOps,
 } from "../arsenal/src/targeting/presets.ts";
 import { MAX_PARAM_FILE_BYTES } from "../arsenal/src/targeting/schema.ts";
 
@@ -34,17 +43,20 @@ afterEach(() => {
 });
 
 describe("slugifyPresetName", () => {
-  it("normalizes names to safe lowercase ASCII slugs capped at 40 chars", () => {
+  it("normalizes names to idempotent lowercase ASCII slugs with no trailing hyphen", () => {
     expect(slugifyPresetName("  Platform Engineering (US Remote)  ")).toBe(
       "platform-engineering-us-remote",
     );
     expect(slugifyPresetName("!!!")).toBe("");
-    expect(slugifyPresetName("a".repeat(60))).toHaveLength(40);
+    const boundary = "a".repeat(39) + " b";
+    const slug = slugifyPresetName(boundary);
+    expect(slug.endsWith("-")).toBe(false);
+    expect(slugifyPresetName(slug)).toBe(slug);
   });
 });
 
 describe("presets lifecycle", () => {
-  it("performs byte-exact snapshot, switch, and reset round trips", async () => {
+  it("preserves A when saving B, switches byte-exact, and resets cleanly", async () => {
     const root = makeWorkspace();
     const profileA = "# Profile A\r\nFocus on platform systems.\r\n";
     const briefA = "## Target Archetypes\r\n- Platform Engineer\r\n";
@@ -53,48 +65,125 @@ describe("presets lifecycle", () => {
     writeFileSync(join(root, "modes", "_brief.md"), briefA, "utf8");
     writeFileSync(join(root, "portals.yml"), portalsA, "utf8");
 
-    const savedA = await savePreset(root, "Platform Track", new Date("2026-12-20T10:00:00Z"));
+    const savedA = await savePreset(root, "Platform Track", {
+      now: new Date("2026-12-20T10:00:00Z"),
+    });
     expect(savedA).toEqual({ ok: true, slug: "platform-track" });
 
-    // Edit live files and save as preset B.
+    // Edit live files and save as preset B (activates B without touching A's snapshot).
     const profileB = "# Profile B\nFocus on data analytics.\n";
     const briefB = "## Target Archetypes\n- Data Analyst\n";
     const portalsB = "queries:\n  - name: Analytics\n    query: data analyst\n";
     await writeParamFile(root, "modes/_profile.md", profileB);
     await writeParamFile(root, "modes/_brief.md", briefB);
     await writeParamFile(root, "portals.yml", portalsB);
-    const savedB = await savePreset(root, "Data Track", new Date("2026-12-21T10:00:00Z"));
+    const savedB = await savePreset(root, "Data Track", { now: new Date("2026-12-21T10:00:00Z") });
     expect(savedB).toEqual({ ok: true, slug: "data-track" });
 
-    // Restore A first so active is still platform-track, then edit A and switch to B.
-    await resetPreset(root);
+    // Switch to A -> restores A's original 3 files byte-exact!
+    const switchedA = await switchPreset(root, "platform-track", {
+      now: new Date("2026-12-22T12:00:00Z"),
+    });
+    expect(switchedA).toEqual({ ok: true, slug: "platform-track" });
     expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe(profileA);
     expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe(briefA);
     expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe(portalsA);
 
-    // Make an edit while A is active, then switch to B: A must keep the edit.
-    const profileAEdited = profileA + "Extra note.\r\n";
-    await writeParamFile(root, "modes/_profile.md", profileAEdited);
-    const switchedB = await switchPreset(root, "data-track", new Date("2026-12-22T12:00:00Z"));
-    expect(switchedB).toEqual({ ok: true, slug: "data-track" });
+    // Edit live while A is active, then reset -> discards live edit.
+    await writeParamFile(root, "modes/_profile.md", "# Temp Edit\n");
+    await resetPreset(root);
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe(profileA);
+
+    // Switch back to B -> restores B byte-exact.
+    await switchPreset(root, "data-track", { now: new Date("2026-12-23T12:00:00Z") });
     expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe(profileB);
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe(briefB);
     expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe(portalsB);
 
-    // Switch back to A: edited A returns byte-exact.
-    await switchPreset(root, "platform-track", new Date("2026-12-23T12:00:00Z"));
-    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe(profileAEdited);
-
-    // Switching to already-active preset returns note without adding duplicate history.
-    const same = await switchPreset(root, "platform-track", new Date("2026-12-23T13:00:00Z"));
-    expect(same).toEqual({ ok: true, slug: "platform-track", note: "already active" });
+    // Already-active switch returns note without duplicating history.
+    const same = await switchPreset(root, "data-track", { now: new Date("2026-12-23T13:00:00Z") });
+    expect(same).toEqual({ ok: true, slug: "data-track", note: "already active" });
 
     const listed = await listPresets(root);
-    expect(listed.active).toBe("platform-track");
-    expect(listed.presets.map((p) => p.slug)).toEqual(["platform-track", "data-track"]);
+    expect(listed.active).toBe("data-track");
     expect(listed.history).toEqual([
-      { slug: "platform-track", at: "2026-12-23T12:00:00.000Z" },
-      { slug: "data-track", at: "2026-12-22T12:00:00.000Z" },
+      { slug: "data-track", at: "2026-12-23T12:00:00.000Z" },
+      { slug: "platform-track", at: "2026-12-22T12:00:00.000Z" },
     ]);
+  });
+
+  it("rolls back all live files when a switch fails midway", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    writeFileSync(join(root, "portals.yml"), "A-portals", "utf8");
+    await savePreset(root, "Preset A");
+
+    await writeParamFile(root, "modes/_profile.md", "B-profile");
+    await writeParamFile(root, "modes/_brief.md", "B-brief");
+    await writeParamFile(root, "portals.yml", "B-portals");
+    await savePreset(root, "Preset B");
+
+    // Inject failure on the 5th write (2nd live file restored during switch to A).
+    let writes = 0;
+    const failingOps: FileWriteOps = {
+      writeAtomic: async (targetPath, data) => {
+        writes += 1;
+        if (writes === 5) throw Object.assign(new Error("Simulated EPERM"), { code: "EPERM" });
+        writeFileSync(targetPath, data);
+      },
+      removeFile: async (targetPath) => {
+        rmSync(targetPath, { force: true });
+      },
+    };
+
+    await expect(switchPreset(root, "preset-a", { ops: failingOps })).rejects.toThrow(
+      "Simulated EPERM",
+    );
+    // Every live file and active manifest entry must still be B (no mixed A/B state).
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B-profile");
+    expect(readFileSync(join(root, "modes", "_brief.md"), "utf8")).toBe("B-brief");
+    expect(readFileSync(join(root, "portals.yml"), "utf8")).toBe("B-portals");
+    expect((await listPresets(root)).active).toBe("preset-b");
+  });
+
+  it("restores intentional file absence and rejects incomplete snapshots", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "A-brief", "utf8");
+    // portals.yml intentionally absent when saving A.
+    await savePreset(root, "No Portals");
+
+    await writeParamFile(root, "portals.yml", "queries: []\n");
+    await resetPreset(root);
+    expect(existsSync(join(root, "portals.yml"))).toBe(false);
+
+    // Deleting a file recorded as present makes reset fail before touching live files.
+    rmSync(join(root, "data", "presets", "no-portals", "_brief.md"));
+    await expect(resetPreset(root)).rejects.toMatchObject({ code: "preset_incomplete" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("A-profile");
+  });
+
+  it("rejects corrupt presets.json instead of wiping catalog and enforces collision overwrite", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "One", "utf8");
+    await savePreset(root, "C++");
+    // C# collides with slug 'c'.
+    await expect(savePreset(root, "C#")).rejects.toMatchObject({
+      status: 409,
+      code: "preset_exists",
+    });
+    await expect(savePreset(root, "C#", { overwrite: true })).resolves.toEqual({
+      ok: true,
+      slug: "c",
+    });
+
+    // Corrupt manifest must throw manifest_corrupt and never be overwritten.
+    const manifestFile = join(root, "data", "presets", "presets.json");
+    writeFileSync(manifestFile, "{not-valid-json", "utf8");
+    await expect(listPresets(root)).rejects.toMatchObject({ code: "manifest_corrupt" });
+    await expect(savePreset(root, "Fresh")).rejects.toMatchObject({ code: "manifest_corrupt" });
+    expect(readFileSync(manifestFile, "utf8")).toBe("{not-valid-json");
   });
 
   it("rejects empty names, unknown switch targets, reset without active, and oversized writes", async () => {
@@ -113,61 +202,71 @@ describe("presets lifecycle", () => {
     await expect(writeParamFile(root, "modes/_brief.md", overCap)).rejects.toThrow(TargetingError);
   });
 
-  it("blocks symlinks in targeting file paths", async () => {
-    if (process.platform === "win32") return;
+  it("blocks symlinks on POSIX and directory junctions on Windows", async () => {
     const root = makeWorkspace();
     const outside = mkdtempSync(join(tmpdir(), "arsenal-outside-"));
     dirs.push(outside);
-    const secretFile = join(outside, "secret.txt");
+    const secretFile = join(outside, "_profile.md");
     writeFileSync(secretFile, "outside", "utf8");
-    symlinkSync(secretFile, join(root, "portals.yml"));
 
-    await expect(readParamFile(root, "portals.yml")).rejects.toThrow(TargetingError);
-    await expect(writeParamFile(root, "portals.yml", "safe")).rejects.toThrow(TargetingError);
+    if (process.platform === "win32") {
+      rmSync(join(root, "modes"), { recursive: true, force: true });
+      symlinkSync(outside, join(root, "modes"), "junction");
+      await expect(readParamFile(root, "modes/_profile.md")).rejects.toThrow(TargetingError);
+      await expect(writeParamFile(root, "modes/_profile.md", "safe")).rejects.toThrow(
+        TargetingError,
+      );
+    } else {
+      symlinkSync(secretFile, join(root, "portals.yml"));
+      await expect(readParamFile(root, "portals.yml")).rejects.toThrow(TargetingError);
+      await expect(writeParamFile(root, "portals.yml", "safe")).rejects.toThrow(TargetingError);
+    }
   });
 });
 
 describe("readTargetingParams", () => {
-  it("reads both live workspace YAML and demo YAML formats", async () => {
-    const liveRoot = makeWorkspace();
+  it("reads live workspace, shipped profile.example.yml, and demo YAML formats with scanner board semantics", async () => {
+    const exampleRoot = makeWorkspace();
     writeFileSync(
-      join(liveRoot, "config", "profile.yml"),
+      join(exampleRoot, "config", "profile.yml"),
       [
-        "identity:",
-        "  target_roles:",
-        "    - Staff Platform Engineer",
-        "    - title: Principal SRE",
-        "  location_flexibility: Remote US",
+        "candidate:",
+        "  location: San Francisco, CA",
+        "target_roles:",
+        "  primary:",
+        "    - Senior AI Engineer",
+        "    - Staff ML Engineer",
         "compensation:",
-        '  target_range: "$160k - $195k"',
+        '  target_range: "$150K-200K"',
+        '  location_flexibility: "Remote preferred"',
       ].join("\n"),
     );
     writeFileSync(
-      join(liveRoot, "portals.yml"),
+      join(exampleRoot, "portals.yml"),
       [
         "queries:",
         "  - name: Platform Remote",
         "    query: platform engineer remote",
-        "    enabled: true",
         "  - name: Disabled Query",
         "    query: intern",
         "    enabled: false",
         "companies:",
-        "  - name: Northwind",
+        "  - name: Explicit True",
         "    enabled: true",
-        "  - name: Harbor",
+        "  - name: Omitted Enabled",
+        "  - name: Explicit False",
         "    enabled: false",
       ].join("\n"),
     );
 
-    const liveParams = await readTargetingParams(liveRoot);
-    expect(liveParams).toEqual({
-      target_roles: ["Staff Platform Engineer", "Principal SRE"],
-      comp: "$160k - $195k",
-      location: "Remote US",
+    const exampleParams = await readTargetingParams(exampleRoot);
+    expect(exampleParams).toEqual({
+      target_roles: ["Senior AI Engineer", "Staff ML Engineer"],
+      comp: "$150K-200K",
+      location: "Remote preferred",
       queriesEnabled: 1,
-      boardsEnabled: 1,
-      boardsTotal: 2,
+      boardsEnabled: 2,
+      boardsTotal: 3,
       queries: [{ name: "Platform Remote", query: "platform engineer remote" }],
     });
 
@@ -175,7 +274,9 @@ describe("readTargetingParams", () => {
     writeFileSync(
       join(demoRoot, "config", "profile.yml"),
       [
-        "location: Riverton, Exampleland",
+        "location:",
+        "  city: Riverton",
+        "  country: Exampleland",
         "target_roles:",
         "  - Platform Engineer",
         "salary_target:",

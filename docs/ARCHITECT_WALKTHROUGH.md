@@ -1221,7 +1221,7 @@ Adds the **Platforms** and **Powerful Websites** pages (modules M17 and M18 in t
 
 ## PR 17. Targeting
 
-Adds the **Targeting** page (`#targeting`, inventory module M19 / PR 16) so you can inspect, edit, snapshot, switch, and reset the three files that control what the scanner hunts for and how postings are triaged (`modes/_profile.md`, `modes/_brief.md`, and `portals.yml`), plus a read-only view of how postings are graded.
+Adds the **Targeting** page (`#targeting`, inventory module M19) so you can inspect, edit, snapshot, switch, and reset the three files that control what the scanner hunts for and how postings are triaged (`modes/_profile.md`, `modes/_brief.md`, and `portals.yml`), plus a read-only view of how postings are graded.
 
 ### What it builds
 

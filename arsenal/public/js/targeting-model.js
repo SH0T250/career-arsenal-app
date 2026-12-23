@@ -39,9 +39,9 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 /**
  * Safe-switch and failed-load state machine for the parameter file editor.
- * A failed load clears `loaded` so SAVE cannot overwrite a file with empty or
- * stale editor text. A cancelled switch reports the previous file name so the
- * picker snaps back cleanly.
+ * Selecting the already-loaded file without force is a no-op so unsaved edits
+ * are never discarded by clicking the active tab. A failed load clears `loaded`
+ * so SAVE cannot overwrite a file with empty or stale editor text.
  *
  * @param {{
  *   load: (name: ParamFileName) => Promise<string | null>,
@@ -70,10 +70,13 @@ export function createParamsEditor({ load, confirm }) {
     /**
      * @param {ParamFileName} name
      * @param {{ force?: boolean }} [options]
-     * @returns {Promise<{ switched: boolean, stale?: boolean, name: ParamFileName | null, content?: string | null }>}
+     * @returns {Promise<{ switched: boolean, noop?: boolean, stale?: boolean, name: ParamFileName | null, content?: string | null }>}
      */
     async switchTo(name, options = {}) {
       const force = options.force === true;
+      if (!force && loaded === name) {
+        return { switched: false, noop: true, name: loaded };
+      }
       if (
         !force &&
         dirty &&
@@ -124,7 +127,7 @@ export function cleanKeyword(keyword) {
 }
 
 /**
- * UTF-8 byte count for a string, matching the server's 500 KB cap.
+ * UTF-8 byte count for a string, matching the server's 500,000-byte cap.
  * @param {string} text
  * @returns {number}
  */
@@ -133,11 +136,11 @@ export function utf8ByteLength(text) {
 }
 
 /**
- * Human-readable size label for the parameter editor footer.
+ * Human-readable decimal size label matching the 500 KB (500,000-byte) cap.
  * @param {number} bytes
  * @returns {string}
  */
 export function formatByteSize(bytes) {
-  if (bytes < 1024) return String(bytes) + " B";
-  return (bytes / 1024).toFixed(1) + " KB";
+  if (bytes < 1000) return String(bytes) + " B";
+  return (bytes / 1000).toFixed(1) + " KB";
 }

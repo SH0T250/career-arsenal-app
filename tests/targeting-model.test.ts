@@ -8,7 +8,7 @@ import {
 } from "../arsenal/public/js/targeting-model.js";
 
 describe("createParamsEditor", () => {
-  it("guards unsaved edits on switch and disables save after a failed load", async () => {
+  it("treats selecting the already-loaded file as a no-op, guards unsaved edits, and disables save after a failed load", async () => {
     const files: Record<string, string> = {
       "modes/_profile.md": "profile text",
       "modes/_brief.md": "brief text",
@@ -25,6 +25,12 @@ describe("createParamsEditor", () => {
 
     editor.markDirty();
     expect(editor.dirty).toBe(true);
+
+    // Clicking the already-loaded tab must NOT reload or clear dirty.
+    const sameTab = await editor.switchTo("modes/_profile.md");
+    expect(sameTab).toEqual({ switched: false, noop: true, name: "modes/_profile.md" });
+    expect(editor.dirty).toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
 
     // Cancel switch keeps previous file loaded.
     const cancelled = await editor.switchTo("modes/_brief.md");
@@ -47,13 +53,13 @@ describe("createParamsEditor", () => {
 });
 
 describe("targeting-model formatters", () => {
-  it("formats dates, strips keyword prefixes, and measures UTF-8 bytes", () => {
+  it("formats dates, strips keyword prefixes, and measures UTF-8 bytes in decimal KB", () => {
     expect(formatShortDate("2026-12-23T12:00:00Z")).toBe("Dec 23");
     expect(formatShortDate("")).toBe("Not saved");
     expect(cleanKeyword("word:platform")).toBe("platform");
     expect(cleanKeyword("stem:build")).toBe("build");
     expect(utf8ByteLength("abc")).toBe(3);
     expect(formatByteSize(512)).toBe("512 B");
-    expect(formatByteSize(2048)).toBe("2.0 KB");
+    expect(formatByteSize(500_000)).toBe("500.0 KB");
   });
 });

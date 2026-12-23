@@ -19,13 +19,17 @@ afterEach(() => {
 });
 
 describe("briefRules", () => {
-  it("extracts allowed scoring sections, formats tables, and omits excluded sections", () => {
+  it("extracts allowed scoring sections, formats tables, and omits top-level and nested excluded subsections", () => {
     const md = [
       "# Triage Brief",
       "## Target Archetypes",
       "| # | Archetype | What they buy |",
       "|---|---|---|",
       "| 1 | **Platform Engineer** | Cloud reliability |",
+      "### Stackability",
+      "- Nested excluded line",
+      "### Core Signals",
+      "- Distributed systems ownership",
       "## Comp Strategy",
       "- Target $150k+ base",
       "## Stackability",
@@ -38,19 +42,19 @@ describe("briefRules", () => {
 
     const sections = briefRules(md);
     expect(sections.map((s) => s.title)).toEqual(["Target Archetypes", "Comp Strategy", "Hard DQ"]);
-    expect(sections[0]?.lines).toEqual(["1: Platform Engineer"]);
+    expect(sections[0]?.lines).toEqual(["1: Platform Engineer", "Distributed systems ownership"]);
     expect(sections[1]?.lines).toEqual(["Target $150k+ base"]);
     expect(sections[2]?.lines).toEqual(["On-site 5 days/week outside metro"]);
   });
 });
 
 describe("profileRules", () => {
-  it("extracts keywords and excludes any stack-named profile", () => {
+  it("extracts keywords, excludes legacy stack ids, and keeps legitimate fullstack profiles", () => {
     const rules = profileRules({
-      primary: {
-        label: "Core Systems",
-        description: "Backend and platform roles",
-        title_keywords: ["word:platform", "stem:infra"],
+      fullstack: {
+        label: "Full-Stack Engineering",
+        description: "End-to-end web product roles",
+        title_keywords: ["word:fullstack", "stem:typescript"],
         title_exclude: ["intern"],
         company_keywords: ["Northwind"],
       },
@@ -62,10 +66,10 @@ describe("profileRules", () => {
 
     expect(rules).toEqual([
       {
-        id: "primary",
-        label: "Core Systems",
-        description: "Backend and platform roles",
-        title_keywords: ["word:platform", "stem:infra"],
+        id: "fullstack",
+        label: "Full-Stack Engineering",
+        description: "End-to-end web product roles",
+        title_keywords: ["word:fullstack", "stem:typescript"],
         title_exclude: ["intern"],
         company_keywords: ["Northwind"],
       },

@@ -7,6 +7,7 @@ import {
   savePreset,
   switchPreset,
   TargetingError,
+  withWorkspaceLock,
   writeParamFile,
 } from "../targeting/presets.ts";
 import { readTargetingRules } from "../targeting/rules.ts";
@@ -26,8 +27,8 @@ import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import type { LiveHub } from "./events.ts";
 
 const MAX_PRESET_ACTION_BYTES = 8 * 1024;
-/** Allows a 500 KB UTF-8 file plus JSON string escaping and envelope overhead. */
-const MAX_PARAM_FILE_BODY_BYTES = 650_000;
+/** Allows JSON escaping overhead for any valid 500 KB UTF-8 file while Zod enforces the decoded 500,000-byte cap. */
+const MAX_PARAM_FILE_BODY_BYTES = 1_200_000;
 
 export interface TargetingRoutesOptions {
   dataRoot: string;
@@ -71,10 +72,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     res.setHeader("Cache-Control", "no-store");
     assertNoQuery(req);
     try {
-      const [listed, params] = await Promise.all([
-        listPresets(options.dataRoot),
-        readTargetingParams(options.dataRoot),
-      ]);
+      const [listed, params] = await withWorkspaceLock(options.dataRoot, () =>
+        Promise.all([listPresets(options.dataRoot), readTargetingParams(options.dataRoot)]),
+      );
       const payload = presetsResponseSchema.parse({
         ok: true,
         ...listed,
@@ -98,7 +98,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "unknown_file", "Unknown targeting file.");
     }
     try {
-      const result = await readParamFile(options.dataRoot, parsedName.data);
+      const result = await withWorkspaceLock(options.dataRoot, () =>
+        readParamFile(options.dataRoot, parsedName.data),
+      );
       const payload = paramFileReadResponseSchema.parse({
         ok: true,
         ...result,
@@ -143,11 +145,10 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "invalid_payload", msg);
     }
     try {
-      const result = await savePreset(
-        options.dataRoot,
-        parsed.data.name,
-        options.now ? options.now() : new Date(),
-      );
+      const result = await savePreset(options.dataRoot, parsed.data.name, {
+        now: options.now ? options.now() : new Date(),
+        ...(parsed.data.overwrite !== undefined ? { overwrite: parsed.data.overwrite } : {}),
+      });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
     } catch (error) {
@@ -168,11 +169,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
       throw new HttpError(400, "invalid_payload", msg);
     }
     try {
-      const result = await switchPreset(
-        options.dataRoot,
-        parsed.data.slug,
-        options.now ? options.now() : new Date(),
-      );
+      const result = await switchPreset(options.dataRoot, parsed.data.slug, {
+        now: options.now ? options.now() : new Date(),
+      });
       options.liveHub?.broadcastRefresh();
       sendJson(res, 200, presetMutationResponseSchema.parse(result));
     } catch (error) {
@@ -204,7 +203,9 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
     res.setHeader("Cache-Control", "no-store");
     assertNoQuery(req);
     try {
-      const rules = await readTargetingRules(options.dataRoot);
+      const rules = await withWorkspaceLock(options.dataRoot, () =>
+        readTargetingRules(options.dataRoot),
+      );
       const payload = targetingRulesResponseSchema.parse({
         ok: true,
         ...rules,

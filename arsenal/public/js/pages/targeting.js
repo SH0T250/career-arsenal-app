@@ -117,22 +117,29 @@ function fmt(n) {
 }
 
 /**
- * Extracts a safe error message from a JSON error response.
+ * Extracts a safe error message and code from a JSON error response.
  * @param {Response} response
  * @param {string} fallback
- * @returns {Promise<string>}
+ * @returns {Promise<{ code: string | null, message: string }>}
  */
-async function readErrorMessage(response, fallback) {
+async function readErrorInfo(response, fallback) {
   try {
-    const body = /** @type {{ error?: { message?: unknown } | unknown }} */ (await response.json());
+    const body = /** @type {{ error?: { code?: unknown, message?: unknown } | unknown }} */ (
+      await response.json()
+    );
     if (body && typeof body.error === "object" && body.error !== null) {
-      const msg = /** @type {{ message?: unknown }} */ (body.error).message;
-      if (typeof msg === "string" && msg.trim()) return msg.trim();
+      const errObj = /** @type {{ code?: unknown, message?: unknown }} */ (body.error);
+      const code = typeof errObj.code === "string" ? errObj.code : null;
+      const msg =
+        typeof errObj.message === "string" && errObj.message.trim()
+          ? errObj.message.trim()
+          : fallback;
+      return { code, message: msg };
     }
   } catch {
     // Ignore malformed error body.
   }
-  return fallback;
+  return { code: null, message: fallback };
 }
 
 /**
@@ -193,6 +200,8 @@ export function mountTargeting(doc) {
 
   /** @type {HTMLTextAreaElement | null} */
   let editorTextarea = null;
+  /** @type {HTMLDivElement | null} */
+  let editorTabPanel = null;
   /** @type {HTMLButtonElement | null} */
   let editorSaveBtn = null;
   /** @type {HTMLButtonElement | null} */
@@ -207,6 +216,15 @@ export function mountTargeting(doc) {
   const fileTabButtons = new Map();
 
   /**
+   * @param {BeforeUnloadEvent} event
+   */
+  function onBeforeUnload(event) {
+    if (!editor.dirty) return;
+    event.preventDefault();
+  }
+  win.addEventListener("beforeunload", onBeforeUnload);
+
+  /**
    * @param {string} message
    * @param {boolean} [ok]
    */
@@ -214,6 +232,10 @@ export function mountTargeting(doc) {
     toast.textContent = message;
     toast.className = "tg-toast " + (ok ? "tg-toast-ok" : "tg-toast-err");
     toast.hidden = false;
+  }
+
+  function isLocked() {
+    return busy || editorSaving;
   }
 
   const editor = createParamsEditor({
@@ -226,7 +248,8 @@ export function mountTargeting(doc) {
           cache: "no-store",
         });
         if (!res.ok) {
-          editorLoadError = await readErrorMessage(res, "Could not load " + name + ".");
+          const info = await readErrorInfo(res, "Could not load " + name + ".");
+          editorLoadError = info.message;
           return null;
         }
         const json = /** @type {{ ok?: boolean, content?: unknown }} */ (await res.json());
@@ -244,6 +267,11 @@ export function mountTargeting(doc) {
     },
     confirm: (message) => win.confirm(message),
   });
+
+  /** @param {string} name */
+  function tabIdFor(name) {
+    return "tg-tab-" + name.replace(/[^a-z0-9]+/gi, "-");
+  }
 
   function buildEditorShell() {
     editorHost.replaceChildren();
@@ -266,18 +294,39 @@ export function mountTargeting(doc) {
     tabRow.setAttribute("role", "tablist");
     tabRow.setAttribute("aria-label", "Targeting files");
     fileTabButtons.clear();
-    for (const meta of PARAM_FILES) {
+    PARAM_FILES.forEach((meta, index) => {
       const btn = el(doc, "button", "tg-pill-tab", meta.label);
       btn.type = "button";
+      btn.id = tabIdFor(meta.name);
       btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-controls", "tg-editor-panel");
       btn.dataset.file = meta.name;
-      btn.setAttribute("aria-selected", meta.name === selectedFile ? "true" : "false");
+      const selected = meta.name === selectedFile;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
       btn.addEventListener("click", () => {
+        if (isLocked()) return;
         void openFileInEditor(meta.name);
+      });
+      btn.addEventListener("keydown", (event) => {
+        if (isLocked()) return;
+        let nextIndex = -1;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % PARAM_FILES.length;
+        else if (event.key === "ArrowLeft") {
+          nextIndex = (index - 1 + PARAM_FILES.length) % PARAM_FILES.length;
+        } else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = PARAM_FILES.length - 1;
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        const nextMeta = PARAM_FILES[nextIndex];
+        if (!nextMeta) return;
+        const nextBtn = fileTabButtons.get(nextMeta.name);
+        if (nextBtn) nextBtn.focus();
+        void openFileInEditor(nextMeta.name);
       });
       fileTabButtons.set(meta.name, btn);
       tabRow.append(btn);
-    }
+    });
 
     editorHintEl = el(doc, "p", "tg-hint tg-editor-hint");
 
@@ -299,6 +348,7 @@ export function mountTargeting(doc) {
     const reloadBtn = el(doc, "button", "tg-btn", "Reload file");
     reloadBtn.type = "button";
     reloadBtn.addEventListener("click", () => {
+      if (isLocked()) return;
       if (editor.dirty && !win.confirm("Discard unsaved edits and reload from disk?")) return;
       void openFileInEditor(selectedFile, { force: true });
     });
@@ -314,16 +364,29 @@ export function mountTargeting(doc) {
     actions.append(reloadBtn, saveBtn);
     footer.append(editorMetaEl, actions);
 
+    const tabPanel = el(doc, "div", "tg-editor-tabpanel");
+    tabPanel.id = "tg-editor-panel";
+    tabPanel.setAttribute("role", "tabpanel");
+    tabPanel.setAttribute("aria-labelledby", tabIdFor(selectedFile));
+    tabPanel.append(editorHintEl, textarea, footer);
+    editorTabPanel = tabPanel;
+
     const pad = el(doc, "div", "tg-editor-body");
-    pad.append(tabRow, editorHintEl, textarea, footer);
+    pad.append(tabRow, tabPanel);
     editorHost.append(panelH, pad);
   }
 
   function syncEditorChrome() {
-    const currentMeta = PARAM_FILES.find((item) => item.name === selectedFile) ?? PARAM_FILES[0];
+    const currentMeta = PARAM_FILES.find((item) => item.name === selectedFile);
+    const locked = isLocked();
     for (const [name, btn] of fileTabButtons.entries()) {
-      btn.setAttribute("aria-selected", name === selectedFile ? "true" : "false");
-      btn.disabled = editorLoading || editorSaving;
+      const selected = name === selectedFile;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
+      btn.disabled = editorLoading || locked;
+    }
+    if (editorTabPanel) {
+      editorTabPanel.setAttribute("aria-labelledby", tabIdFor(selectedFile));
     }
     if (editorHintEl) {
       editorHintEl.textContent = editorLoadError
@@ -338,14 +401,16 @@ export function mountTargeting(doc) {
     const overCap = bytes > MAX_PARAM_FILE_BYTES;
     const target = editor.saveTarget();
     if (editorTextarea) {
-      editorTextarea.disabled = editorLoading || editorSaving || target === null;
+      // Keep textarea focusable with readOnly while saving or busy instead of disabling.
+      editorTextarea.readOnly = editorLoading || locked || target === null;
+      editorTextarea.setAttribute("aria-busy", editorLoading || editorSaving ? "true" : "false");
     }
     if (editorSaveBtn) {
-      editorSaveBtn.disabled = editorLoading || editorSaving || target === null || overCap;
+      editorSaveBtn.disabled = editorLoading || locked || target === null || overCap;
       editorSaveBtn.textContent = editorSaving ? "Saving..." : "Save file";
     }
     if (editorReloadBtn) {
-      editorReloadBtn.disabled = editorLoading || editorSaving;
+      editorReloadBtn.disabled = editorLoading || locked;
     }
     if (editorStateBadge) {
       if (editorLoading) {
@@ -377,7 +442,7 @@ export function mountTargeting(doc) {
    */
   async function openFileInEditor(name, options = {}) {
     const outcome = await editor.switchTo(name, options);
-    if (destroyed || outcome.stale) return;
+    if (destroyed || outcome.stale || outcome.noop) return;
     if (!outcome.switched) {
       if (outcome.name) selectedFile = outcome.name;
       syncEditorChrome();
@@ -390,16 +455,18 @@ export function mountTargeting(doc) {
     syncEditorChrome();
   }
 
+  /** @returns {Promise<boolean>} */
   async function saveCurrentFile() {
     const target = editor.saveTarget();
-    if (!target || !editorTextarea || editorSaving) return;
+    if (!target || !editorTextarea || editorSaving || busy) return false;
     const content = editorTextarea.value;
     if (utf8ByteLength(content) > MAX_PARAM_FILE_BYTES) {
       showToast("File is over the 500 KB limit.", false);
-      return;
+      return false;
     }
     editorSaving = true;
     syncEditorChrome();
+    renderSummary();
     try {
       const res = await win.fetch("/api/presets/file", {
         method: "POST",
@@ -407,18 +474,23 @@ export function mountTargeting(doc) {
         body: JSON.stringify({ name: target, content }),
       });
       if (!res.ok) {
-        const msg = await readErrorMessage(res, "Could not save " + target + ".");
-        showToast(msg, false);
-        return;
+        const info = await readErrorInfo(res, "Could not save " + target + ".");
+        showToast(info.message, false);
+        return false;
       }
       editor.markSaved();
       showToast("Saved " + target + ".", true);
-      await loadData({ reloadEditorIfClean: false });
+      await loadSummaryAndRules();
+      return true;
     } catch {
       showToast("Could not reach the server to save " + target + ".", false);
+      return false;
     } finally {
       editorSaving = false;
-      if (!destroyed) syncEditorChrome();
+      if (!destroyed) {
+        syncEditorChrome();
+        renderSummary();
+      }
     }
   }
 
@@ -427,27 +499,53 @@ export function mountTargeting(doc) {
    */
   async function handleSavePreset(name) {
     const trimmed = name.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || isLocked()) return;
+    if (editor.dirty) {
+      const saveFirst = win.confirm(
+        "You have unsaved edits in the editor. Save the file first before snapshotting this preset?",
+      );
+      if (!saveFirst) return;
+      const savedOk = await saveCurrentFile();
+      if (!savedOk) return;
+    }
     busy = true;
+    syncEditorChrome();
     renderSummary();
     try {
-      const res = await win.fetch("/api/presets/save", {
-        method: "POST",
-        headers: WRITE_HEADERS,
-        body: JSON.stringify({ name: trimmed }),
-      });
+      /** @param {boolean} overwrite */
+      const submitSave = (overwrite) =>
+        win.fetch("/api/presets/save", {
+          method: "POST",
+          headers: WRITE_HEADERS,
+          body: JSON.stringify(overwrite ? { name: trimmed, overwrite: true } : { name: trimmed }),
+        });
+
+      let res = await submitSave(false);
+      if (res.status === 409) {
+        const proceed = win.confirm(
+          'A preset matching "' + trimmed + '" already exists. Overwrite that preset?',
+        );
+        if (!proceed) return;
+        res = await submitSave(true);
+      }
       if (!res.ok) {
-        showToast(await readErrorMessage(res, "Could not save preset."), false);
+        const info = await readErrorInfo(res, "Could not save preset.");
+        showToast(info.message, false);
         return;
       }
       presetNameDraft = "";
+      const inputEl = doc.getElementById("tg-preset-name");
+      if (inputEl instanceof HTMLInputElement) inputEl.value = "";
       showToast('Saved preset "' + trimmed + '".', true);
-      await loadData({ reloadEditorIfClean: false });
+      await loadSummaryAndRules();
     } catch {
       showToast("Could not reach the server to save preset.", false);
     } finally {
       busy = false;
-      if (!destroyed) renderSummary();
+      if (!destroyed) {
+        syncEditorChrome();
+        renderSummary();
+      }
     }
   }
 
@@ -456,9 +554,10 @@ export function mountTargeting(doc) {
    * @param {string} displayName
    */
   async function handleSwitchPreset(slug, displayName) {
-    if (busy) return;
+    if (isLocked()) return;
     if (editor.dirty && !win.confirm("Discard unsaved editor edits and switch preset?")) return;
     busy = true;
+    syncEditorChrome();
     renderSummary();
     try {
       const res = await win.fetch("/api/presets/switch", {
@@ -467,23 +566,33 @@ export function mountTargeting(doc) {
         body: JSON.stringify({ slug }),
       });
       if (!res.ok) {
-        showToast(await readErrorMessage(res, "Could not switch preset."), false);
+        const info = await readErrorInfo(res, "Could not switch preset.");
+        showToast(info.message, false);
+        await loadSummaryAndRules();
         return;
       }
       showToast('Switched to preset "' + displayName + '".', true);
-      await loadData({ reloadEditorIfClean: true, forceEditorReload: true });
+      // Run mandatory editor reload independently of cancellable summary refreshes.
+      await Promise.all([loadSummaryAndRules(), openFileInEditor(selectedFile, { force: true })]);
     } catch {
       showToast("Could not reach the server to switch preset.", false);
     } finally {
       busy = false;
-      if (!destroyed) renderSummary();
+      if (!destroyed) {
+        syncEditorChrome();
+        renderSummary();
+      }
     }
   }
 
   async function handleResetPreset() {
-    if (busy) return;
-    if (!win.confirm("Reset the live targeting files back to the active preset?")) return;
+    if (isLocked()) return;
+    const promptMsg = editor.dirty
+      ? "Discard unsaved editor edits and reset the live targeting files back to the active preset?"
+      : "Reset the live targeting files back to the active preset?";
+    if (!win.confirm(promptMsg)) return;
     busy = true;
+    syncEditorChrome();
     renderSummary();
     try {
       const res = await win.fetch("/api/presets/reset", {
@@ -492,28 +601,37 @@ export function mountTargeting(doc) {
         body: JSON.stringify({}),
       });
       if (!res.ok) {
-        showToast(await readErrorMessage(res, "Could not reset to the active preset."), false);
+        const info = await readErrorInfo(res, "Could not reset to the active preset.");
+        showToast(info.message, false);
+        await loadSummaryAndRules();
         return;
       }
       showToast("Reset live files to the active preset.", true);
-      await loadData({ reloadEditorIfClean: true, forceEditorReload: true });
+      await Promise.all([loadSummaryAndRules(), openFileInEditor(selectedFile, { force: true })]);
     } catch {
       showToast("Could not reach the server to reset preset.", false);
     } finally {
       busy = false;
-      if (!destroyed) renderSummary();
+      if (!destroyed) {
+        syncEditorChrome();
+        renderSummary();
+      }
     }
   }
 
   function renderSummary() {
+    const focusedEl = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+    const focusKey =
+      focusedEl && summaryHost.contains(focusedEl) ? (focusedEl.dataset.focusKey ?? null) : null;
     const activeInput = doc.getElementById("tg-preset-name");
-    const hadFocus = activeInput !== null && doc.activeElement === activeInput;
     let selStart = null;
     let selEnd = null;
     if (activeInput instanceof HTMLInputElement) {
       presetNameDraft = activeInput.value;
-      selStart = activeInput.selectionStart;
-      selEnd = activeInput.selectionEnd;
+      if (focusedEl === activeInput) {
+        selStart = activeInput.selectionStart;
+        selEnd = activeInput.selectionEnd;
+      }
     }
 
     summaryHost.replaceChildren();
@@ -536,6 +654,7 @@ export function mountTargeting(doc) {
     const data = presetsData;
     const params = data.params;
     const activePreset = data.presets.find((item) => item.slug === data.active) ?? null;
+    const locked = isLocked();
 
     const twoCol = el(doc, "div", "tg-two-col");
 
@@ -585,8 +704,9 @@ export function mountTargeting(doc) {
         } else {
           const switchBtn = el(doc, "button", "tg-btn tg-btn-sm", "Switch to this");
           switchBtn.type = "button";
-          switchBtn.disabled = busy;
+          switchBtn.disabled = locked;
           switchBtn.dataset.presetSwitch = item.slug;
+          switchBtn.dataset.focusKey = "preset-switch:" + item.slug;
           switchBtn.addEventListener("click", () => {
             void handleSwitchPreset(item.slug, item.name);
           });
@@ -616,6 +736,7 @@ export function mountTargeting(doc) {
     nameInput.maxLength = 60;
     nameInput.required = true;
     nameInput.autocomplete = "off";
+    nameInput.dataset.focusKey = "preset-name";
     nameInput.setAttribute("aria-label", "New preset name");
     nameInput.value = presetNameDraft;
     nameInput.addEventListener("input", () => {
@@ -624,7 +745,8 @@ export function mountTargeting(doc) {
 
     const savePresetBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save current as preset");
     savePresetBtn.type = "submit";
-    savePresetBtn.disabled = busy;
+    savePresetBtn.disabled = locked;
+    savePresetBtn.dataset.focusKey = "preset-save-btn";
     form.append(nameInput, savePresetBtn);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -640,7 +762,8 @@ export function mountTargeting(doc) {
     );
     resetBtn.type = "button";
     resetBtn.id = "tg-reset-btn";
-    resetBtn.disabled = busy || !data.active;
+    resetBtn.disabled = locked || !data.active;
+    resetBtn.dataset.focusKey = "preset-reset";
     resetBtn.addEventListener("click", () => {
       void handleResetPreset();
     });
@@ -689,13 +812,16 @@ export function mountTargeting(doc) {
     queriesPanel.append(queryChips);
     summaryHost.append(queriesPanel);
 
-    if (hadFocus) {
-      nameInput.focus();
-      if (selStart !== null && selEnd !== null) {
-        try {
-          nameInput.setSelectionRange(selStart, selEnd);
-        } catch {
-          // Ignore selection restore failure on non-selectable input.
+    if (focusKey) {
+      const restore = summaryHost.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
+      if (restore instanceof HTMLElement && !restore.hasAttribute("disabled")) {
+        restore.focus();
+        if (restore instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
+          try {
+            restore.setSelectionRange(selStart, selEnd);
+          } catch {
+            // Ignore selection restore failure on non-selectable input.
+          }
         }
       }
     }
@@ -840,10 +966,7 @@ export function mountTargeting(doc) {
     rulesHost.append(briefPanel);
   }
 
-  /**
-   * @param {{ reloadEditorIfClean?: boolean, forceEditorReload?: boolean }} [options]
-   */
-  async function loadData(options = {}) {
+  async function loadSummaryAndRules() {
     const seq = ++loadSeq;
     const [presetsRes, rulesRes] = await Promise.all([
       win
@@ -869,30 +992,32 @@ export function mountTargeting(doc) {
       rulesData = /** @type {RulesPayload} */ (rulesRes);
     } else if (rulesData === undefined) {
       rulesData = null;
+    } else {
+      showToast("Could not reload grading rules; showing the last copy.", false);
     }
 
     renderSummary();
     renderRules();
-
-    if (options.forceEditorReload || (options.reloadEditorIfClean && !editor.dirty)) {
-      await openFileInEditor(selectedFile, { force: true });
-    }
   }
 
   buildEditorShell();
   renderSummary();
   renderRules();
-  void loadData({ reloadEditorIfClean: false });
+  void loadSummaryAndRules();
   void openFileInEditor(selectedFile, { force: true });
 
   return {
     element: root,
     onRefresh: () => {
-      void loadData({ reloadEditorIfClean: true });
+      void loadSummaryAndRules();
+      if (!editor.dirty && !isLocked() && doc.activeElement !== editorTextarea) {
+        void openFileInEditor(selectedFile, { force: true });
+      }
     },
     destroy: () => {
       destroyed = true;
       loadSeq += 1;
+      win.removeEventListener("beforeunload", onBeforeUnload);
     },
     canLeave: () => {
       if (!editor.dirty) return true;

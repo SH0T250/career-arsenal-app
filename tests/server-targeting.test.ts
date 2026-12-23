@@ -79,7 +79,6 @@ describe("targeting HTTP routes", () => {
     const fileJson = (await fileRes.json()) as ParamFileReadResponse;
     expect(fileJson.content).toContain("No unpaid work");
 
-    // Reject non-allowlisted file names and extra query params.
     const badFile = await fetch(
       server.url + "/api/presets/file?name=" + encodeURIComponent("config/profile.yml"),
     );
@@ -88,7 +87,7 @@ describe("targeting HTTP routes", () => {
     expect(extraQuery.status).toBe(400);
   });
 
-  it("enforces CSRF header, Content-Type, strict schemas, size cap, and full preset round trip", async () => {
+  it("enforces CSRF, Content-Type, strict schemas, 500 KB cap with JSON escaping, 409 overwrite, and round trip", async () => {
     const { server } = await startTestServer();
     const headers = {
       "Content-Type": "application/json",
@@ -96,7 +95,6 @@ describe("targeting HTTP routes", () => {
       Origin: server.url,
     };
 
-    // Missing X-Dashboard header -> 403
     const noHeader = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: server.url },
@@ -104,7 +102,6 @@ describe("targeting HTTP routes", () => {
     });
     expect(noHeader.status).toBe(403);
 
-    // Wrong Content-Type -> 415
     const wrongCt = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers: { "Content-Type": "text/plain", "X-Dashboard": "1", Origin: server.url },
@@ -112,7 +109,6 @@ describe("targeting HTTP routes", () => {
     });
     expect(wrongCt.status).toBe(415);
 
-    // Extra key rejected by Zod .strict()
     const extraKey = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
@@ -120,7 +116,22 @@ describe("targeting HTTP routes", () => {
     });
     expect(extraKey.status).toBe(400);
 
-    // Over 500 KB file write rejected
+    // 480 KB file with quotes and newlines (expands > 650 KB as JSON) must still succeed.
+    const heavyJsonEscaped = '"\n'.repeat(240_000);
+    const heavyRes = await fetch(server.url + "/api/presets/file", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "modes/_brief.md", content: heavyJsonEscaped }),
+    });
+    expect(heavyRes.status).toBe(200);
+    // Restore brief.
+    await fetch(server.url + "/api/presets/file", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "modes/_brief.md", content: "## Hard DQ\n- No unpaid work\n" }),
+    });
+
+    // Over 500 KB decoded content rejected.
     const tooBig = await fetch(server.url + "/api/presets/file", {
       method: "POST",
       headers,
@@ -131,13 +142,20 @@ describe("targeting HTTP routes", () => {
     });
     expect(tooBig.status).toBe(400);
 
-    // Save preset A, modify file, save preset B, switch back to A, edit, reset.
+    // Save A, collide -> 409, overwrite -> 200, edit, save B (activates B), switch A (restores A!).
     const saveA = await fetch(server.url + "/api/presets/save", {
       method: "POST",
       headers,
       body: JSON.stringify({ name: "Track A" }),
     });
     expect(saveA.status).toBe(200);
+
+    const collideA = await fetch(server.url + "/api/presets/save", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Track A" }),
+    });
+    expect(collideA.status).toBe(409);
 
     const edit1 = await fetch(server.url + "/api/presets/file", {
       method: "POST",
@@ -153,17 +171,17 @@ describe("targeting HTTP routes", () => {
     });
     expect(saveB.status).toBe(200);
 
-    const resetA = await fetch(server.url + "/api/presets/reset", {
+    const swA = await fetch(server.url + "/api/presets/switch", {
       method: "POST",
       headers,
-      body: JSON.stringify({}),
+      body: JSON.stringify({ slug: "track-a" }),
     });
-    expect(resetA.status).toBe(200);
+    expect(swA.status).toBe(200);
 
-    const afterReset = await fetch(
+    const afterSwitchA = await fetch(
       server.url + "/api/presets/file?name=" + encodeURIComponent("modes/_profile.md"),
     );
-    expect(((await afterReset.json()) as ParamFileReadResponse).content).toBe(
+    expect(((await afterSwitchA.json()) as ParamFileReadResponse).content).toBe(
       "# Initial Profile\n",
     );
 
@@ -174,10 +192,10 @@ describe("targeting HTTP routes", () => {
     });
     expect(swB.status).toBe(200);
 
-    const afterSwitch = await fetch(
+    const afterSwitchB = await fetch(
       server.url + "/api/presets/file?name=" + encodeURIComponent("modes/_profile.md"),
     );
-    expect(((await afterSwitch.json()) as ParamFileReadResponse).content).toBe(
+    expect(((await afterSwitchB.json()) as ParamFileReadResponse).content).toBe(
       "# Track B Profile\n",
     );
   });

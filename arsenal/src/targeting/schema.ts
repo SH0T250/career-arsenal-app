@@ -7,7 +7,7 @@ import { z } from "zod";
 export const PRESET_FILES = ["modes/_profile.md", "modes/_brief.md", "portals.yml"] as const;
 export type PresetFileName = (typeof PRESET_FILES)[number];
 
-/** Maximum byte size for a single parameter file write (500 KB, matching live dashboard). */
+/** Maximum byte size for a single parameter file write (500 KB decimal, matching live dashboard). */
 export const MAX_PARAM_FILE_BYTES = 500_000;
 
 export const presetFileNameSchema = z.enum(PRESET_FILES);
@@ -87,6 +87,7 @@ export const paramFileWriteResponseSchema = z
 export const savePresetBodySchema = z
   .object({
     name: z.string().trim().min(1, "Preset name is required.").max(60, "Preset name is too long."),
+    overwrite: z.boolean().optional(),
   })
   .strict();
 

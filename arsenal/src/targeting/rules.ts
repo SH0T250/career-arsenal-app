@@ -1,8 +1,11 @@
-import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
-import { isMissingError } from "../server/files.ts";
-import { assertSafeTargetPath } from "./presets.ts";
-import type { AiSortLane, BriefRuleSection, ProfileRule } from "./schema.ts";
+import { readConfinedBufferBounded } from "./presets.ts";
+import {
+  MAX_PARAM_FILE_BYTES,
+  type AiSortLane,
+  type BriefRuleSection,
+  type ProfileRule,
+} from "./schema.ts";
 
 /**
  * Triage brief sections shown in the read-only "How postings are graded" view.
@@ -19,6 +22,8 @@ export const BRIEF_SECTIONS = [
 ] as const;
 
 const MAX_LINES_PER_SECTION = 16;
+const EXCLUDED_SUBHEADING_RE = /^#{3,6}\s+stackability\b/i;
+const SUBHEADING_RE = /^#{3,6}\s+/;
 
 function plainMarkdown(value: string): string {
   return String(value)
@@ -33,10 +38,12 @@ const TABLE_HEADER_CELL_RE =
 /**
  * Parses the triage brief's scoring sections into { title, lines[] }.
  * Markdown tables become "cell: cell" lines; capped at 16 lines per section.
+ * Skips nested excluded subsections inside allowed headings.
  */
 export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   const out: BriefRuleSection[] = [];
   let current: BriefRuleSection | null = null;
+  let skippingSubsection = false;
 
   for (const raw of String(md ?? "").split(/\r?\n/)) {
     const heading = raw.match(/^##\s+(.+)/);
@@ -44,10 +51,21 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       const headingText = (heading[1] ?? "").trim();
       const matched = BRIEF_SECTIONS.some((prefix) => headingText.startsWith(prefix));
       current = matched ? { title: plainMarkdown(headingText), lines: [] } : null;
+      skippingSubsection = false;
       if (current) out.push(current);
       continue;
     }
     if (!current || current.lines.length >= MAX_LINES_PER_SECTION) continue;
+
+    if (EXCLUDED_SUBHEADING_RE.test(raw)) {
+      skippingSubsection = true;
+      continue;
+    }
+    if (SUBHEADING_RE.test(raw)) {
+      skippingSubsection = false;
+      continue;
+    }
+    if (skippingSubsection) continue;
 
     const line = raw.trim();
     if (!line || /^<!--/.test(line) || /^\|\s*:?-{2,}/.test(line)) continue;
@@ -79,13 +97,14 @@ function asStringList(value: unknown): string[] {
   return value.map((item) => String(item).trim()).filter((item) => item.length > 0);
 }
 
+/** Excludes legacy excluded profile ids without dropping legitimate fullstack profiles. */
 function isExcludedProfileId(id: string): boolean {
-  return /stack/i.test(id);
+  return /^(?:stack|stack[-_].*|.*[-_]stack)$/i.test(id.trim());
 }
 
 /**
  * Extracts dashboard search profiles from a parsed config/search-profiles.yml object.
- * Filters out any excluded profile id so legacy files never surface excluded lanes.
+ * Filters out excluded legacy profile ids while keeping engineering profiles such as fullstack.
  */
 export function profileRules(cfg: unknown): ProfileRule[] {
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return [];
@@ -126,13 +145,13 @@ export function aiSortLanes(): AiSortLane[] {
       id: "career_track",
       label: "Career track",
       description:
-        "Roles matching your target brief, seniority, and location policy. Ranked first in Job Leads.",
+        "Roles matching your target brief, seniority, and location policy. Filterable in Job Leads.",
     },
     {
       id: "off_target",
       label: "Off target",
       description:
-        "Roles outside your target scope, seniority band, or hard dealbreakers. Kept out of your main queue.",
+        "Roles outside your target scope, seniority band, or hard dealbreakers. Filterable in Job Leads.",
     },
     {
       id: "unsorted",
@@ -143,28 +162,18 @@ export function aiSortLanes(): AiSortLane[] {
   ];
 }
 
-async function readConfinedOptionalText(
-  dataRoot: string,
-  relSegments: readonly string[],
-): Promise<string | null> {
-  const target = await assertSafeTargetPath(dataRoot, relSegments);
-  try {
-    return await readFile(target, "utf8");
-  } catch (error) {
-    if (isMissingError(error)) return null;
-    throw error;
-  }
-}
-
 export async function readTargetingRules(dataRoot: string): Promise<{
   brief: BriefRuleSection[];
   profiles: ProfileRule[];
   lanes: AiSortLane[];
 }> {
-  const [briefText, profilesText] = await Promise.all([
-    readConfinedOptionalText(dataRoot, ["modes", "_brief.md"]),
-    readConfinedOptionalText(dataRoot, ["config", "search-profiles.yml"]),
+  const [briefBuf, profilesBuf] = await Promise.all([
+    readConfinedBufferBounded(dataRoot, ["modes", "_brief.md"], MAX_PARAM_FILE_BYTES),
+    readConfinedBufferBounded(dataRoot, ["config", "search-profiles.yml"], MAX_PARAM_FILE_BYTES),
   ]);
+
+  const briefText = briefBuf ? briefBuf.toString("utf8") : null;
+  const profilesText = profilesBuf ? profilesBuf.toString("utf8") : null;
 
   let parsedProfiles: unknown = null;
   if (profilesText) {

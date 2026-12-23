@@ -317,7 +317,13 @@
   color: var(--muted);
 }
 
+.tg-history li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .tg-history small {
+  flex: none;
   font-family: var(--font-mono);
   font-size: 0.75rem;
 }
@@ -342,11 +348,15 @@
 }
 
 /* Parameter editor */
-.tg-editor-body {
-  padding: var(--space-4);
+.tg-editor-body,
+.tg-editor-tabpanel {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+.tg-editor-body {
+  padding: var(--space-4);
 }
 
 .tg-pill-tabs {
