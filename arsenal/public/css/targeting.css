@@ -196,7 +196,7 @@
 .tg-chip-no {
   background: rgba(255, 120, 120, 0.1);
   border-color: rgba(255, 120, 120, 0.35);
-  color: #ff8a8a;
+  color: #ff6b81;
 }
 
 .tg-chip-muted {
@@ -366,7 +366,7 @@
 }
 
 .tg-hint-err {
-  color: #ff8a8a;
+  color: #ff6b81;
 }
 
 .tg-loading,
@@ -561,4 +561,34 @@
   .tg-rules-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Locked editor tabs look inactive while a load or save is pending. */
+.tg-pill-tab[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tg-pill-tab[aria-disabled="true"]:hover:not([aria-selected="true"]) {
+  color: var(--muted);
+}
+
+/* Status badges never shrink or break mid-word. */
+.tg-panel-h > .tg-chip,
+.tg-presets li > .tg-chip {
+  flex: none;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.tg-editor-error,
+.tg-preset-error {
+  margin: 0;
+}
+
+.tg-show-more {
+  display: inline-block;
+  margin-top: 6px;
+  padding-top: 0;
+  font-size: 12.5px;
 }

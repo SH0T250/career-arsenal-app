@@ -179,3 +179,35 @@ describe("targeting copy and local dates", () => {
     expect(formatChipLabel("full-stack")).toBe("Full-Stack");
   });
 });
+
+describe("targeting chip edge cases from review round 13", () => {
+  it("cases slash parts wrapped in punctuation independently", () => {
+    expect(formatChipLabel("(SRE)/(ml)")).toBe("(SRE)/(ML)");
+    expect(formatChipLabel("AI/(ml)")).toBe("AI/(ML)");
+    expect(formatChipLabel("(ios)/(Android)")).toBe("(iOS)/(Android)");
+    expect(formatChipLabel("it/ai engineer")).toBe("IT/AI Engineer");
+    expect(formatChipLabel("it/ops")).toBe("IT/Ops");
+  });
+
+  it("reads IT as the acronym in titles while keeping the pronoun in Ship It", () => {
+    expect(formatChipLabel("senior it manager")).toBe("Senior IT Manager");
+    expect(formatChipLabel("director, it")).toBe("Director, IT");
+    expect(formatChipLabel("manager it")).toBe("Manager IT");
+    expect(formatChipLabel("head-of-it")).toBe("Head-of-IT");
+    expect(formatChipLabel("ship it")).toBe("Ship It");
+    expect(formatChipLabel("own it")).toBe("Own It");
+  });
+
+  it("keeps thousands separators and adds common acronyms and small words", () => {
+    expect(formatChipLabel("$100,000")).toBe("$100,000");
+    expect(formatChipLabel("sre,devops")).toBe("SRE, DevOps");
+    expect(formatChipLabel("llms and apis")).toBe("LLMs and APIs");
+    expect(formatChipLabel("php/python")).toBe("PHP/Python");
+    expect(formatChipLabel("work from home")).toBe("Work from Home");
+  });
+
+  it("keeps dotted technology names in profile ids", () => {
+    expect(formatProfileIdLabel("node.js_engineers")).toBe("Node.js Engineers");
+    expect(formatProfileIdLabel("platform_ops")).toBe("Platform Ops");
+  });
+});

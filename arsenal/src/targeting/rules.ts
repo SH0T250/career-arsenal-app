@@ -21,8 +21,43 @@ export const BRIEF_SECTIONS = [
   "Priority Override",
 ] as const;
 
-const MAX_LINES_PER_SECTION = 16;
-const EXCLUDED_HEADING_TEXT_RE = /^stackability\b/i;
+const MAX_LINES_PER_SECTION = 200;
+const EXCLUDED_HEADING_TEXT_RE = /^[*_\s]*stack(?:ing|ability)?\b/i;
+
+/**
+ * Read-only display cleanup for known engine template wording. Turns internal
+ * identifiers and file paths into plain words and template dashes into spaced
+ * hyphens. The brief file itself is never modified.
+ */
+const BRIEF_DISPLAY_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\s*\(?\s*`?config\/profile\.yml`?\s*(?:→|->)\s*`?pipeline\.triage_threshold`?\s*,?\s*/gi, ""],
+  [/,?\s*which is\s+`?TRIAGE_PASS_MIN`?\s+in\s+`?lib\/score-action\.mjs`?\)?/gi, ""],
+  [/`?\bpipeline\.triage_threshold`?/gi, "triage threshold"],
+  [/`?\btriage_threshold`?/gi, "triage threshold"],
+  [/`?\bTRIAGE_PASS_MIN`?/g, "the triage pass minimum"],
+  [/triage threshold default/gi, "triage threshold, default"],
+  [/`?\bmodes\/triage\.md`?/gi, "the triage guide"],
+  [/`?\bmodes\/_brief\.md`?/gi, "the Triage Brief"],
+  [/`?\bmodes\/_profile\.md`?/gi, "the Profile file"],
+  [/`?\bconfig\/profile\.yml`?/gi, "the workspace profile settings"],
+  [/`?\bconfig\/search-profiles\.yml`?/gi, "the Search Profiles settings"],
+  [/`?\bportals\.yml`?/gi, "the Portals file"],
+  [/\s+[\u2013\u2014]\s+/g, " - "],
+  [/(\S)[\u2013\u2014](\S)/g, "$1-$2"],
+  [/[\u2013\u2014]/g, "-"],
+];
+
+function displayBriefText(value: string): string {
+  let out = value;
+  for (const [pattern, replacement] of BRIEF_DISPLAY_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.;:)])/g, "$1")
+    .trim();
+}
 
 function plainMarkdown(value: string): string {
   return String(value)
@@ -51,6 +86,15 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   let current: BriefRuleSection | null = null;
   // Heading level of the excluded subsection being skipped, or null when not skipping.
   let excludedDepth: number | null = null;
+  // Kind of the last line added, so wrapped paragraph lines join the line above.
+  let lastKind: "bullet" | "paragraph" | "table" | null = null;
+  const appendContinuation = (text: string): boolean => {
+    if (!current || lastKind === null || lastKind === "table") return false;
+    const prev = current.lines[current.lines.length - 1];
+    if (prev === undefined) return false;
+    current.lines[current.lines.length - 1] = prev + " " + text;
+    return true;
+  };
 
   // Drop complete HTML comments (including multiline ones) before parsing.
   // Also drop an unclosed trailing comment through the end of the text.
@@ -63,12 +107,13 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     if (heading && (heading[1] ?? "").length <= 2) {
       const headingText = plainMarkdown(heading[2] ?? "").trim();
       const matched = BRIEF_SECTIONS.some((prefix) => headingText.startsWith(prefix));
-      current = matched ? { title: plainMarkdown(headingText), lines: [] } : null;
+      current = matched ? { title: displayBriefText(headingText), lines: [] } : null;
+      lastKind = null;
       excludedDepth = null;
       if (current) out.push(current);
       continue;
     }
-    if (!current || current.lines.length >= MAX_LINES_PER_SECTION) continue;
+    if (!current) continue;
 
     const subheading = heading && (heading[1] ?? "").length >= 3 ? heading : null;
     if (subheading) {
@@ -82,38 +127,62 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     if (excludedDepth !== null) continue;
 
     const line = raw.trim();
-    if (!line || /^<!--/.test(line) || /^\|\s*:?-{2,}/.test(line)) continue;
+    if (!line) {
+      lastKind = null;
+      continue;
+    }
+    if (/^<!--/.test(line) || /^\|\s*:?-{2,}/.test(line)) continue;
 
     if (line.startsWith("|")) {
-      const cells = line
-        .split("|")
-        .slice(1, -1)
-        .map((cell) => plainMarkdown(cell));
+      // Drop only empty boundary cells, so a row without a trailing pipe keeps its last cell.
+      const cells = line.split("|").map((cell) => plainMarkdown(cell));
+      if (cells.length > 0 && cells[0] === "") cells.shift();
+      if (cells.length > 0 && cells[cells.length - 1] === "" && /\|\s*$/.test(line)) cells.pop();
       if (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell))) {
         continue;
       }
-      const joined = cells.filter(Boolean).slice(0, 2).join(": ");
-      if (joined) current.lines.push(joined);
+      const joined = displayBriefText(cells.filter(Boolean).slice(0, 2).join(": "));
+      if (joined && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(joined);
+      lastKind = "table";
     } else if (/^[-*]\s+/.test(line)) {
-      const text = plainMarkdown(line.replace(/^[-*]\s+/, ""));
-      if (text) current.lines.push(text);
+      const text = displayBriefText(plainMarkdown(line.replace(/^[-*]\s+/, "")));
+      if (text && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(text);
+      lastKind = "bullet";
+    } else if (/^\d+[.)]\s+/.test(line)) {
+      const text = displayBriefText(plainMarkdown(line));
+      if (text && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(text);
+      lastKind = "bullet";
     } else if (!/^#/.test(line)) {
-      const text = plainMarkdown(line);
-      if (text) current.lines.push(text);
+      const text = displayBriefText(plainMarkdown(line));
+      if (text && !appendContinuation(text) && current.lines.length < MAX_LINES_PER_SECTION) {
+        current.lines.push(text);
+      }
+      if (lastKind !== "bullet") lastKind = "paragraph";
+    } else {
+      lastKind = null;
     }
   }
 
-  return out.filter((section) => section.lines.length > 0);
+  // Run the display cleanup again after wrapped lines are joined.
+  return out
+    .map((section) => ({
+      title: section.title,
+      lines: section.lines.map((line) => displayBriefText(line)),
+    }))
+    .filter((section) => section.lines.length > 0);
 }
 
 function asStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.map((item) => String(item).trim()).filter((item) => item.length > 0);
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0 && item.replace(/^(?:word|stem):/i, "").trim().length > 0);
 }
 
 /** Excludes legacy excluded profile ids without dropping legitimate fullstack profiles. */
 function isExcludedProfileId(id: string): boolean {
-  return /^stack(?:[-_].*)?$/i.test(id.trim());
+  return /^stack(?:ing|ability)?(?:[-_].*)?$/i.test(id.trim());
 }
 
 /**
@@ -158,14 +227,12 @@ export function aiSortLanes(): AiSortLane[] {
     {
       id: "career_track",
       label: "Career Track",
-      description:
-        "Roles matching your Triage Brief, seniority, and location preferences. You can filter by lane in Job Leads.",
+      description: "Roles that match your target roles, seniority, and location preferences.",
     },
     {
       id: "off_target",
       label: "Off Target",
-      description:
-        "Roles outside your target scope or seniority band, or that match a deal breaker. You can filter by lane in Job Leads.",
+      description: "Roles that fall outside your target criteria or meet a deal breaker.",
     },
     {
       id: "unsorted",
@@ -197,7 +264,7 @@ export async function readTargetingRules(dataRoot: string): Promise<{
       throw new TargetingError(
         422,
         "yaml_invalid",
-        "config/search-profiles.yml is not valid YAML. Fix it in a text editor.",
+        "The Search Profiles file contains invalid YAML. Fix it in a text editor.",
       );
     }
   }

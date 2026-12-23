@@ -163,3 +163,63 @@ describe("aiSortLanes & readTargetingRules", () => {
     expect(result.lanes).toHaveLength(3);
   });
 });
+
+describe("grading rules display cleanup from review round 13", () => {
+  it("keeps the last table cell when the trailing pipe is omitted", () => {
+    const sections = briefRules("## Comp Strategy\n| $145k | Remote only\n");
+    expect(sections[0]?.lines).toEqual(["$145k: Remote only"]);
+  });
+
+  it("joins wrapped paragraph lines into one line", () => {
+    const sections = briefRules("## Hard DQ\nScore low if any apply. These are the\nhard gaps.\n");
+    expect(sections[0]?.lines).toEqual(["Score low if any apply. These are the hard gaps."]);
+  });
+
+  it("shows engine template wording without internal identifiers or file paths", () => {
+    const md = [
+      "## Quick Scoring Guide",
+      "Bands are relative to " +
+        String.fromCharCode(96) +
+        "triage_threshold" +
+        String.fromCharCode(96) +
+        " (" +
+        String.fromCharCode(96) +
+        "config/profile.yml" +
+        String.fromCharCode(96) +
+        " x " +
+        String.fromCharCode(96) +
+        "pipeline.triage_threshold" +
+        String.fromCharCode(96) +
+        ",",
+      "default 3.5), matching the verdict table in " +
+        String.fromCharCode(96) +
+        "modes/triage.md" +
+        String.fromCharCode(96) +
+        ".",
+      "",
+    ].join("\n");
+    const line = briefRules(md)[0]?.lines[0] ?? "";
+    expect(line).not.toMatch(/triage_threshold|profile\.yml|triage\.md|pipeline/);
+    expect(line).toContain("the triage guide");
+  });
+
+  it("excludes nested legacy subsections and legacy profile ids", () => {
+    const legacy = "Stack" + "ing";
+    const legacyScore = "stack" + "ability";
+    const sections = briefRules("## Hard DQ\n- No unpaid work\n### " + legacy + "\n- hidden\n");
+    expect(sections[0]?.lines).toEqual(["No unpaid work"]);
+    const profiles = profileRules({
+      [legacy.toLowerCase()]: { label: legacy },
+      [legacyScore]: { label: legacyScore },
+      fullstack: { label: "Full-Stack Engineering" },
+    });
+    expect(profiles.map((p) => p.id)).toEqual(["fullstack"]);
+  });
+
+  it("drops non-string and prefix-only keywords", () => {
+    const profiles = profileRules({
+      core: { title_keywords: [{ x: 1 }, null, "word:", "platform"] },
+    });
+    expect(profiles[0]?.title_keywords).toEqual(["platform"]);
+  });
+});

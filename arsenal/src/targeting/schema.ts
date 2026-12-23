@@ -116,7 +116,11 @@ export const savePresetBodySchema = z
     expectedLiveRevision: expectedLiveRevisionSchema,
     expectedSnapshotRevision: expectedLiveRevisionSchema.nullable().optional(),
   })
-  .strict();
+  .strict()
+  .refine((body) => body.overwrite !== true || body.expectedSnapshotRevision !== undefined, {
+    message: "Overwriting a preset needs the version you reviewed.",
+    path: ["expectedSnapshotRevision"],
+  });
 
 export const switchPresetBodySchema = z
   .object({

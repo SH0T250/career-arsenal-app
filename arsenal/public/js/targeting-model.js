@@ -100,11 +100,6 @@ export function createParamsEditor({ load, confirm }) {
     markSaved() {
       dirty = false;
     },
-    /**
-     * @param {ParamFileName} name
-     * @param {{ force?: boolean }} [options]
-     * @returns {Promise<{ switched: boolean, noop?: boolean, stale?: boolean, name: ParamFileName | null, content?: string | null }>}
-     */
     /** True while a load started by switchTo is still pending. */
     isSwitchPending() {
       return pendingLoads > 0;
@@ -256,6 +251,39 @@ const CHIP_CASING = new Map(
     ".net": ".NET",
     "c#": "C#",
     "r&d": "R&D",
+    llms: "LLMs",
+    apis: "APIs",
+    sdks: "SDKs",
+    sdet: "SDET",
+    php: "PHP",
+    ar: "AR",
+    vr: "VR",
+    genai: "GenAI",
+    devrel: "DevRel",
+    usa: "USA",
+    uk: "UK",
+    eu: "EU",
+    nyc: "NYC",
+    dba: "DBA",
+    erp: "ERP",
+    bi: "BI",
+    kpi: "KPI",
+    kpis: "KPIs",
+    okr: "OKR",
+    okrs: "OKRs",
+    ciso: "CISO",
+    cio: "CIO",
+    sdr: "SDR",
+    bdr: "BDR",
+    iam: "IAM",
+    grpc: "gRPC",
+    nosql: "NoSQL",
+    html: "HTML",
+    css: "CSS",
+    xml: "XML",
+    json: "JSON",
+    rest: "REST",
+    sass: "Sass",
   }),
 );
 
@@ -275,6 +303,55 @@ const CHIP_MINOR_WORDS = new Set([
   "a",
   "an",
   "as",
+  "from",
+  "into",
+  "via",
+  "vs",
+  "per",
+  "but",
+  "nor",
+  "onto",
+  "over",
+]);
+
+/**
+ * Ordinary words that can follow the pronoun "it" at the end of a phrase
+ * ("Ship It", "Own It"). Any other word before a final "it" reads as the IT acronym
+ * ("Manager IT", "Director, IT").
+ */
+const PRONOUN_IT_PREVIOUS_WORDS = new Set([
+  "ship",
+  "own",
+  "do",
+  "get",
+  "make",
+  "build",
+  "fix",
+  "run",
+  "love",
+  "try",
+  "nail",
+  "crush",
+  "live",
+  "work",
+  "think",
+  "keep",
+  "use",
+  "see",
+  "say",
+  "take",
+  "win",
+  "ace",
+  "rock",
+  "hack",
+  "earn",
+  "mean",
+  "prove",
+  "solve",
+  "start",
+  "just",
+  "can",
+  "to",
 ]);
 
 /**
@@ -329,6 +406,9 @@ function capitalizeChipCore(core, isFirstWord, isLastWord) {
         if (!first && !edge && part === part.toLowerCase() && CHIP_MINOR_WORDS.has(part)) {
           return part;
         }
+        if (part === "it" && isItAcronym(part, parts[i - 1] ?? "", first, edge)) {
+          return "IT";
+        }
         return capitalizeChipWord(part);
       })
       .join("-");
@@ -354,17 +434,23 @@ function capitalizeChipToken(token, isFirstWord, isLastWord) {
           : part,
       )
       .join(",")
-      .replace(/,(?=\S)/g, ", ");
+      .replace(/(?<!\d),(?=\S)|,(?!\d)(?=\S)/g, ", ");
   }
-  if (
-    token.includes("/") && token !== token.toLowerCase()
-      ? false
-      : /[^\p{L}\p{N}.+#-]/u.test(token.replace(/\//g, "")) && token.includes("/")
-  ) {
-    // Slash pairs with inner punctuation, for example "(sre)/(ml)".
-    return token
-      .split("/")
-      .map((part) => (part ? capitalizeChipToken(part, false, false) : part))
+  if (token.includes("/") && token !== "/") {
+    // Slash pairs are cased one part at a time, including parts wrapped in punctuation
+    // such as "(SRE)/(ml)", "AI/(ml)", or "(ios)/(Android)".
+    const parts = token.split("/");
+    return parts
+      .map((part, i) => {
+        if (!part) return part;
+        const bare = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
+        if (bare === "it" && part === part.toLowerCase()) return part.replace(/it/i, "IT");
+        return capitalizeChipToken(
+          part,
+          isFirstWord && i === 0,
+          isLastWord && i === parts.length - 1,
+        );
+      })
       .join("/");
   }
   // A leading dot belongs to names such as .NET; other edge punctuation is kept as typed.
@@ -375,6 +461,22 @@ function capitalizeChipToken(token, isFirstWord, isLastWord) {
   const tail = match[3] ?? "";
   if (!core) return token;
   return lead + capitalizeChipCore(core, isFirstWord, isLastWord) + tail;
+}
+
+/**
+ * Decides whether a lowercase whole-word "it" is the IT acronym rather than the pronoun.
+ * @param {string} bare
+ * @param {string} previousWord
+ * @param {boolean} isFirst
+ * @param {boolean} isLast
+ * @returns {boolean}
+ */
+function isItAcronym(bare, previousWord, isFirst, isLast) {
+  if (bare !== "it") return false;
+  if (isFirst) return true;
+  if (isLast) return !PRONOUN_IT_PREVIOUS_WORDS.has(previousWord);
+  // Inside a phrase "it" is the acronym unless it follows a verb, as in "ship it now".
+  return !PRONOUN_IT_PREVIOUS_WORDS.has(previousWord) || previousWord === "to";
 }
 
 /**
@@ -410,9 +512,16 @@ export function formatChipLabel(keyword) {
       const isFirst = i === 0;
       const isLast = i === tokenCount - 1;
       let result;
-      if (bare === "it" && (isFirst || previousWord === "of" || previousWord === "in")) {
-        // "IT Support", "Head of IT": the acronym, not the pronoun.
-        result = piece.replace(/it/i, "IT");
+      const slashHasIt = bare.includes("/") && bare.split("/").includes("it");
+      if (
+        piece === piece.toLowerCase() &&
+        (bare === "it" || slashHasIt) &&
+        (slashHasIt || isItAcronym(bare, previousWord, isFirst, isLast))
+      ) {
+        // "IT Support", "Head of IT", "Senior IT Manager", "IT/AI Engineer".
+        result = slashHasIt
+          ? capitalizeChipToken(piece, isFirst, isLast)
+          : piece.replace(/it/i, "IT");
       } else if (
         !isFirst &&
         !isLast &&
@@ -438,8 +547,9 @@ export function formatChipLabel(keyword) {
  * @returns {string}
  */
 export function formatProfileIdLabel(id) {
+  // Dots stay, so dotted technology names such as node.js_engineers read "Node.js Engineers".
   const words = String(id ?? "")
-    .replace(/[_\-.]+/g, " ")
+    .replace(/[_-]+/g, " ")
     .trim();
   return words ? formatChipLabel(words) : String(id ?? "");
 }

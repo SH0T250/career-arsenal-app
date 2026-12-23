@@ -237,4 +237,59 @@ describe("targeting HTTP routes", () => {
       "# Track B Profile\n",
     );
   });
+
+  it("requires the reviewed revision for HTTP overwrites and handles collisions and stale revisions", async () => {
+    const { server } = await startTestServer();
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Dashboard": "1",
+      Origin: server.url,
+    };
+    const save = (body: Record<string, unknown>) =>
+      fetch(server.url + "/api/presets/save", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    const listed = async () =>
+      (await (await fetch(server.url + "/api/presets")).json()) as PresetsResponse;
+
+    expect((await save({ name: "C++", ...(await currentPresetState(server)) })).status).toBe(200);
+
+    // Normalized-name collision: C# maps to the same internal name as C++.
+    const collide = await save({ name: "C#", ...(await currentPresetState(server)) });
+    expect(collide.status).toBe(409);
+    const collideBody = (await collide.json()) as { error?: { message?: string } };
+    expect(collideBody.error?.message).toContain('"C++"');
+
+    const revisionOf = async (slug: string) =>
+      (await listed()).presets.find((item) => item.slug === slug)?.revision ?? null;
+
+    // Overwrite without the reviewed revision is rejected by validation.
+    const missing = await save({
+      name: "C#",
+      overwrite: true,
+      ...(await currentPresetState(server)),
+    });
+    expect(missing.status).toBe(400);
+
+    // Stale reviewed revision is rejected.
+    const stale = await save({
+      name: "C#",
+      overwrite: true,
+      expectedSnapshotRevision: "0".repeat(32),
+      ...(await currentPresetState(server)),
+    });
+    expect(stale.status).toBe(409);
+
+    // Confirmed overwrite with the reviewed revision succeeds.
+    const ok = await save({
+      name: "C#",
+      overwrite: true,
+      expectedSnapshotRevision: await revisionOf("c"),
+      ...(await currentPresetState(server)),
+    });
+    expect(ok.status).toBe(200);
+    expect((await listed()).presets.map((item) => item.name)).toEqual(["C#"]);
+  });
 });
