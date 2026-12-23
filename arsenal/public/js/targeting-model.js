@@ -18,17 +18,17 @@
 export const PARAM_FILES = Object.freeze([
   Object.freeze({
     name: "modes/_profile.md",
-    label: "Profile (_profile.md)",
+    label: "Profile",
     hint: "Archetypes, narrative, and scoring emphasis used during role evaluation.",
   }),
   Object.freeze({
     name: "modes/_brief.md",
-    label: "Triage brief (_brief.md)",
+    label: "Triage Brief",
     hint: "Scoring rules, location policy, and dealbreakers shown below.",
   }),
   Object.freeze({
     name: "portals.yml",
-    label: "Portals (portals.yml)",
+    label: "Portals",
     hint: "Search queries, title filters, and tracked company boards.",
   }),
 ]);
@@ -123,7 +123,7 @@ export function createParamsEditor({ load, confirm }) {
         !force &&
         dirty &&
         loaded !== name &&
-        !confirm("Discard unsaved edits to the previous file?")
+        !confirm("Discard your unsaved edits to the previous file?")
       ) {
         return { switched: false, name: loaded };
       }
@@ -159,19 +159,30 @@ export function createParamsEditor({ load, confirm }) {
 }
 
 /**
- * Formats an ISO timestamp as a short readable date (for example, Dec 23).
+ * Formats a date as a short readable label (for example, Dec 23).
+ * A bare YYYY-MM-DD date is shown as written. A full timestamp is shown in the
+ * viewer's local time zone, so an evening save never shows the next day.
  * @param {string | null | undefined} iso
  * @returns {string}
  */
 export function formatShortDate(iso) {
   if (!iso) return "Not saved";
-  const match = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return String(iso);
-  const month = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const label = MONTHS[month];
-  if (!label || !Number.isInteger(day)) return String(iso);
-  return label + " " + String(day);
+  const raw = String(iso).trim();
+  const bare = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (bare) {
+    const label = MONTHS[Number(bare[2]) - 1];
+    const day = Number(bare[3]);
+    if (!label || !Number.isInteger(day)) return raw;
+    return label + " " + String(day);
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(raw)) {
+    const date = new Date(raw);
+    if (!Number.isNaN(date.getTime())) {
+      const label = MONTHS[date.getMonth()];
+      if (label) return label + " " + String(date.getDate());
+    }
+  }
+  return raw;
 }
 
 /**
@@ -193,38 +204,106 @@ export function formatSavedLabel(iso) {
   return "Saved " + formatShortDate(iso);
 }
 
-/** Display casing for known acronyms and mixed-case product names typed in lowercase. */
-const CHIP_CASING = new Map([
-  ["sre", "SRE"],
-  ["ai", "AI"],
-  ["ml", "ML"],
-  ["vp", "VP"],
-  ["ui", "UI"],
-  ["ux", "UX"],
-  ["qa", "QA"],
-  ["it", "IT"],
-  ["hr", "HR"],
-  ["api", "API"],
-  ["devops", "DevOps"],
-  ["ios", "iOS"],
-  ["saas", "SaaS"],
+/** Display casing for known acronyms and product names typed in lowercase. */
+const CHIP_CASING = new Map(
+  Object.entries({
+    sre: "SRE",
+    ai: "AI",
+    ml: "ML",
+    vp: "VP",
+    ui: "UI",
+    ux: "UX",
+    qa: "QA",
+    hr: "HR",
+    api: "API",
+    sdk: "SDK",
+    sql: "SQL",
+    aws: "AWS",
+    gcp: "GCP",
+    "ci/cd": "CI/CD",
+    devops: "DevOps",
+    ios: "iOS",
+    saas: "SaaS",
+    "node.js": "Node.js",
+    "next.js": "Next.js",
+    "vue.js": "Vue.js",
+    "react.js": "React.js",
+    nodejs: "Node.js",
+    javascript: "JavaScript",
+    typescript: "TypeScript",
+    github: "GitHub",
+    gitlab: "GitLab",
+    graphql: "GraphQL",
+    postgresql: "PostgreSQL",
+    mysql: "MySQL",
+    mongodb: "MongoDB",
+  }),
+);
+
+/** Small connecting words that stay lowercase inside a multi-word chip unless first or last. */
+const CHIP_MINOR_WORDS = new Set([
+  "of",
+  "and",
+  "or",
+  "the",
+  "in",
+  "to",
+  "for",
+  "by",
+  "at",
+  "on",
+  "with",
+  "a",
+  "an",
+  "as",
 ]);
 
 /**
- * Display-only capitalization for Titles and Never chips. Strips word:/stem: prefixes,
- * capitalizes words typed entirely in lowercase, keeps known acronyms uppercase, and
- * leaves any word that already has an uppercase letter (SRE, DevOps, iOS) unchanged.
- * The underlying profile file is never modified.
+ * @param {string} token
+ * @returns {string}
+ */
+function capitalizeChipToken(token) {
+  if (token !== token.toLowerCase()) return token;
+  const known = CHIP_CASING.get(token);
+  if (known) return known;
+  // Hyphenated words capitalize each part: full-stack -> Full-Stack.
+  if (token.includes("-")) {
+    return token
+      .split("-")
+      .map((part) => (part ? capitalizeChipToken(part) : part))
+      .join("-");
+  }
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+/**
+ * Display-only capitalization for Titles, Never, and company chips. Strips
+ * word:/stem: prefixes, capitalizes words typed entirely in lowercase, keeps
+ * known acronyms and product names (SRE, DevOps, Node.js, GitHub), keeps small
+ * connecting words lowercase inside a phrase, and leaves words that already
+ * have an uppercase letter unchanged. A standalone "it" chip reads "IT"; "it"
+ * inside a phrase stays a normal word. The underlying profile file is never modified.
  * @param {string} keyword
  * @returns {string}
  */
 export function formatChipLabel(keyword) {
-  return cleanKeyword(keyword).replace(/[\p{L}\p{N}][\p{L}\p{N}'’]*/gu, (word) => {
-    if (word !== word.toLowerCase()) return word;
-    const known = CHIP_CASING.get(word);
-    if (known) return known;
-    return word.charAt(0).toUpperCase() + word.slice(1);
-  });
+  const cleaned = cleanKeyword(keyword).trim();
+  if (!cleaned) return "";
+  // Tokens keep dotted names (node.js) and slash pairs (ci/cd) together.
+  const pieces = cleaned.split(/(\s+)/);
+  const tokenCount = pieces.filter((piece) => piece.trim() !== "").length;
+  let index = -1;
+  return pieces
+    .map((piece) => {
+      if (piece.trim() === "") return piece;
+      index += 1;
+      const lower = piece.toLowerCase();
+      if (tokenCount === 1 && lower === "it") return "IT";
+      const isEdge = index === 0 || index === tokenCount - 1;
+      if (!isEdge && piece === lower && CHIP_MINOR_WORDS.has(lower)) return piece;
+      return capitalizeChipToken(piece);
+    })
+    .join("");
 }
 
 /**

@@ -26,6 +26,8 @@
 .tg-toast {
   margin: 0;
   padding: 10px 14px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 500;

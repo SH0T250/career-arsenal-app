@@ -143,7 +143,18 @@ test.describe("Targeting page", () => {
       await expect(page.locator(".tg-kv")).toContainText("$145k - $180k");
       await expect(page.locator(".tg-kv")).toContainText("Remote US");
       await expect(page.locator(".tg-kv")).toContainText("1 of 2");
-      await expect(page.locator(".tg-rules-host")).toContainText("How postings are graded");
+      await expect(page.locator(".tg-rules-host")).toContainText("How Postings Are Graded");
+      await expect(page.locator("#tg-editor-title")).toHaveText("Parameter Editor");
+      await expect(page.locator(".tg-pill-tab")).toHaveText(["Profile", "Triage Brief", "Portals"]);
+      await expect(page.locator(".tg-kv")).toContainText("Comp Target");
+      await expect(page.locator(".tg-kv")).toContainText("Active Search Queries");
+      await expect(page.locator(".tg-kv")).toContainText("Active Company Boards");
+      await expect(page.locator("#tg-reset-btn")).toHaveText("Reset Live Files to Active Preset");
+      await expect(page.locator("#tg-preset-name")).toHaveAttribute(
+        "placeholder",
+        "New preset name",
+      );
+      await expect(page.locator(".tg-page")).not.toContainText("_profile.md)");
       await expect(page.locator(".tg-rules-host")).toContainText("Career Track");
       await expect(page.locator(".tg-rules-host")).toContainText("Core Engineering");
       await expect(page.locator(".tg-rules-host")).toContainText("Target Archetypes");
@@ -158,8 +169,8 @@ test.describe("Targeting page", () => {
       const editor = page.locator("#tg-editor-input");
       await expect(editor).toHaveValue(/Platform Track Profile/);
       await editor.fill("# Data Track Profile\nFocus on analytics pipelines.\n");
-      await page.click('button:has-text("Save file")');
-      await expect(page.locator(".tg-toast")).toContainText("Saved modes/_profile.md.");
+      await page.click('button:has-text("Save File")');
+      await expect(page.locator(".tg-toast")).toContainText("Saved the Profile file.");
 
       await page.fill("#tg-preset-name", "Data Track");
       await page.click("#tg-save-form button[type=submit]");
@@ -270,8 +281,8 @@ test.describe("Targeting page", () => {
           res.request().method() === "GET" &&
           res.status() === 200,
       );
-      await pageB.click('button:has-text("Save file")');
-      await expect(pageB.locator(".tg-toast")).toContainText("Saved modes/_brief.md.");
+      await pageB.click('button:has-text("Save File")');
+      await expect(pageB.locator(".tg-toast")).toContainText("Saved the Triage Brief file.");
       await sseReloadA;
       await expect(pageA.locator("#tg-reset-btn")).toBeEnabled();
 
@@ -304,11 +315,11 @@ test.describe("Targeting page", () => {
       await pageA.locator("#tg-editor-input").fill("# Tab A Profile v2\n");
 
       await pageB.locator("#tg-editor-input").fill("# Tab B Brief v2\n");
-      await pageB.click('button:has-text("Save file")');
-      await expect(pageB.locator(".tg-toast")).toContainText("Saved modes/_brief.md.");
+      await pageB.click('button:has-text("Save File")');
+      await expect(pageB.locator(".tg-toast")).toContainText("Saved the Triage Brief file.");
 
-      await pageA.click('button:has-text("Save file")');
-      await expect(pageA.locator(".tg-toast")).toContainText("Saved modes/_profile.md.");
+      await pageA.click('button:has-text("Save File")');
+      await expect(pageA.locator(".tg-toast")).toContainText("Saved the Profile file.");
 
       pageA.once("dialog", (dialog) => dialog.accept());
       await pageA.click("#tg-reset-btn");

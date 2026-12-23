@@ -4,6 +4,7 @@ import {
   createParamsEditor,
   formatChipLabel,
   formatSavedLabel,
+  PARAM_FILES,
   formatByteSize,
   formatShortDate,
   utf8ByteLength,
@@ -102,6 +103,42 @@ describe("targeting display labels", () => {
     expect(formatChipLabel("iOS")).toBe("iOS");
     expect(formatChipLabel("SaaS")).toBe("SaaS");
     expect(formatChipLabel("SRE")).toBe("SRE");
+    expect(formatChipLabel("full-stack")).toBe("Full-Stack");
+  });
+});
+
+describe("targeting copy and local dates", () => {
+  it("uses clean Title Case tab labels with no file names or underscores", () => {
+    expect(PARAM_FILES.map((item) => item.label)).toEqual(["Profile", "Triage Brief", "Portals"]);
+    for (const item of PARAM_FILES) {
+      expect(item.label).not.toMatch(/[_.]/);
+    }
+  });
+
+  it("shows full timestamps in local time and keeps bare dates unchanged", () => {
+    const local = new Date(2026, 11, 22, 20, 30);
+    expect(formatShortDate(local.toISOString())).toBe("Dec 22");
+    expect(formatSavedLabel(local.toISOString())).toBe("Saved Dec 22");
+    expect(formatShortDate("2026-12-23")).toBe("Dec 23");
+    expect(formatShortDate("2026-01-01")).toBe("Jan 1");
+  });
+
+  it("keeps small connecting words lowercase and formats tech names in chips", () => {
+    expect(formatChipLabel("head of engineering")).toBe("Head of Engineering");
+    expect(formatChipLabel("research and development")).toBe("Research and Development");
+    expect(formatChipLabel("of counsel")).toBe("Of Counsel");
+    expect(formatChipLabel("node.js")).toBe("Node.js");
+    expect(formatChipLabel("next.js developer")).toBe("Next.js Developer");
+    expect(formatChipLabel("javascript")).toBe("JavaScript");
+    expect(formatChipLabel("typescript")).toBe("TypeScript");
+    expect(formatChipLabel("github")).toBe("GitHub");
+    expect(formatChipLabel("graphql")).toBe("GraphQL");
+    expect(formatChipLabel("postgresql")).toBe("PostgreSQL");
+    expect(formatChipLabel("aws")).toBe("AWS");
+    expect(formatChipLabel("ci/cd")).toBe("CI/CD");
+    expect(formatChipLabel("sql")).toBe("SQL");
+    expect(formatChipLabel("it")).toBe("IT");
+    expect(formatChipLabel("ship it")).toBe("Ship It");
     expect(formatChipLabel("full-stack")).toBe("Full-Stack");
   });
 });

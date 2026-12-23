@@ -299,7 +299,7 @@ export function mountTargeting(doc) {
           cache: "no-store",
         });
         if (!res.ok) {
-          const info = await readErrorInfo(res, "Could not load " + name + ".");
+          const info = await readErrorInfo(res, "Could not load the " + fileLabel(name) + " file.");
           editorLoadError = info.message;
           return null;
         }
@@ -327,7 +327,7 @@ export function mountTargeting(doc) {
           liveRevision: json.liveRevision,
         };
       } catch {
-        editorLoadError = "Could not reach the server to load " + name + ".";
+        editorLoadError = "Could not reach the server to load the " + fileLabel(name) + " file.";
         return null;
       } finally {
         editorLoading = false;
@@ -335,6 +335,13 @@ export function mountTargeting(doc) {
     },
     confirm: (message) => win.confirm(message),
   });
+
+  /** Friendly label for an allow-listed targeting file, for messages. */
+  /** @param {string} name */
+  function fileLabel(name) {
+    const meta = PARAM_FILES.find((item) => item.name === name);
+    return meta ? meta.label : name;
+  }
 
   /** @param {string} name */
   function tabIdFor(name) {
@@ -345,13 +352,13 @@ export function mountTargeting(doc) {
     editorHost.replaceChildren();
     const panelH = el(doc, "div", "tg-panel-h");
     const hLeft = el(doc, "div");
-    const hTitle = el(doc, "h2", "", "Parameter editor");
+    const hTitle = el(doc, "h2", "", "Parameter Editor");
     hTitle.id = "tg-editor-title";
     const hDesc = el(
       doc,
       "p",
       "",
-      "Edit the three targeting files directly. Saving updates the live workspace; use Save Current as Preset to snapshot your changes.",
+      "Edit the three targeting files directly. Click Save File to update the live workspace, then use Save Current as Preset to save a snapshot.",
     );
     hLeft.append(hTitle, hDesc);
 
@@ -368,6 +375,7 @@ export function mountTargeting(doc) {
       btn.id = tabIdFor(meta.name);
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-controls", "tg-editor-panel");
+      btn.setAttribute("aria-label", meta.label + " (" + meta.name + ")");
       btn.dataset.file = meta.name;
       const selected = meta.name === selectedFile;
       btn.setAttribute("aria-selected", selected ? "true" : "false");
@@ -413,16 +421,16 @@ export function mountTargeting(doc) {
     editorMetaEl = el(doc, "span", "tg-editor-meta");
     const actions = el(doc, "div", "tg-editor-actions");
 
-    const reloadBtn = el(doc, "button", "tg-btn", "Reload file");
+    const reloadBtn = el(doc, "button", "tg-btn", "Reload File");
     reloadBtn.type = "button";
     reloadBtn.addEventListener("click", () => {
       if (isLocked()) return;
-      if (editor.dirty && !win.confirm("Discard unsaved edits and reload from disk?")) return;
+      if (editor.dirty && !win.confirm("Discard your unsaved edits and reload this file?")) return;
       void openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true });
     });
     editorReloadBtn = reloadBtn;
 
-    const saveBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save file");
+    const saveBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save File");
     saveBtn.type = "button";
     saveBtn.addEventListener("click", () => {
       void saveCurrentFile();
@@ -477,7 +485,7 @@ export function mountTargeting(doc) {
     }
     if (editorSaveBtn) {
       editorSaveBtn.disabled = editorLoading || locked || target === null || overCap;
-      editorSaveBtn.textContent = editorSaving ? "Saving..." : "Save file";
+      editorSaveBtn.textContent = editorSaving ? "Saving..." : "Save File";
     }
     if (editorReloadBtn) {
       editorReloadBtn.disabled = editorLoading || locked;
@@ -487,13 +495,13 @@ export function mountTargeting(doc) {
         editorStateBadge.textContent = "Loading";
         editorStateBadge.className = "tg-chip tg-chip-muted";
       } else if (target === null) {
-        editorStateBadge.textContent = "Load failed";
+        editorStateBadge.textContent = "Load Failed";
         editorStateBadge.className = "tg-chip tg-chip-danger";
       } else if (overCap) {
-        editorStateBadge.textContent = "Over 500 KB cap";
+        editorStateBadge.textContent = "Over 500 KB Limit";
         editorStateBadge.className = "tg-chip tg-chip-danger";
       } else if (editor.dirty) {
-        editorStateBadge.textContent = "Unsaved edits";
+        editorStateBadge.textContent = "Unsaved Edits";
         editorStateBadge.className = "tg-chip tg-chip-warn";
       } else {
         editorStateBadge.textContent = "Saved";
@@ -548,7 +556,7 @@ export function mountTargeting(doc) {
     try {
       const baseline = editor.baseline;
       if (baseline === null) {
-        showToast("Reload " + target + " before saving.", false);
+        showToast("Reload the " + fileLabel(target) + " file before saving.", false);
         return false;
       }
       const res = await win.fetch("/api/presets/file", {
@@ -563,7 +571,7 @@ export function mountTargeting(doc) {
         }),
       });
       if (!res.ok) {
-        const info = await readErrorInfo(res, "Could not save " + target + ".");
+        const info = await readErrorInfo(res, "Could not save the " + fileLabel(target) + " file.");
         showToast(info.message, false);
         return false;
       }
@@ -583,11 +591,11 @@ export function mountTargeting(doc) {
         }
       }
       editor.markSaved();
-      showToast("Saved " + target + ".", true);
+      showToast("Saved the " + fileLabel(target) + " file.", true);
       await loadSummaryAndRules();
       return true;
     } catch {
-      showToast("Could not reach the server to save " + target + ".", false);
+      showToast("Could not reach the server to save the " + fileLabel(target) + " file.", false);
       return false;
     } finally {
       editorSaving = false;
@@ -613,7 +621,7 @@ export function mountTargeting(doc) {
     }
     if (editor.dirty) {
       const saveFirst = win.confirm(
-        "You have unsaved edits in the editor. Save the file first before snapshotting this preset?",
+        "You have unsaved edits in the editor. Save the file first, then save this preset?",
       );
       if (!saveFirst) return;
       const savedOk = await saveCurrentFile();
@@ -699,7 +707,7 @@ export function mountTargeting(doc) {
       showToast("Reload the Targeting page before switching presets.", false);
       return;
     }
-    if (editor.dirty && !win.confirm("Discard unsaved editor edits and switch preset?")) return;
+    if (editor.dirty && !win.confirm("Discard your unsaved edits and switch presets?")) return;
     busy = true;
     syncEditorChrome();
     renderSummary();
@@ -741,8 +749,8 @@ export function mountTargeting(doc) {
       return;
     }
     const promptMsg = editor.dirty
-      ? "Discard unsaved editor edits and reset the live targeting files back to the active preset?"
-      : "Reset the live targeting files back to the active preset?";
+      ? "Discard your unsaved edits and reset the live files to the active preset?"
+      : "Reset the live files to the active preset?";
     if (!win.confirm(promptMsg)) return;
     busy = true;
     syncEditorChrome();
@@ -831,11 +839,11 @@ export function mountTargeting(doc) {
     if (!params) kv.hidden = true;
     /** @type {[string, string][]} */
     const rows = [
-      ["Comp target", params?.comp ?? "Not set"],
+      ["Comp Target", params?.comp ?? "Not set"],
       ["Location", params?.location ?? "Not set"],
-      ["Search queries on", params ? fmt(params.queriesEnabled) : "Unavailable"],
+      ["Active Search Queries", params ? fmt(params.queriesEnabled) : "Unavailable"],
       [
-        "Company boards on",
+        "Active Company Boards",
         params ? fmt(params.boardsEnabled) + " of " + fmt(params.boardsTotal) : "Unavailable",
       ],
     ];
@@ -882,7 +890,7 @@ export function mountTargeting(doc) {
           activeChip.dataset.focusKey = "preset-active:" + item.slug;
           li.append(activeChip);
         } else {
-          const switchBtn = el(doc, "button", "tg-btn tg-btn-sm", "Switch to this");
+          const switchBtn = el(doc, "button", "tg-btn tg-btn-sm", "Switch to This");
           switchBtn.type = "button";
           switchBtn.disabled = locked;
           switchBtn.dataset.presetSwitch = item.slug;
@@ -912,7 +920,7 @@ export function mountTargeting(doc) {
     nameInput.id = "tg-preset-name";
     nameInput.name = "pname";
     nameInput.type = "text";
-    nameInput.placeholder = "Name for a new preset";
+    nameInput.placeholder = "New preset name";
     nameInput.maxLength = 60;
     nameInput.required = true;
     nameInput.autocomplete = "off";
@@ -934,12 +942,7 @@ export function mountTargeting(doc) {
     });
     rightPanel.append(form);
 
-    const resetBtn = el(
-      doc,
-      "button",
-      "tg-linkish",
-      "Undo edits: reset the live files to the active preset",
-    );
+    const resetBtn = el(doc, "button", "tg-linkish", "Reset Live Files to Active Preset");
     resetBtn.type = "button";
     resetBtn.id = "tg-reset-btn";
     resetBtn.disabled = locked || !data.active;
@@ -981,7 +984,7 @@ export function mountTargeting(doc) {
         doc,
         "div",
         "tg-sel-sub",
-        "Search queries on (" + (params ? fmt(params.queries.length) : "Unavailable") + ")",
+        "Active search queries (" + (params ? fmt(params.queries.length) : "Unavailable") + ")",
       ),
     );
     const queryChips = el(doc, "div", "tg-chips");
@@ -1034,14 +1037,14 @@ export function mountTargeting(doc) {
     }
 
     const data = rulesData;
-    const heading = el(doc, "h2", "tg-rules-h", "How postings are graded");
+    const heading = el(doc, "h2", "tg-rules-h", "How Postings Are Graded");
     rulesHost.append(heading);
 
     const twoCol = el(doc, "div", "tg-two-col");
 
     // Left: AI sort lanes
     const lanesPanel = el(doc, "section", "tg-panel tg-pad");
-    lanesPanel.append(el(doc, "div", "tg-sel-sub", "AI sort lanes"));
+    lanesPanel.append(el(doc, "div", "tg-sel-sub", "AI Sort Lanes"));
     const lanesList = el(doc, "ul", "tg-lanes-list");
     for (const lane of data.lanes) {
       const li = el(doc, "li");
@@ -1105,21 +1108,14 @@ export function mountTargeting(doc) {
           sec.append(el(doc, "div", "tg-sel-sub tg-mt-sm", "Always, by company"));
           const chips = el(doc, "div", "tg-chips");
           for (const kw of pf.company_keywords) {
-            chips.append(el(doc, "span", "tg-chip tg-chip-ghost", kw));
+            chips.append(el(doc, "span", "tg-chip tg-chip-ghost", formatChipLabel(kw)));
           }
           sec.append(chips);
         }
         profilesPanel.append(sec);
       }
     } else {
-      profilesPanel.append(
-        el(
-          doc,
-          "p",
-          "tg-empty-inline",
-          "No search profiles configured yet. Add config/search-profiles.yml to group roles by title or company.",
-        ),
-      );
+      profilesPanel.append(el(doc, "p", "tg-empty-inline", "No search profiles configured yet."));
     }
 
     twoCol.append(lanesPanel, profilesPanel);
@@ -1132,7 +1128,7 @@ export function mountTargeting(doc) {
         doc,
         "div",
         "tg-sel-sub",
-        "Triage brief of the active preset (what role evaluations and triage passes follow)",
+        "Triage Brief of the Active Preset (What Role Evaluations and Triage Passes Follow)",
       ),
     );
     if (data.brief.length > 0) {
@@ -1154,7 +1150,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-empty-inline",
-          "No scoring sections found in modes/_brief.md yet. Add ## headings like Target Archetypes or Comp Strategy in the editor above.",
+          "No scoring sections found in the Triage Brief yet. Add headings like Target Archetypes or Comp Strategy in the editor above.",
         ),
       );
     }
@@ -1248,7 +1244,7 @@ export function mountTargeting(doc) {
     },
     canLeave: () => {
       if (!editor.dirty) return true;
-      return win.confirm("Discard unsaved edits to the current targeting file?");
+      return win.confirm("Discard your unsaved edits to the current targeting file?");
     },
   };
 }
