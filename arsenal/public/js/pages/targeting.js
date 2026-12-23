@@ -263,8 +263,9 @@ export function mountTargeting(doc) {
 
   /**
    * Live-file revision explicitly reviewed by the user in this tab. Background SSE
-   * refreshes and file saves that observe outside changes to another file never advance
-   * this value, so reset, switch, and preset save stay bound to what the user reviewed.
+   * refreshes, ordinary file-tab switches, and file saves that observe outside changes
+   * to another file never advance this value, so reset, switch, and preset save stay
+   * bound to what the user explicitly loaded or reloaded.
    */
   /** @type {string | null} */
   let reviewedLiveRevision = null;
@@ -416,7 +417,7 @@ export function mountTargeting(doc) {
     reloadBtn.addEventListener("click", () => {
       if (isLocked()) return;
       if (editor.dirty && !win.confirm("Discard unsaved edits and reload from disk?")) return;
-      void openFileInEditor(selectedFile, { force: true });
+      void openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true });
     });
     editorReloadBtn = reloadBtn;
 
@@ -506,7 +507,7 @@ export function mountTargeting(doc) {
 
   /**
    * @param {ParamFileName} name
-   * @param {{ force?: boolean, background?: boolean }} [options]
+   * @param {{ force?: boolean, syncReviewedRevision?: boolean }} [options]
    */
   async function openFileInEditor(name, options = {}) {
     const outcome = await editor.switchTo(name, options);
@@ -518,7 +519,7 @@ export function mountTargeting(doc) {
       return;
     }
     selectedFile = name;
-    if (!options.background) {
+    if (options.syncReviewedRevision) {
       const baseline = editor.baseline;
       reviewedLiveRevision =
         baseline && typeof baseline.liveRevision === "string" ? baseline.liveRevision : null;
@@ -715,7 +716,10 @@ export function mountTargeting(doc) {
       }
       showToast('Switched to preset "' + displayName + '".', true);
       // Run mandatory editor reload independently of cancellable summary refreshes.
-      await Promise.all([loadSummaryAndRules(), openFileInEditor(selectedFile, { force: true })]);
+      await Promise.all([
+        loadSummaryAndRules(),
+        openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true }),
+      ]);
     } catch {
       showToast("Could not reach the server to switch preset.", false);
     } finally {
@@ -755,7 +759,10 @@ export function mountTargeting(doc) {
         return;
       }
       showToast("Reset live files to the active preset.", true);
-      await Promise.all([loadSummaryAndRules(), openFileInEditor(selectedFile, { force: true })]);
+      await Promise.all([
+        loadSummaryAndRules(),
+        openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true }),
+      ]);
     } catch {
       showToast("Could not reach the server to reset preset.", false);
     } finally {
@@ -1222,7 +1229,7 @@ export function mountTargeting(doc) {
   renderSummary();
   renderRules();
   void loadSummaryAndRules();
-  void openFileInEditor(selectedFile, { force: true });
+  void openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true });
 
   return {
     element: root,
@@ -1230,7 +1237,7 @@ export function mountTargeting(doc) {
       void loadSummaryAndRules();
       // Never let a live refresh cancel a file load the user explicitly requested.
       if (!editor.dirty && !isLocked() && !editorLoading && doc.activeElement !== editorTextarea) {
-        void openFileInEditor(selectedFile, { force: true, background: true });
+        void openFileInEditor(selectedFile, { force: true });
       }
     },
     destroy: () => {

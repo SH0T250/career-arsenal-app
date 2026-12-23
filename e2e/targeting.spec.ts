@@ -259,15 +259,31 @@ test.describe("Targeting page", () => {
       await expect(pageB.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
 
       // Case 1 (H1): Tab A is clean and unfocused on _profile.md; Tab B edits _brief.md.
-      // Background SSE refresh in Tab A must NOT advance Tab A's reset baseline.
+      // Wait deterministically for Tab A's SSE-triggered file reload to finish, then confirm
+      // Reset still returns 409.
       await pageB.click('button[data-file="modes/_brief.md"]');
       await expect(pageB.locator("#tg-editor-input")).toHaveValue(/Target Archetypes/);
       await pageB.locator("#tg-editor-input").fill("# Tab B Brief v1\n");
+      const sseReloadA = pageA.waitForResponse(
+        (res) =>
+          res.url().includes("/api/presets/file?name=") &&
+          res.request().method() === "GET" &&
+          res.status() === 200,
+      );
       await pageB.click('button:has-text("Save file")');
       await expect(pageB.locator(".tg-toast")).toContainText("Saved modes/_brief.md.");
+      await sseReloadA;
+      await expect(pageA.locator("#tg-reset-btn")).toBeEnabled();
 
-      // Give SSE refresh a moment to settle in Tab A, then attempt Reset in Tab A.
-      await pageA.waitForTimeout(400);
+      pageA.once("dialog", (dialog) => dialog.accept());
+      await pageA.click("#tg-reset-btn");
+      await expect(pageA.locator(".tg-toast")).toContainText("changed");
+
+      // Case 1b: Switching editor tabs in Tab A (to portals.yml) must also NOT advance
+      // Tab A's reviewed baseline over Tab B's unseen _brief.md edit.
+      await pageA.click('button[data-file="portals.yml"]');
+      await expect(pageA.locator("#tg-editor-input")).toHaveValue(/Platform Remote/);
+      await expect(pageA.locator("#tg-reset-btn")).toBeEnabled();
       pageA.once("dialog", (dialog) => dialog.accept());
       await pageA.click("#tg-reset-btn");
       await expect(pageA.locator(".tg-toast")).toContainText("changed");
@@ -281,6 +297,8 @@ test.describe("Targeting page", () => {
       // Case 2 (M1): Reload Tab A so it reviews v1, dirty _profile.md in Tab A,
       // save _brief.md v2 in Tab B, then save _profile.md in Tab A.
       // Tab A's file save must succeed without adopting Tab B's _brief.md v2 for Reset.
+      await pageA.click('button[data-file="modes/_profile.md"]');
+      await expect(pageA.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
       await pageA.click('button:has-text("Reload")');
       await expect(pageA.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
       await pageA.locator("#tg-editor-input").fill("# Tab A Profile v2\n");
