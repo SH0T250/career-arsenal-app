@@ -235,7 +235,7 @@ test("mobile 390px bottom dock and Job leads page render with zero horizontal ov
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${srv.url}/#leads`);
     await expect(page.getByRole("heading", { level: 1, name: "Job Leads" })).toBeVisible();
-    await expect(page.locator(".rail-link")).toHaveCount(10);
+    await expect(page.locator(".rail-link")).toHaveCount(11);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );

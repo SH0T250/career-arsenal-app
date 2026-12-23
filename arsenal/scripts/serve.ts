@@ -388,6 +388,11 @@ const server = await startServer({
       dataRoot: config.dataRoot,
       liveHub,
     },
+    learn: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
