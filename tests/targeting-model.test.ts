@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   cleanKeyword,
   createParamsEditor,
+  formatChipLabel,
+  formatSavedLabel,
   formatByteSize,
   formatShortDate,
   utf8ByteLength,
@@ -72,5 +74,34 @@ describe("targeting-model formatters", () => {
     expect(utf8ByteLength("abc")).toBe(3);
     expect(formatByteSize(512)).toBe("512 B");
     expect(formatByteSize(500_000)).toBe("500.0 KB");
+  });
+});
+
+describe("targeting display labels", () => {
+  it("capitalizes Saved before the preset date and keeps Not saved when missing", () => {
+    expect(formatSavedLabel("2026-12-22T09:00:00Z")).toBe("Saved Dec 22");
+    expect(formatSavedLabel("2026-12-23")).toBe("Saved Dec 23");
+    expect(formatSavedLabel("")).toBe("Not saved");
+    expect(formatSavedLabel(null)).toBe("Not saved");
+  });
+
+  it("capitalizes lowercase chip words for display and preserves acronyms and mixed case", () => {
+    expect(formatChipLabel("platform")).toBe("Platform");
+    expect(formatChipLabel("stem:infra")).toBe("Infra");
+    expect(formatChipLabel("word:reliability")).toBe("Reliability");
+    expect(formatChipLabel("intern")).toBe("Intern");
+    expect(formatChipLabel("junior")).toBe("Junior");
+    expect(formatChipLabel("staff platform engineer")).toBe("Staff Platform Engineer");
+    expect(formatChipLabel("sre")).toBe("SRE");
+    expect(formatChipLabel("ai")).toBe("AI");
+    expect(formatChipLabel("vp")).toBe("VP");
+    expect(formatChipLabel("devops")).toBe("DevOps");
+    expect(formatChipLabel("ios")).toBe("iOS");
+    expect(formatChipLabel("saas")).toBe("SaaS");
+    expect(formatChipLabel("DevOps")).toBe("DevOps");
+    expect(formatChipLabel("iOS")).toBe("iOS");
+    expect(formatChipLabel("SaaS")).toBe("SaaS");
+    expect(formatChipLabel("SRE")).toBe("SRE");
+    expect(formatChipLabel("full-stack")).toBe("Full-Stack");
   });
 });

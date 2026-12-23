@@ -184,6 +184,50 @@ export function cleanKeyword(keyword) {
 }
 
 /**
+ * Formats a preset's saved date for the Presets list (for example, "Saved Dec 23").
+ * @param {string | null | undefined} iso
+ * @returns {string}
+ */
+export function formatSavedLabel(iso) {
+  if (!iso) return "Not saved";
+  return "Saved " + formatShortDate(iso);
+}
+
+/** Display casing for known acronyms and mixed-case product names typed in lowercase. */
+const CHIP_CASING = new Map([
+  ["sre", "SRE"],
+  ["ai", "AI"],
+  ["ml", "ML"],
+  ["vp", "VP"],
+  ["ui", "UI"],
+  ["ux", "UX"],
+  ["qa", "QA"],
+  ["it", "IT"],
+  ["hr", "HR"],
+  ["api", "API"],
+  ["devops", "DevOps"],
+  ["ios", "iOS"],
+  ["saas", "SaaS"],
+]);
+
+/**
+ * Display-only capitalization for Titles and Never chips. Strips word:/stem: prefixes,
+ * capitalizes words typed entirely in lowercase, keeps known acronyms uppercase, and
+ * leaves any word that already has an uppercase letter (SRE, DevOps, iOS) unchanged.
+ * The underlying profile file is never modified.
+ * @param {string} keyword
+ * @returns {string}
+ */
+export function formatChipLabel(keyword) {
+  return cleanKeyword(keyword).replace(/[\p{L}\p{N}][\p{L}\p{N}'’]*/gu, (word) => {
+    if (word !== word.toLowerCase()) return word;
+    const known = CHIP_CASING.get(word);
+    if (known) return known;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  });
+}
+
+/**
  * UTF-8 byte count for a string, matching the server's 500,000-byte cap.
  * @param {string} text
  * @returns {number}

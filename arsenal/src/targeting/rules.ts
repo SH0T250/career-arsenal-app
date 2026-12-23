@@ -155,13 +155,13 @@ export function aiSortLanes(): AiSortLane[] {
   return [
     {
       id: "career_track",
-      label: "Career track",
+      label: "Career Track",
       description:
         "Roles matching your target brief, seniority, and location policy. Filterable in Job Leads.",
     },
     {
       id: "off_target",
-      label: "Off target",
+      label: "Off Target",
       description:
         "Roles outside your target scope, seniority band, or hard dealbreakers. Filterable in Job Leads.",
     },

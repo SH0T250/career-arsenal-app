@@ -7,9 +7,10 @@
  */
 
 import {
-  cleanKeyword,
   createParamsEditor,
   formatByteSize,
+  formatChipLabel,
+  formatSavedLabel,
   formatShortDate,
   MAX_PARAM_FILE_BYTES,
   PARAM_FILES,
@@ -350,7 +351,7 @@ export function mountTargeting(doc) {
       doc,
       "p",
       "",
-      "Edit the three targeting files directly. Saving updates the live workspace; use Save current as preset to snapshot your changes.",
+      "Edit the three targeting files directly. Saving updates the live workspace; use Save Current as Preset to snapshot your changes.",
     );
     hLeft.append(hTitle, hDesc);
 
@@ -873,7 +874,7 @@ export function mountTargeting(doc) {
         const li = el(doc, "li");
         const info = el(doc, "div", "tg-preset-info");
         info.append(el(doc, "b", "", item.name));
-        info.append(el(doc, "small", "", "saved " + formatShortDate(item.saved)));
+        info.append(el(doc, "small", "", formatSavedLabel(item.saved)));
         li.append(info);
         if (item.slug === data.active) {
           const activeChip = el(doc, "span", "tg-chip tg-chip-acc", "Active");
@@ -922,7 +923,7 @@ export function mountTargeting(doc) {
       presetNameDraft = nameInput.value;
     });
 
-    const savePresetBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save current as preset");
+    const savePresetBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save Current as Preset");
     savePresetBtn.type = "submit";
     savePresetBtn.disabled = locked;
     savePresetBtn.dataset.focusKey = "preset-save-btn";
@@ -1078,7 +1079,7 @@ export function mountTargeting(doc) {
           sec.append(el(doc, "div", "tg-sel-sub", "Titles"));
           const chips = el(doc, "div", "tg-chips");
           for (const kw of pf.title_keywords.slice(0, 40)) {
-            chips.append(el(doc, "span", "tg-chip tg-chip-ghost", cleanKeyword(kw)));
+            chips.append(el(doc, "span", "tg-chip tg-chip-ghost", formatChipLabel(kw)));
           }
           if (pf.title_keywords.length > 40) {
             chips.append(
@@ -1086,7 +1087,7 @@ export function mountTargeting(doc) {
                 doc,
                 "span",
                 "tg-chip tg-chip-ghost",
-                "+" + String(pf.title_keywords.length - 40) + " more",
+                "+" + String(pf.title_keywords.length - 40) + " More",
               ),
             );
           }
@@ -1096,7 +1097,7 @@ export function mountTargeting(doc) {
           sec.append(el(doc, "div", "tg-sel-sub tg-mt-sm", "Never"));
           const chips = el(doc, "div", "tg-chips");
           for (const kw of pf.title_exclude) {
-            chips.append(el(doc, "span", "tg-chip tg-chip-no", cleanKeyword(kw)));
+            chips.append(el(doc, "span", "tg-chip tg-chip-no", formatChipLabel(kw)));
           }
           sec.append(chips);
         }

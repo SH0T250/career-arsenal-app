@@ -144,7 +144,7 @@ test.describe("Targeting page", () => {
       await expect(page.locator(".tg-kv")).toContainText("Remote US");
       await expect(page.locator(".tg-kv")).toContainText("1 of 2");
       await expect(page.locator(".tg-rules-host")).toContainText("How postings are graded");
-      await expect(page.locator(".tg-rules-host")).toContainText("Career track");
+      await expect(page.locator(".tg-rules-host")).toContainText("Career Track");
       await expect(page.locator(".tg-rules-host")).toContainText("Core Engineering");
       await expect(page.locator(".tg-rules-host")).toContainText("Target Archetypes");
 
