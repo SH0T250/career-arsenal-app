@@ -237,4 +237,73 @@ test.describe("Targeting page", () => {
       await srv.close();
     }
   });
+
+  test("two-tab guard blocks reset after background refresh or unrelated file save", async ({
+    browser,
+  }) => {
+    const srv = await startIsolatedTargetingServer(true);
+    const ctxA = await browser.newContext();
+    const ctxB = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+    try {
+      await pageA.goto(`${srv.url}/#targeting`);
+      await expect(pageA.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
+
+      // Save an initial preset so Reset is enabled in both tabs.
+      await pageA.fill("#tg-preset-name", "Baseline Track");
+      await pageA.click("#tg-save-form button[type=submit]");
+      await expect(pageA.locator(".tg-big")).toHaveText("Baseline Track");
+
+      await pageB.goto(`${srv.url}/#targeting`);
+      await expect(pageB.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
+
+      // Case 1 (H1): Tab A is clean and unfocused on _profile.md; Tab B edits _brief.md.
+      // Background SSE refresh in Tab A must NOT advance Tab A's reset baseline.
+      await pageB.click('button[data-file="modes/_brief.md"]');
+      await expect(pageB.locator("#tg-editor-input")).toHaveValue(/Target Archetypes/);
+      await pageB.locator("#tg-editor-input").fill("# Tab B Brief v1\n");
+      await pageB.click('button:has-text("Save file")');
+      await expect(pageB.locator(".tg-toast")).toContainText("Saved modes/_brief.md.");
+
+      // Give SSE refresh a moment to settle in Tab A, then attempt Reset in Tab A.
+      await pageA.waitForTimeout(400);
+      pageA.once("dialog", (dialog) => dialog.accept());
+      await pageA.click("#tg-reset-btn");
+      await expect(pageA.locator(".tg-toast")).toContainText("changed");
+
+      // Verify Tab B's _brief.md was NOT overwritten.
+      const check1 = await pageB.request.get(
+        `${srv.url}/api/presets/file?name=${encodeURIComponent("modes/_brief.md")}`,
+      );
+      expect(((await check1.json()) as { content: string }).content).toBe("# Tab B Brief v1\n");
+
+      // Case 2 (M1): Reload Tab A so it reviews v1, dirty _profile.md in Tab A,
+      // save _brief.md v2 in Tab B, then save _profile.md in Tab A.
+      // Tab A's file save must succeed without adopting Tab B's _brief.md v2 for Reset.
+      await pageA.click('button:has-text("Reload")');
+      await expect(pageA.locator("#tg-editor-input")).toHaveValue(/Platform Track Profile/);
+      await pageA.locator("#tg-editor-input").fill("# Tab A Profile v2\n");
+
+      await pageB.locator("#tg-editor-input").fill("# Tab B Brief v2\n");
+      await pageB.click('button:has-text("Save file")');
+      await expect(pageB.locator(".tg-toast")).toContainText("Saved modes/_brief.md.");
+
+      await pageA.click('button:has-text("Save file")');
+      await expect(pageA.locator(".tg-toast")).toContainText("Saved modes/_profile.md.");
+
+      pageA.once("dialog", (dialog) => dialog.accept());
+      await pageA.click("#tg-reset-btn");
+      await expect(pageA.locator(".tg-toast")).toContainText("changed");
+
+      const check2 = await pageB.request.get(
+        `${srv.url}/api/presets/file?name=${encodeURIComponent("modes/_brief.md")}`,
+      );
+      expect(((await check2.json()) as { content: string }).content).toBe("# Tab B Brief v2\n");
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+      await srv.close();
+    }
+  });
 });

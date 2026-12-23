@@ -199,6 +199,7 @@ export function targetingRoutes(options: TargetingRoutesOptions): Route[] {
           active: result.active,
           revision: result.revision,
           generation: result.generation,
+          previousLiveRevision: result.previousLiveRevision,
           liveRevision: result.liveRevision,
         }),
       );

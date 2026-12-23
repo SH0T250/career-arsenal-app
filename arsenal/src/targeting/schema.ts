@@ -98,6 +98,7 @@ export const paramFileWriteResponseSchema = z
     active: z.string().nullable(),
     revision: z.string().regex(/^[0-9a-f]{32}$/),
     generation: z.number().int().nonnegative(),
+    previousLiveRevision: z.string().regex(/^[0-9a-f]{32}$/),
     liveRevision: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();

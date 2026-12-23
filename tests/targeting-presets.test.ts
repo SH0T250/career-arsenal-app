@@ -879,4 +879,28 @@ describe("targeting Round 6 hardening", () => {
     await switchPreset(root, "preset-b");
     expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("B newer");
   });
+
+  it("refuses writeParamFile before touching disk when a sibling live file exceeds 500 KB", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Original profile", "utf8");
+    writeFileSync(join(root, "portals.yml"), "x".repeat(500_001), "utf8");
+
+    await expect(
+      writeParamFile(root, "modes/_profile.md", "Updated profile"),
+    ).rejects.toMatchObject({ status: 413, code: "file_too_large" });
+    expect(readFileSync(join(root, "modes", "_profile.md"), "utf8")).toBe("Original profile");
+  });
+
+  it("returns previousLiveRevision matching the pre-write live files on writeParamFile", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "Profile v1", "utf8");
+    writeFileSync(join(root, "modes", "_brief.md"), "Brief v1", "utf8");
+    const before = await readParamFile(root, "modes/_profile.md");
+    const saved = await writeParamFile(root, "modes/_profile.md", "Profile v2");
+    const after = await readParamFile(root, "modes/_profile.md");
+
+    expect(saved.previousLiveRevision).toBe(before.liveRevision);
+    expect(saved.liveRevision).toBe(after.liveRevision);
+    expect(saved.liveRevision).not.toBe(saved.previousLiveRevision);
+  });
 });

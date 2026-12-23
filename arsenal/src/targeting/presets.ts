@@ -1452,6 +1452,7 @@ export async function writeParamFile(
   active: string | null;
   revision: string;
   generation: number;
+  previousLiveRevision: string;
   liveRevision: string;
 }> {
   const bytes = Buffer.from(content, "utf8");
@@ -1505,6 +1506,13 @@ export async function writeParamFile(
           );
         }
       }
+      // Validate and hash all live files BEFORE writing, so an unreadable or oversized
+      // sibling file fails cleanly without leaving a partial write on disk.
+      const beforeLive = await readLiveFiles(dataRoot);
+      const previousLiveRevision = liveFilesRevision(beforeLive);
+      const afterLive: LiveBaseline = [...beforeLive];
+      const fileIndex = PRESET_FILES.indexOf(name);
+      if (fileIndex >= 0) afterLive[fileIndex] = bytes;
       const target = await assertSafeTargetPath(dataRoot, splitPresetFile(name));
       await atomicWriteBuffer(target, bytes);
       return {
@@ -1512,7 +1520,8 @@ export async function writeParamFile(
         active: manifest.active,
         revision: paramFileRevision(bytes),
         generation: manifest.generation,
-        liveRevision: liveFilesRevision(await readLiveFiles(dataRoot)),
+        previousLiveRevision,
+        liveRevision: liveFilesRevision(afterLive),
       };
     },
     options.engineDir !== undefined ? { engineDir: options.engineDir } : {},

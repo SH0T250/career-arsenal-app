@@ -262,13 +262,15 @@ export function mountTargeting(doc) {
   }
 
   /**
-   * Live-file revision of the files this page actually loaded into the editor. Background
-   * refreshes update the summary but never this value, so reset, switch, and save stay bound
-   * to the content the user reviewed.
+   * Live-file revision explicitly reviewed by the user in this tab. Background SSE
+   * refreshes and file saves that observe outside changes to another file never advance
+   * this value, so reset, switch, and preset save stay bound to what the user reviewed.
    */
+  /** @type {string | null} */
+  let reviewedLiveRevision = null;
+
   function shownLiveRevision() {
-    const baseline = editor.baseline;
-    return baseline && typeof baseline.liveRevision === "string" ? baseline.liveRevision : null;
+    return reviewedLiveRevision;
   }
 
   /** Snapshot revision of a listed preset, or null when it is not listed. */
@@ -289,6 +291,7 @@ export function mountTargeting(doc) {
       editorLoading = true;
       editorLoadError = null;
       syncEditorChrome();
+      renderSummary();
       try {
         const res = await win.fetch("/api/presets/file?name=" + encodeURIComponent(name), {
           cache: "no-store",
@@ -503,7 +506,7 @@ export function mountTargeting(doc) {
 
   /**
    * @param {ParamFileName} name
-   * @param {{ force?: boolean }} [options]
+   * @param {{ force?: boolean, background?: boolean }} [options]
    */
   async function openFileInEditor(name, options = {}) {
     const outcome = await editor.switchTo(name, options);
@@ -515,6 +518,11 @@ export function mountTargeting(doc) {
       return;
     }
     selectedFile = name;
+    if (!options.background) {
+      const baseline = editor.baseline;
+      reviewedLiveRevision =
+        baseline && typeof baseline.liveRevision === "string" ? baseline.liveRevision : null;
+    }
     if (editorTextarea) {
       editorTextarea.value = outcome.content ?? "";
     }
@@ -557,11 +565,20 @@ export function mountTargeting(doc) {
         showToast(info.message, false);
         return false;
       }
-      const saved = /** @type {{ revision?: unknown }} */ (await res.json().catch(() => null));
+      const saved =
+        /** @type {{ revision?: unknown, previousLiveRevision?: unknown, liveRevision?: unknown } | null} */
+        (await res.json().catch(() => null));
       if (saved && typeof saved.revision === "string") editor.setRevision(saved.revision);
-      const savedLive = /** @type {{ liveRevision?: unknown } | null} */ (saved);
-      if (savedLive && typeof savedLive.liveRevision === "string") {
-        editor.setLiveRevision(savedLive.liveRevision);
+      if (saved && typeof saved.liveRevision === "string") {
+        editor.setLiveRevision(saved.liveRevision);
+        // Only advance the destructive-action baseline when no sibling file changed
+        // externally between the user's reviewed baseline and this save.
+        if (
+          typeof saved.previousLiveRevision === "string" &&
+          saved.previousLiveRevision === reviewedLiveRevision
+        ) {
+          reviewedLiveRevision = saved.liveRevision;
+        }
       }
       editor.markSaved();
       showToast("Saved " + target + ".", true);
@@ -1213,7 +1230,7 @@ export function mountTargeting(doc) {
       void loadSummaryAndRules();
       // Never let a live refresh cancel a file load the user explicitly requested.
       if (!editor.dirty && !isLocked() && !editorLoading && doc.activeElement !== editorTextarea) {
-        void openFileInEditor(selectedFile, { force: true });
+        void openFileInEditor(selectedFile, { force: true, background: true });
       }
     },
     destroy: () => {
