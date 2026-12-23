@@ -383,6 +383,7 @@ describe("store actions, lookup precedence, and hide", () => {
       "Can you work in the US without the need for visa sponsorship?",
       "Are you authorized to work in the US without an employer's sponsorship?",
       "Are you authorized to work in the US without the need for employer sponsorship?",
+      "Are you authorized to work in the US without an employer\u2019s sponsorship?",
     ]) {
       expect(topicOf(q)?.id, q).toBe("work_auth");
     }

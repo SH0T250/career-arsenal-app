@@ -78,7 +78,7 @@ export const TOPICS: readonly TopicDefinition[] = [
   {
     id: "work_auth",
     label: "Legally authorized to work in the US",
-    re: /\bwithout\b(?:\s+(?!sponsorship\b)[\w'-]+){0,6}\s+(?:visa\s+)?sponsorship\b/i,
+    re: /\bwithout\b(?:\s+(?!sponsorship\b)[\w'\u2019-]+){0,6}\s+(?:visa\s+)?sponsorship\b/i,
     alias: true,
   },
   {
