@@ -523,7 +523,6 @@ export function mountEditMode(doc, options = {}) {
                 ? data.error
                 : `HTTP ${res.status}`;
         if (
-          res.status === 409 &&
           url === "/api/edit/undo" &&
           (errCode === "file_changed" ||
             errCode === "corrupt_file" ||
@@ -534,6 +533,13 @@ export function mountEditMode(doc, options = {}) {
             body && typeof body === "object" && typeof body.id === "string" ? body.id : null;
           blockedUndoId = sentId;
           setNotice(`Not saved: ${msg} Use Skip blocked change to undo older changes.`, "error");
+          renderDrawer(true);
+          return { ok: false, error: msg };
+        }
+        if (res.status === 409 && url === "/api/edit/undo" && errCode === "undo_conflict") {
+          // Another tab saved a newer edit; reload state so Undo targets the newest entry.
+          await loadEditState();
+          setNotice(`Not saved: ${msg}`, "error");
           renderDrawer(true);
           return { ok: false, error: msg };
         }
