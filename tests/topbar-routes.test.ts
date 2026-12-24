@@ -43,15 +43,17 @@ describe("topbar API routes", () => {
       join(dir, "config", "search-profiles.yml"),
       [
         "profiles:",
-        "  career:",
-        "    label: Career",
-        "    description: Primary search",
-        "  stack:",
-        "    label: Stack",
-        "    description: Excluded legacy profile",
-        "  coord:",
-        "    label: Coord + AI",
-        "    description: Coordinator and AI roles",
+        "  engineering:",
+        "    label: Engineering",
+        "    description: Primary technical search",
+        "    title_keywords:",
+        "      - Engineer",
+        "      - Manager",
+        "  operations:",
+        "    label: Operations",
+        "    description: Coordinator and operations roles",
+        "    title_keywords:",
+        "      - Coordinator",
       ].join("\n"),
       "utf8",
     );
@@ -62,7 +64,7 @@ describe("topbar API routes", () => {
 
     const now = new Date("2026-12-24T12:00:00.000Z");
 
-    // Seed one application in SQLite + FTS5
+    // Seed application in SQLite + FTS5
     db.prepare(
       `INSERT INTO applications (
         id, alias, num, line_no, date, company, via, role, location, url,
@@ -119,7 +121,7 @@ describe("topbar API routes", () => {
         meetingUrl: null,
         outcome: "scheduled",
         followUpDate: null,
-        notes: "Discuss scheduling and change orders",
+        notes: "Discuss scheduling and 100% accuracy",
       },
       { now: () => now },
     );
@@ -142,7 +144,7 @@ describe("topbar API routes", () => {
         senderName: "",
         messagePreview: "",
         postedDate: "2026-12-22",
-        notes: "Automation rollout team",
+        notes: "Decoy 1000 accuracy rollout team",
       },
       { now: () => now },
     );
@@ -156,7 +158,7 @@ describe("topbar API routes", () => {
     return { server, db, dir };
   }
 
-  it("GET /api/topbar returns real counts, latest scan, and Stack-free profiles", async () => {
+  it("GET /api/topbar returns real counts, latest scan, and configured profiles", async () => {
     const { server } = await setup();
     const res = await fetch(`${server.url}/api/topbar`);
     expect(res.status).toBe(200);
@@ -167,7 +169,7 @@ describe("topbar API routes", () => {
       upcomingInterviewsCount: number;
       nextInterview: { company: string; date: string } | null;
       lastScanAt: string | null;
-      profiles: { id: string; label: string }[];
+      profiles: { id: string; label: string; description: string }[];
     };
     expect(body.ok).toBe(true);
     expect(body.readyCount).toBe(1);
@@ -175,14 +177,17 @@ describe("topbar API routes", () => {
     expect(body.nextInterview?.company).toBe("Cedar Ridge Builders");
     expect(body.lastScanAt).toBe("2026-12-24T15:30:00.000Z");
     const ids = body.profiles.map((p) => p.id);
-    expect(ids).toEqual(["all", "career", "gigs", "coord"]);
-    expect(ids).not.toContain("stack");
+    expect(ids).toEqual(["all", "engineering", "operations"]);
+
+    const badTopbar = await fetch(`${server.url}/api/topbar?extra=1`);
+    expect(badTopbar.status).toBe(400);
   });
 
-  it("GET /api/search queries FTS5 applications, interviews, and job leads safely", async () => {
+  it("GET /api/search supports prefix FTS5, profile filtering, and literal LIKE escaping", async () => {
     const { server } = await setup();
 
-    const appRes = await fetch(`${server.url}/api/search?q=Northwind`);
+    // Prefix FTS5 match ("North" -> "Northwind Labs")
+    const appRes = await fetch(`${server.url}/api/search?q=North`);
     expect(appRes.status).toBe(200);
     const appBody = (await appRes.json()) as {
       ok: boolean;
@@ -194,19 +199,27 @@ describe("topbar API routes", () => {
     expect(appBody.items[0]?.kind).toBe("application");
     expect(appBody.items[0]?.href).toBe("#applications/1");
 
-    const ivRes = await fetch(`${server.url}/api/search?q=Cedar`);
-    const ivBody = (await ivRes.json()) as { items: { kind: string; href: string }[] };
-    expect(
-      ivBody.items.some((item) => item.kind === "interview" && item.href === "#interviews"),
-    ).toBe(true);
+    // Profile filtering changes results ("Operations" matches Manager under engineering, Coordinator under operations)
+    const opsRes = await fetch(`${server.url}/api/search?q=Operations&profile=operations`);
+    const opsBody = (await opsRes.json()) as {
+      items: { kind: string; title: string }[];
+    };
+    expect(opsBody.items.some((i) => i.title === "Beacon Field Systems")).toBe(true);
+    expect(opsBody.items.some((i) => i.title === "Northwind Labs")).toBe(false);
 
-    const leadRes = await fetch(`${server.url}/api/search?q=Beacon`);
-    const leadBody = (await leadRes.json()) as { items: { kind: string; href: string }[] };
-    expect(leadBody.items.some((item) => item.kind === "lead" && item.href === "#leads")).toBe(
-      true,
-    );
+    const engRes = await fetch(`${server.url}/api/search?q=Operations&profile=engineering`);
+    const engBody = (await engRes.json()) as {
+      items: { kind: string; title: string }[];
+    };
+    expect(engBody.items.some((i) => i.title === "Northwind Labs")).toBe(true);
+    expect(engBody.items.some((i) => i.title === "Beacon Field Systems")).toBe(false);
 
-    // Special FTS5 and LIKE metacharacters never throw 500
+    // Literal LIKE escaping: "100%" matches Cedar Ridge ("100% accuracy") and NOT Beacon decoy ("1000 accuracy")
+    const pctRes = await fetch(`${server.url}/api/search?q=${encodeURIComponent("100%")}`);
+    const pctBody = (await pctRes.json()) as { items: { title: string }[] };
+    expect(pctBody.items.map((i) => i.title)).toEqual(["Cedar Ridge Builders"]);
+
+    // Special FTS5 metacharacters never throw 500
     const weirdRes = await fetch(
       `${server.url}/api/search?q=${encodeURIComponent('"foo" -bar * NEAR/2 %_\\')}`,
     );
@@ -216,8 +229,11 @@ describe("topbar API routes", () => {
     expect(weirdBody.items).toEqual([]);
   });
 
-  it("GET /api/search rejects unknown params and closed DB cleanly", async () => {
+  it("GET /api/search rejects NUL bytes, unknown params, bad limits, and closed DB", async () => {
     const { server, db } = await setup();
+
+    const nulRes = await fetch(`${server.url}/api/search?q=alpha%00beta`);
+    expect(nulRes.status).toBe(400);
 
     const badParam = await fetch(`${server.url}/api/search?extra=1`);
     expect(badParam.status).toBe(400);

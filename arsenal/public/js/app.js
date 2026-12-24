@@ -494,8 +494,9 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
+  const hashChanged = window.location.hash !== acceptedHash;
   document.title = `${label} | Career Arsenal`;
-  topbar.closePopovers();
+  if (hashChanged) topbar.closePopovers();
   actionQueue.onPageChange(parsed.page);
   revealCurrentDockLink();
 }
@@ -607,7 +608,7 @@ syncAccentFromStorage();
 const topbar = mountTopbar(document, {
   getStorage: safeLocalStorage,
   onAccentChange: (accent) => {
-    syncSettingsRadios(view, accent, true);
+    syncSettingsRadios(view, accent, false);
   },
   onNavigateHash: (hash) => {
     window.location.hash = hash;

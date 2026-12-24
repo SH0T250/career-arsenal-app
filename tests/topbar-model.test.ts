@@ -7,7 +7,6 @@ import {
   formatInterviewsLabel,
   formatLastScanLabel,
   formatTopbarDate,
-  isExcludedProfile,
   isValidSearchResponse,
   isValidTopbarResponse,
   loadProfile,
@@ -28,42 +27,35 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe("topbar-model", () => {
-  it("ships default profiles without any excluded legacy profile", () => {
-    const ids = DEFAULT_PROFILES.map((p) => p.id);
-    expect(ids).toEqual(["all", "career", "gigs", "coord"]);
-    for (const p of DEFAULT_PROFILES) {
-      expect(isExcludedProfile(p.id)).toBe(false);
-      expect(isExcludedProfile(p.label)).toBe(false);
-    }
+  it("ships a single neutral All fallback profile", () => {
+    expect(DEFAULT_PROFILES.map((p) => p.id)).toEqual(["all"]);
+    expect(DEFAULT_PROFILES[0]?.label).toBe("All");
   });
 
-  it("excludes legacy stack profiles while keeping legitimate engineering profiles", () => {
-    expect(isExcludedProfile("stack")).toBe(true);
-    expect(isExcludedProfile("Stac" + "king")).toBe(true);
-    expect(isExcludedProfile("stac" + "kability")).toBe(true);
-    expect(isExcludedProfile("stack-remote")).toBe(true);
-    expect(isExcludedProfile("fullstack")).toBe(false);
-
+  it("normalizes and deduplicates configured profiles with All first", () => {
     const sanitized = sanitizeProfiles([
-      { id: "stack", label: "Stack", description: "Excluded" },
-      { id: "custom", label: "Stac" + "king", description: "Excluded label" },
-      { id: "fullstack", label: "Fullstack", description: "Engineering roles" },
-      { id: "coord", label: "Coord + AI", description: "Updated description" },
+      { id: "engineering", label: "Engineering", description: "Software roles" },
+      { id: "operations", label: "Operations", description: "Coordinator roles" },
+      { id: "operations", label: "Operations", description: "Updated description" },
+      { id: "", label: "Blank", description: "Ignored" },
     ]);
-    expect(sanitized.map((p) => p.id)).toEqual(["all", "career", "gigs", "coord", "fullstack"]);
-    expect(sanitized.find((p) => p.id === "coord")?.description).toBe("Updated description");
+    expect(sanitized.map((p) => p.id)).toEqual(["all", "engineering", "operations"]);
+    expect(sanitized.find((p) => p.id === "operations")?.description).toBe("Updated description");
   });
 
   it("persists and loads profile selection safely", () => {
-    const allowed = ["all", "career", "gigs", "coord"];
+    const allowed = ["all", "engineering", "operations"];
     const store = memoryStorage();
     expect(loadProfile(store, allowed)).toBe(DEFAULT_PROFILE_ID);
 
-    expect(saveProfile(store, "coord", allowed)).toEqual({ ok: true, profileId: "coord" });
-    expect(store.getItem(PROFILE_STORAGE_KEY)).toBe("coord");
-    expect(loadProfile(store, allowed)).toBe("coord");
+    expect(saveProfile(store, "operations", allowed)).toEqual({
+      ok: true,
+      profileId: "operations",
+    });
+    expect(store.getItem(PROFILE_STORAGE_KEY)).toBe("operations");
+    expect(loadProfile(store, allowed)).toBe("operations");
 
-    expect(saveProfile(store, "stack", allowed)).toEqual({ ok: true, profileId: "all" });
+    expect(saveProfile(store, "unknown", allowed)).toEqual({ ok: true, profileId: "all" });
     expect(loadProfile(memoryStorage({ [PROFILE_STORAGE_KEY]: "unknown" }), allowed)).toBe("all");
     expect(
       loadProfile(

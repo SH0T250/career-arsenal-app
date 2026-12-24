@@ -88,12 +88,13 @@
                 class="global-search-input"
                 id="global-search-input"
                 type="search"
+                maxlength="200"
                 placeholder="Search roles, companies, or notes"
                 autocomplete="off"
                 role="combobox"
                 aria-autocomplete="list"
                 aria-expanded="false"
-                aria-controls="global-search-results"
+                aria-controls="global-search-listbox"
                 aria-label="Global workspace search"
               />
               <kbd class="search-kbd" id="global-search-kbd" aria-hidden="true">/</kbd>
@@ -107,13 +108,21 @@
                 &times;
               </button>
             </div>
-            <div
-              class="search-results-popover"
-              id="global-search-results"
-              role="listbox"
-              aria-label="Search results"
-              hidden
-            ></div>
+            <div class="search-results-popover" id="global-search-results" hidden>
+              <p
+                class="search-status-msg"
+                id="global-search-status"
+                role="status"
+                aria-live="polite"
+              ></p>
+              <div
+                class="search-results-list"
+                id="global-search-listbox"
+                role="listbox"
+                aria-label="Search results"
+                hidden
+              ></div>
+            </div>
           </div>
           <div class="topbar-utilities topbar-actions">
             <div class="accent-control" id="accent-control">
@@ -121,8 +130,8 @@
                 class="accent-trigger"
                 id="accent-trigger"
                 type="button"
-                aria-haspopup="true"
                 aria-expanded="false"
+                aria-controls="accent-popover"
                 aria-label="Accent color"
               >
                 <span class="accent-trigger-dot" aria-hidden="true"></span>

@@ -3,10 +3,10 @@
 /**
  * Top bar header controls:
  * - Ready to Send pill link with live pending count
- * - Header profile switcher (All, Career, Gigs, Coord + AI; zero Stack)
+ * - Header profile switcher (All, Career, Gigs, Coord + AI) wired to global search filtering
  * - Quiet status cluster (Date, Last Scan link, Interviews link, Live chip)
  * - Global FTS5 search with '/' and Ctrl/Cmd+K shortcuts and keyboard-navigable popover
- * - Single Accent button with 6-accent popover synced to localStorage and Settings
+ * - Single Accent disclosure button with 6-accent popover synced to localStorage and Settings
  *
  * Every node is built via the DOM API with textContent and zero inline styles.
  */
@@ -67,7 +67,7 @@ function createCheckIcon(doc) {
   const svg = doc.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "accent-check");
+  svg.setAttribute("class", "topbar-accent-check");
   const path = doc.createElementNS(SVG_NS, "path");
   path.setAttribute("d", "M5 12.5l4.5 4.5L19 7.5");
   svg.append(path);
@@ -110,6 +110,8 @@ export function mountTopbar(doc, options) {
   const searchClearBtn = must(doc, "global-search-clear");
   const searchKbdEl = must(doc, "global-search-kbd");
   const searchPopover = must(doc, "global-search-results");
+  const searchStatusEl = must(doc, "global-search-status");
+  const searchListboxEl = must(doc, "global-search-listbox");
   const accentWrap = must(doc, "accent-control");
   const accentTrigger = must(doc, "accent-trigger");
   const accentPopover = must(doc, "accent-popover");
@@ -154,6 +156,8 @@ export function mountTopbar(doc, options) {
 
   function renderProfileButtons() {
     profileSwitcher.replaceChildren();
+    profileSwitcher.hidden = profiles.length <= 1;
+    if (profiles.length <= 1) return;
     for (const item of profiles) {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -181,11 +185,12 @@ export function mountTopbar(doc, options) {
   function selectProfile(nextId, persist) {
     const allowed = profiles.map((p) => p.id);
     const prev = activeProfile;
-    const result = persist
-      ? saveProfile(options.getStorage(), nextId, allowed)
-      : { ok: true, profileId: loadProfile(options.getStorage(), allowed) };
-    activeProfile = persist ? result.profileId : nextId;
-    if (!allowed.includes(activeProfile)) activeProfile = "all";
+    if (persist) {
+      const result = saveProfile(options.getStorage(), nextId, allowed);
+      activeProfile = result.profileId;
+    } else {
+      activeProfile = allowed.includes(nextId) ? nextId : "all";
+    }
 
     for (const btn of profileSwitcher.querySelectorAll("button[data-profile]")) {
       if (!(btn instanceof HTMLButtonElement)) continue;
@@ -200,6 +205,9 @@ export function mountTopbar(doc, options) {
           detail: { profile: activeProfile },
         }),
       );
+      if (searchOpen && searchInput.value.trim()) {
+        void runSearch(searchInput.value);
+      }
     }
   }
 
@@ -234,7 +242,7 @@ export function mountTopbar(doc, options) {
     accentPopover.replaceChildren();
     const heading = doc.createElement("p");
     heading.className = "accent-popover-title";
-    heading.textContent = "Accent Color";
+    heading.textContent = "Accent color";
     accentPopover.append(heading);
 
     const list = doc.createElement("div");
@@ -250,6 +258,7 @@ export function mountTopbar(doc, options) {
       btn.setAttribute("data-accent-option", option.id);
       const selected = option.id === activeAccent;
       btn.setAttribute("aria-checked", String(selected));
+      btn.tabIndex = selected ? 0 : -1;
 
       const dot = doc.createElement("span");
       dot.className = "topbar-accent-dot";
@@ -267,7 +276,37 @@ export function mountTopbar(doc, options) {
       });
       list.append(btn);
     }
+    list.addEventListener("keydown", onAccentKeyDown);
     accentPopover.append(list);
+  }
+
+  /** @param {KeyboardEvent} event */
+  function onAccentKeyDown(event) {
+    const buttons = [...accentPopover.querySelectorAll("button[data-accent-option]")].filter(
+      (node) => node instanceof HTMLButtonElement,
+    );
+    if (buttons.length === 0) return;
+    const currentIndex = buttons.findIndex(
+      (b) => b.getAttribute("data-accent-option") === activeAccent,
+    );
+    let nextIndex = -1;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1 + buttons.length) % buttons.length;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = buttons.length - 1;
+    }
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const targetBtn = buttons[nextIndex];
+    const id = targetBtn?.getAttribute("data-accent-option");
+    if (targetBtn && id) {
+      applyAccent(normalizeAccent(id));
+      targetBtn.focus();
+    }
   }
 
   /** @param {AccentId} accent */
@@ -277,8 +316,10 @@ export function mountTopbar(doc, options) {
     accentTrigger.setAttribute("aria-label", meta ? `Accent color: ${meta.label}` : "Accent color");
     accentTrigger.title = meta ? `Accent color: ${meta.label}` : "Accent color";
     for (const btn of accentPopover.querySelectorAll("button[data-accent-option]")) {
+      if (!(btn instanceof HTMLButtonElement)) continue;
       const isSelected = btn.getAttribute("data-accent-option") === activeAccent;
       btn.setAttribute("aria-checked", String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
     }
   }
 
@@ -316,10 +357,25 @@ export function mountTopbar(doc, options) {
     searchKbdEl.hidden = hasValue || focused;
   }
 
+  function cancelPendingSearch() {
+    if (searchTimer !== null) {
+      window.clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    if (searchAbort) {
+      searchAbort.abort();
+      searchAbort = null;
+    }
+    searchRequestId += 1;
+  }
+
   function closeSearchPopover() {
+    cancelPendingSearch();
     searchOpen = false;
     highlightedIndex = -1;
     resultLinks = [];
+    searchStatusEl.textContent = "";
+    searchListboxEl.replaceChildren();
     searchPopover.hidden = true;
     searchInput.setAttribute("aria-expanded", "false");
     searchInput.removeAttribute("aria-activedescendant");
@@ -350,30 +406,24 @@ export function mountTopbar(doc, options) {
    * @param {number} total
    */
   function renderSearchResults(query, items, total) {
-    searchPopover.replaceChildren();
+    searchListboxEl.replaceChildren();
     resultLinks = [];
     highlightedIndex = -1;
+    searchInput.removeAttribute("aria-activedescendant");
 
     if (items.length === 0) {
-      const empty = doc.createElement("p");
-      empty.className = "search-status-msg";
-      empty.textContent = `No matches for "${query}".`;
-      searchPopover.append(empty);
+      searchStatusEl.textContent = `No matches for "${query}".`;
+      searchStatusEl.className = "search-status-msg";
+      searchListboxEl.hidden = true;
     } else {
-      const header = doc.createElement("div");
-      header.className = "search-results-header";
-      const summary = doc.createElement("span");
-      summary.textContent =
+      searchStatusEl.textContent =
         total > items.length
           ? `Showing ${items.length} of ${total} matches`
           : total === 1
             ? "1 match"
             : `${total} matches`;
-      header.append(summary);
-      searchPopover.append(header);
-
-      const list = doc.createElement("div");
-      list.className = "search-results-list";
+      searchStatusEl.className = "search-results-header";
+      searchListboxEl.hidden = false;
 
       items.forEach((item, index) => {
         const href = safeInternalHash(item.href);
@@ -382,6 +432,7 @@ export function mountTopbar(doc, options) {
         link.id = `global-search-opt-${index}`;
         link.setAttribute("role", "option");
         link.setAttribute("aria-selected", "false");
+        link.tabIndex = -1;
         link.href = href;
 
         const topRow = doc.createElement("span");
@@ -421,11 +472,9 @@ export function mountTopbar(doc, options) {
           setHighlightedIndex(index);
         });
 
-        list.append(link);
+        searchListboxEl.append(link);
         resultLinks.push(link);
       });
-
-      searchPopover.append(list);
     }
 
     searchOpen = true;
@@ -434,13 +483,13 @@ export function mountTopbar(doc, options) {
   }
 
   function renderSearchError() {
-    searchPopover.replaceChildren();
+    searchListboxEl.replaceChildren();
+    searchListboxEl.hidden = true;
     resultLinks = [];
     highlightedIndex = -1;
-    const msg = doc.createElement("p");
-    msg.className = "search-status-msg";
-    msg.textContent = "Search is temporarily unavailable.";
-    searchPopover.append(msg);
+    searchInput.removeAttribute("aria-activedescendant");
+    searchStatusEl.textContent = "Search is temporarily unavailable.";
+    searchStatusEl.className = "search-status-msg";
     searchOpen = true;
     searchPopover.hidden = false;
     searchInput.setAttribute("aria-expanded", "true");
@@ -457,8 +506,15 @@ export function mountTopbar(doc, options) {
     searchAbort = new AbortController();
     const reqId = ++searchRequestId;
     try {
-      const url = `/api/search?q=${encodeURIComponent(query)}&limit=8`;
-      const res = await fetchFn(url, { cache: "no-store", signal: searchAbort.signal });
+      const params = new URLSearchParams({
+        q: query,
+        profile: activeProfile,
+        limit: "8",
+      });
+      const res = await fetchFn(`/api/search?${params.toString()}`, {
+        cache: "no-store",
+        signal: searchAbort.signal,
+      });
       if (destroyed || reqId !== searchRequestId) return;
       if (!res.ok) {
         renderSearchError();
@@ -480,13 +536,11 @@ export function mountTopbar(doc, options) {
 
   function scheduleSearch() {
     updateSearchChrome();
-    if (searchTimer !== null) {
-      window.clearTimeout(searchTimer);
-      searchTimer = null;
-    }
+    cancelPendingSearch();
+    setHighlightedIndex(-1);
+    resultLinks = [];
     const query = searchInput.value.trim();
     if (!query) {
-      if (searchAbort) searchAbort.abort();
       closeSearchPopover();
       return;
     }
@@ -500,7 +554,7 @@ export function mountTopbar(doc, options) {
   function onSearchKeyDown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
-      if (searchOpen) {
+      if (searchOpen || searchTimer !== null || searchAbort !== null) {
         closeSearchPopover();
       } else if (searchInput.value) {
         searchInput.value = "";
@@ -546,6 +600,7 @@ export function mountTopbar(doc, options) {
   /** @param {KeyboardEvent} event */
   function onGlobalKeyDown(event) {
     if (event.defaultPrevented) return;
+    if (doc.querySelector("dialog[open]") !== null) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
       event.preventDefault();
       setAccentOpen(false);
@@ -607,7 +662,6 @@ export function mountTopbar(doc, options) {
       const data = await res.json();
       if (destroyed || reqId !== summaryRequestId || !isValidTopbarResponse(data)) return;
 
-      // 1. Ready to Send count badge (hidden at 0).
       const readyBadge = formatBadgeCount(data.readyCount);
       readyCountEl.textContent = readyBadge;
       readyCountEl.hidden = readyBadge === "";
@@ -618,7 +672,6 @@ export function mountTopbar(doc, options) {
           : "Ready to Send",
       );
 
-      // 2. Last Scan link (hidden when no scan exists).
       const scanLabel = formatLastScanLabel(data.lastScanAt, new Date());
       if (scanLabel) {
         lastScanLink.textContent = scanLabel;
@@ -629,7 +682,6 @@ export function mountTopbar(doc, options) {
         lastScanLink.hidden = true;
       }
 
-      // 3. Upcoming Interviews link (hidden when 0).
       const ivLabel = formatInterviewsLabel(data.upcomingInterviewsCount);
       if (ivLabel) {
         interviewsLink.textContent = ivLabel;
@@ -644,23 +696,34 @@ export function mountTopbar(doc, options) {
         interviewsLink.hidden = true;
       }
 
-      // 4. Profiles (sanitized, never containing Stack).
       const nextProfiles = sanitizeProfiles(data.profiles);
       const changed =
         nextProfiles.length !== profiles.length ||
         nextProfiles.some((p, i) => p.id !== profiles[i]?.id || p.label !== profiles[i]?.label);
       if (changed) {
+        const focusInside =
+          doc.activeElement instanceof Node && profileSwitcher.contains(doc.activeElement);
         profiles = nextProfiles;
         const allowed = profiles.map((p) => p.id);
-        activeProfile = loadProfile(options.getStorage(), allowed);
+        const storedProfile = loadProfile(options.getStorage(), allowed);
+        if (storedProfile !== "all") {
+          activeProfile = storedProfile;
+        } else if (!allowed.includes(activeProfile)) {
+          activeProfile = "all";
+        }
         renderProfileButtons();
+        if (focusInside) {
+          const activeBtn = profileSwitcher.querySelector(
+            `button[data-profile="${activeProfile}"]`,
+          );
+          if (activeBtn instanceof HTMLButtonElement) activeBtn.focus();
+        }
       }
     } catch {
       // Keep last known top bar summary on transient background errors.
     }
   }
 
-  // Keep accent trigger and popover synchronized with any external data-accent change (e.g., Settings page).
   const accentObserver = new MutationObserver(() => {
     const next = normalizeAccent(doc.documentElement.getAttribute("data-accent"));
     if (next !== activeAccent) {
@@ -672,10 +735,21 @@ export function mountTopbar(doc, options) {
     attributeFilter: ["data-accent"],
   });
 
-  // Wire listeners.
   profileSwitcher.addEventListener("keydown", onProfileKeyDown);
   accentTrigger.addEventListener("click", () => {
     setAccentOpen(!accentOpen);
+  });
+  accentWrap.addEventListener("focusout", (event) => {
+    if (!accentOpen) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && accentWrap.contains(next)) return;
+    setAccentOpen(false);
+  });
+  searchWrap.addEventListener("focusout", (event) => {
+    if (!searchOpen) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && searchWrap.contains(next)) return;
+    closeSearchPopover();
   });
   searchInput.addEventListener("input", scheduleSearch);
   searchInput.addEventListener("focus", () => {
@@ -697,7 +771,6 @@ export function mountTopbar(doc, options) {
   doc.addEventListener("click", onDocumentClick);
   window.addEventListener("storage", onStorage);
 
-  // Initial render.
   renderDate(new Date());
   renderProfileButtons();
   buildAccentPopover();
@@ -716,8 +789,7 @@ export function mountTopbar(doc, options) {
     getActiveProfile: () => activeProfile,
     destroy: () => {
       destroyed = true;
-      if (searchTimer !== null) window.clearTimeout(searchTimer);
-      if (searchAbort) searchAbort.abort();
+      cancelPendingSearch();
       accentObserver.disconnect();
       doc.removeEventListener("keydown", onGlobalKeyDown);
       doc.removeEventListener("click", onDocumentClick);

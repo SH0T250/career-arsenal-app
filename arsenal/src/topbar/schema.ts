@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const DEFAULT_PROFILE_ID = "all" as const;
 
+export const topbarQuerySchema = z.object({}).strict();
+
 export const topbarProfileSchema = z
   .object({
     id: z.string().min(1).max(32),
@@ -42,7 +44,16 @@ export type SearchResultKind = (typeof SEARCH_RESULT_KINDS)[number];
 
 export const searchQuerySchema = z
   .object({
-    q: z.string().max(200).optional(),
+    q: z
+      .string()
+      .max(200)
+      .refine((value) => !value.includes("\0"), "Query must not contain NUL bytes.")
+      .optional(),
+    profile: z
+      .string()
+      .max(32)
+      .refine((value) => !value.includes("\0"), "Profile must not contain NUL bytes.")
+      .optional(),
     limit: z.coerce.number().int().min(1).max(20).optional(),
   })
   .strict();
@@ -66,6 +77,7 @@ export const searchResponseSchema = z
   .object({
     ok: z.literal(true),
     query: z.string(),
+    profile: z.string(),
     total: z.number().int().min(0),
     items: z.array(searchResultItemSchema),
   })
@@ -78,20 +90,5 @@ export const DEFAULT_TOPBAR_PROFILES: readonly TopbarProfile[] = Object.freeze([
     id: "all",
     label: "All",
     description: "Every tracked role across your search.",
-  }),
-  Object.freeze({
-    id: "career",
-    label: "Career",
-    description: "Primary career search roles.",
-  }),
-  Object.freeze({
-    id: "gigs",
-    label: "Gigs",
-    description: "Freelance, contract, and platform gigs.",
-  }),
-  Object.freeze({
-    id: "coord",
-    label: "Coord + AI",
-    description: "Coordinator and entry AI implementation roles.",
   }),
 ]);

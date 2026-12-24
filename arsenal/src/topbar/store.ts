@@ -5,7 +5,9 @@ import { listInterviews } from "../interviews/store.ts";
 import { getReadyPayload } from "../ready/store.ts";
 import { readLatestScanTimestamp } from "../scans/store.ts";
 import { readTargetingRules } from "../targeting/rules.ts";
+import type { ProfileRule } from "../targeting/schema.ts";
 import {
+  DEFAULT_PROFILE_ID,
   DEFAULT_TOPBAR_PROFILES,
   searchResponseSchema,
   topbarResponseSchema,
@@ -21,15 +23,30 @@ export interface TopbarSummaryOptions {
   now?: (() => Date) | undefined;
 }
 
-const EXCLUDED_PROFILE_RE = /^stack(?:ing|ability)?(?:[-_\s].*)?$/i;
-const DEFAULT_SEARCH_LIMIT = 8;
-
-function isExcludedProfile(id: string, label: string): boolean {
-  return EXCLUDED_PROFILE_RE.test(id.trim()) || EXCLUDED_PROFILE_RE.test(label.trim());
+export interface SearchWorkspaceOptions {
+  profile?: string | undefined;
+  limit?: number | undefined;
+  dataRoot?: string | undefined;
 }
+
+const DEFAULT_SEARCH_LIMIT = 8;
 
 function escapeLikePattern(text: string): string {
   return text.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/**
+ * Adds a prefix wildcard to the last FTS5 token so partial words (e.g., "North")
+ * match full words ("Northwind") consistently with LIKE searches.
+ */
+function toPrefixFtsQuery(raw: string): string | null {
+  const base = toFtsQuery(raw);
+  if (!base) return null;
+  const parts = base.split(" ");
+  const last = parts[parts.length - 1];
+  if (!last) return base;
+  parts[parts.length - 1] = `${last}*`;
+  return parts.join(" ");
 }
 
 function resolveLastScanTimestamp(dataRoot: string): string | null {
@@ -40,31 +57,80 @@ function resolveLastScanTimestamp(dataRoot: string): string | null {
   }
 }
 
+async function loadProfileRules(dataRoot: string | undefined): Promise<ProfileRule[]> {
+  if (!dataRoot) return [];
+  try {
+    const rules = await readTargetingRules(dataRoot);
+    return rules.profiles;
+  } catch {
+    return [];
+  }
+}
+
 async function resolveTopbarProfiles(dataRoot: string | undefined): Promise<TopbarProfile[]> {
   const byId = new Map<string, TopbarProfile>();
   for (const item of DEFAULT_TOPBAR_PROFILES) {
     byId.set(item.id, { ...item });
   }
-  if (dataRoot) {
-    try {
-      const rules = await readTargetingRules(dataRoot);
-      for (const rule of rules.profiles) {
-        const id = rule.id.trim().toLowerCase();
-        const label = rule.label.trim();
-        if (!id || !label || id === "all") continue;
-        if (isExcludedProfile(id, label)) continue;
-        const existing = byId.get(id);
-        byId.set(id, {
-          id: id.slice(0, 32),
-          label: label.slice(0, 40),
-          description: (rule.description.trim() || existing?.description || "").slice(0, 240),
-        });
-      }
-    } catch {
-      // Fall back to default profiles when config/search-profiles.yml is missing or unreadable.
-    }
+  const rules = await loadProfileRules(dataRoot);
+  for (const rule of rules) {
+    const id = rule.id.trim().toLowerCase();
+    const label = rule.label.trim();
+    const description = rule.description.trim();
+    if (!id || !label || id === DEFAULT_PROFILE_ID) continue;
+    const existing = byId.get(id);
+    byId.set(id, {
+      id: id.slice(0, 32),
+      label: label.slice(0, 40),
+      description: (description || existing?.description || "").slice(0, 240),
+    });
   }
   return [...byId.values()];
+}
+
+function matchesProfile(
+  profileId: string,
+  rulesById: Map<string, ProfileRule>,
+  fields: { company: string; role: string; notes: string },
+): boolean {
+  if (profileId === DEFAULT_PROFILE_ID) return true;
+  const hayRole = fields.role.toLowerCase();
+  const hayCompany = fields.company.toLowerCase();
+  const hayAll = `${hayCompany} ${hayRole} ${fields.notes.toLowerCase()}`;
+
+  const rule = rulesById.get(profileId);
+  if (rule) {
+    for (const ex of rule.title_exclude) {
+      const clean = ex
+        .replace(/^(?:word|stem):/i, "")
+        .trim()
+        .toLowerCase();
+      if (clean && hayRole.includes(clean)) return false;
+    }
+    const includeRole = rule.title_keywords
+      .map((k) =>
+        k
+          .replace(/^(?:word|stem):/i, "")
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean);
+    const includeCompany = rule.company_keywords
+      .map((k) =>
+        k
+          .replace(/^(?:word|stem):/i, "")
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean);
+    if (includeRole.length > 0 || includeCompany.length > 0) {
+      const roleHit = includeRole.some((k) => hayAll.includes(k));
+      const companyHit = includeCompany.some((k) => hayCompany.includes(k));
+      return roleHit || companyHit;
+    }
+  }
+
+  return true;
 }
 
 export async function buildTopbarSummary(
@@ -122,6 +188,7 @@ interface AppSearchRow {
   id: string;
   company: string;
   role: string;
+  notes: string;
   status_id: string | null;
   status_raw: string;
   score_text: string;
@@ -133,6 +200,7 @@ interface LeadSearchRow {
   role: string;
   location: string;
   status: string;
+  notes: string;
 }
 
 interface InterviewSearchRow {
@@ -141,6 +209,7 @@ interface InterviewSearchRow {
   role: string;
   round: string;
   interview_date: string;
+  notes: string;
 }
 
 const LEAD_STATUS_LABELS: Record<string, string> = {
@@ -151,49 +220,78 @@ const LEAD_STATUS_LABELS: Record<string, string> = {
   dismissed: "Dismissed",
 };
 
-export function searchWorkspace(
+function isMissingTableError(error: unknown): boolean {
+  return error instanceof Error && /no such table/i.test(error.message);
+}
+
+/**
+ * Combines buckets fairly so no single category crowds out the others when limit is small.
+ */
+function mergeBalancedBuckets(
+  buckets: readonly (readonly SearchResultItem[])[],
+  limit: number,
+): SearchResultItem[] {
+  const nonEmpty = buckets.filter((b) => b.length > 0);
+  if (nonEmpty.length === 0) return [];
+  const perBucket = Math.max(1, Math.ceil(limit / nonEmpty.length));
+  const chosen: SearchResultItem[] = [];
+  const leftovers: SearchResultItem[] = [];
+
+  for (const bucket of nonEmpty) {
+    const take = Math.min(perBucket, bucket.length, Math.max(0, limit - chosen.length));
+    for (let i = 0; i < take; i += 1) {
+      const item = bucket[i];
+      if (item) chosen.push(item);
+    }
+    for (let i = take; i < bucket.length; i += 1) {
+      const item = bucket[i];
+      if (item) leftovers.push(item);
+    }
+  }
+  for (const item of leftovers) {
+    if (chosen.length >= limit) break;
+    chosen.push(item);
+  }
+  return chosen.slice(0, limit);
+}
+
+export async function searchWorkspace(
   db: Database,
   rawQuery: string,
-  limit = DEFAULT_SEARCH_LIMIT,
-): SearchResponse {
+  options: SearchWorkspaceOptions = {},
+): Promise<SearchResponse> {
   const query = rawQuery.trim();
-  const cappedLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
+  const cappedLimit = Math.max(1, Math.min(20, Math.trunc(options.limit ?? DEFAULT_SEARCH_LIMIT)));
+  const rawProfile = (options.profile ?? DEFAULT_PROFILE_ID).trim().toLowerCase();
+  const profile = !rawProfile ? DEFAULT_PROFILE_ID : rawProfile;
+
   if (!query) {
     return searchResponseSchema.parse({
       ok: true,
       query: "",
+      profile,
       total: 0,
       items: [],
     });
   }
 
-  const items: SearchResultItem[] = [];
-  const fts = toFtsQuery(query);
+  const rules = await loadProfileRules(options.dataRoot);
+  const rulesById = new Map(rules.map((r) => [r.id.trim().toLowerCase(), r]));
+  const fts = toPrefixFtsQuery(query);
   const likePattern = `%${escapeLikePattern(query)}%`;
+  const fetchCap = profile === DEFAULT_PROFILE_ID ? cappedLimit : Math.max(cappedLimit * 4, 40);
 
-  // 1. Applications via SQLite FTS5 (roles, companies, notes, locations, reports).
+  // 1. Applications via SQLite FTS5 (prefix-matched roles, companies, notes, locations, reports).
+  const appItems: SearchResultItem[] = [];
   let appTotal = 0;
   if (fts) {
     try {
       const states = loadStoredStates(db) ?? [];
       const stateLabels = new Map(states.map((s) => [s.id, s.label]));
 
-      const countRow = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-             FROM applications a
-             JOIN search_docs sd
-               ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id
-             JOIN main.search_index
-               ON main.search_index.rowid = sd.id
-            WHERE search_index MATCH ?`,
-        )
-        .get(APPLICATION_DOC_TYPE, fts) as { cnt: number } | undefined;
-      appTotal = countRow?.cnt ?? 0;
-
       const appRows = db
         .prepare(
-          `SELECT a.id, a.company, a.role, a.status_id, a.status_raw, a.score_text
+          `SELECT a.id, a.company, a.role, a.notes, a.status_id, a.status_raw, a.score_text
              FROM applications a
              JOIN search_docs sd
                ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id
@@ -203,14 +301,39 @@ export function searchWorkspace(
             ORDER BY bm25(search_index, 0, 0, 4, 1), a.num DESC
             LIMIT ?`,
         )
-        .all(APPLICATION_DOC_TYPE, fts, cappedLimit) as unknown as AppSearchRow[];
+        .all(APPLICATION_DOC_TYPE, fts, fetchCap) as unknown as AppSearchRow[];
 
-      for (const row of appRows) {
+      const filteredApps = appRows.filter((row) =>
+        matchesProfile(profile, rulesById, {
+          company: row.company,
+          role: row.role,
+          notes: row.notes,
+        }),
+      );
+
+      if (profile === DEFAULT_PROFILE_ID) {
+        const countRow = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+               FROM applications a
+               JOIN search_docs sd
+                 ON sd.doc_type = ? AND sd.doc_id = a.search_doc_id
+               JOIN main.search_index
+                 ON main.search_index.rowid = sd.id
+              WHERE search_index MATCH ?`,
+          )
+          .get(APPLICATION_DOC_TYPE, fts) as { cnt: number } | undefined;
+        appTotal = countRow?.cnt ?? filteredApps.length;
+      } else {
+        appTotal = filteredApps.length;
+      }
+
+      for (const row of filteredApps) {
         const status =
           (row.status_id ? stateLabels.get(row.status_id) : null) ?? (row.status_raw || "Tracked");
         const metaParts = [status];
         if (row.score_text) metaParts.push(row.score_text);
-        items.push({
+        appItems.push({
           kind: "application",
           id: row.id,
           title: row.company || "Untitled company",
@@ -219,121 +342,144 @@ export function searchWorkspace(
           href: `#applications/${encodeURIComponent(row.id)}`,
         });
       }
-    } catch {
-      appTotal = 0;
+    } catch (error) {
+      if (!isMissingTableError(error)) throw error;
     }
   }
 
   // 2. Interviews (company, role, round, location, notes).
-  let ivTotal: number;
+  const ivItems: SearchResultItem[] = [];
+  let ivTotal = 0;
   try {
-    const ivCount = db
+    const ivRows = db
       .prepare(
-        `SELECT COUNT(*) AS cnt
+        `SELECT id, company, role, round, interview_date, notes
            FROM interviews
           WHERE company LIKE ? ESCAPE '\\'
              OR role LIKE ? ESCAPE '\\'
              OR round LIKE ? ESCAPE '\\'
              OR location LIKE ? ESCAPE '\\'
-             OR notes LIKE ? ESCAPE '\\'`,
+             OR notes LIKE ? ESCAPE '\\'
+          ORDER BY interview_date DESC, id ASC
+          LIMIT ?`,
       )
-      .get(likePattern, likePattern, likePattern, likePattern, likePattern) as
-      { cnt: number } | undefined;
-    ivTotal = ivCount?.cnt ?? 0;
+      .all(
+        likePattern,
+        likePattern,
+        likePattern,
+        likePattern,
+        likePattern,
+        fetchCap,
+      ) as unknown as InterviewSearchRow[];
 
-    const remaining = cappedLimit - items.length;
-    if (remaining > 0 && ivTotal > 0) {
-      const ivRows = db
+    const filteredIv = ivRows.filter((row) =>
+      matchesProfile(profile, rulesById, {
+        company: row.company,
+        role: `${row.role} ${row.round}`,
+        notes: row.notes,
+      }),
+    );
+
+    if (profile === DEFAULT_PROFILE_ID) {
+      const ivCount = db
         .prepare(
-          `SELECT id, company, role, round, interview_date
+          `SELECT COUNT(*) AS cnt
              FROM interviews
             WHERE company LIKE ? ESCAPE '\\'
                OR role LIKE ? ESCAPE '\\'
                OR round LIKE ? ESCAPE '\\'
                OR location LIKE ? ESCAPE '\\'
-               OR notes LIKE ? ESCAPE '\\'
-            ORDER BY interview_date DESC, id ASC
-            LIMIT ?`,
+               OR notes LIKE ? ESCAPE '\\'`,
         )
-        .all(
-          likePattern,
-          likePattern,
-          likePattern,
-          likePattern,
-          likePattern,
-          remaining,
-        ) as unknown as InterviewSearchRow[];
-
-      for (const row of ivRows) {
-        items.push({
-          kind: "interview",
-          id: row.id,
-          title: row.company || "Interview",
-          subtitle: row.role || row.round || "Scheduled round",
-          meta: row.interview_date,
-          href: "#interviews",
-        });
-      }
+        .get(likePattern, likePattern, likePattern, likePattern, likePattern) as
+        { cnt: number } | undefined;
+      ivTotal = ivCount?.cnt ?? filteredIv.length;
+    } else {
+      ivTotal = filteredIv.length;
     }
-  } catch {
-    ivTotal = 0;
+
+    for (const row of filteredIv) {
+      ivItems.push({
+        kind: "interview",
+        id: row.id,
+        title: row.company || "Interview",
+        subtitle: row.role || row.round || "Scheduled round",
+        meta: row.interview_date,
+        href: "#interviews",
+      });
+    }
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
   }
 
   // 3. Job Leads (company, role, location, notes).
-  let leadTotal: number;
+  const leadItems: SearchResultItem[] = [];
+  let leadTotal = 0;
   try {
-    const leadCount = db
+    const leadRows = db
       .prepare(
-        `SELECT COUNT(*) AS cnt
+        `SELECT id, company, role, location, status, notes
            FROM job_leads
           WHERE company LIKE ? ESCAPE '\\'
              OR role LIKE ? ESCAPE '\\'
              OR location LIKE ? ESCAPE '\\'
-             OR notes LIKE ? ESCAPE '\\'`,
+             OR notes LIKE ? ESCAPE '\\'
+          ORDER BY updated_at DESC, id ASC
+          LIMIT ?`,
       )
-      .get(likePattern, likePattern, likePattern, likePattern) as { cnt: number } | undefined;
-    leadTotal = leadCount?.cnt ?? 0;
+      .all(
+        likePattern,
+        likePattern,
+        likePattern,
+        likePattern,
+        fetchCap,
+      ) as unknown as LeadSearchRow[];
 
-    const remaining = cappedLimit - items.length;
-    if (remaining > 0 && leadTotal > 0) {
-      const leadRows = db
+    const filteredLeads = leadRows.filter((row) =>
+      matchesProfile(profile, rulesById, {
+        company: row.company,
+        role: row.role,
+        notes: row.notes,
+      }),
+    );
+
+    if (profile === DEFAULT_PROFILE_ID) {
+      const leadCount = db
         .prepare(
-          `SELECT id, company, role, location, status
+          `SELECT COUNT(*) AS cnt
              FROM job_leads
             WHERE company LIKE ? ESCAPE '\\'
                OR role LIKE ? ESCAPE '\\'
                OR location LIKE ? ESCAPE '\\'
-               OR notes LIKE ? ESCAPE '\\'
-            ORDER BY updated_at DESC, id ASC
-            LIMIT ?`,
+               OR notes LIKE ? ESCAPE '\\'`,
         )
-        .all(
-          likePattern,
-          likePattern,
-          likePattern,
-          likePattern,
-          remaining,
-        ) as unknown as LeadSearchRow[];
-
-      for (const row of leadRows) {
-        const statusLabel = LEAD_STATUS_LABELS[row.status] ?? row.status;
-        items.push({
-          kind: "lead",
-          id: row.id,
-          title: row.company || "Job Lead",
-          subtitle: row.role || "Posting",
-          meta: row.location ? `${row.location} | ${statusLabel}` : statusLabel,
-          href: "#leads",
-        });
-      }
+        .get(likePattern, likePattern, likePattern, likePattern) as { cnt: number } | undefined;
+      leadTotal = leadCount?.cnt ?? filteredLeads.length;
+    } else {
+      leadTotal = filteredLeads.length;
     }
-  } catch {
-    leadTotal = 0;
+
+    for (const row of filteredLeads) {
+      const statusLabel = LEAD_STATUS_LABELS[row.status] ?? row.status;
+      leadItems.push({
+        kind: "lead",
+        id: row.id,
+        title: row.company || "Job Lead",
+        subtitle: row.role || "Posting",
+        meta: row.location ? `${row.location} | ${statusLabel}` : statusLabel,
+        href: "#leads",
+      });
+    }
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
   }
+
+  const items = mergeBalancedBuckets([appItems, ivItems, leadItems], cappedLimit);
 
   return searchResponseSchema.parse({
     ok: true,
     query,
+    profile,
     total: appTotal + ivTotal + leadTotal,
     items,
   });

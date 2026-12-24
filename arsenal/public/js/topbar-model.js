@@ -54,6 +54,7 @@ export const MAX_PROFILE_STORAGE_LENGTH = 64;
  * @typedef {object} SearchResponse
  * @property {true} ok
  * @property {string} query
+ * @property {string} [profile]
  * @property {number} total
  * @property {SearchResultItem[]} items
  */
@@ -71,39 +72,12 @@ export const DEFAULT_PROFILES = Object.freeze([
     label: "All",
     description: "Every tracked role across your search.",
   }),
-  Object.freeze({
-    id: "career",
-    label: "Career",
-    description: "Primary career search roles.",
-  }),
-  Object.freeze({
-    id: "gigs",
-    label: "Gigs",
-    description: "Freelance, contract, and platform gigs.",
-  }),
-  Object.freeze({
-    id: "coord",
-    label: "Coord + AI",
-    description: "Coordinator and entry AI implementation roles.",
-  }),
 ]);
 
-const EXCLUDED_PROFILE_RE = /^stack(?:ing|ability)?(?:[-_\s].*)?$/i;
 const VALID_KINDS = new Set(["application", "lead", "interview"]);
 
 /**
- * Returns true for excluded legacy profile ids or labels while allowing
- * legitimate engineering terms such as fullstack.
- *
- * @param {string} value
- * @returns {boolean}
- */
-export function isExcludedProfile(value) {
-  return typeof value === "string" && EXCLUDED_PROFILE_RE.test(value.trim());
-}
-
-/**
- * Normalizes a profile list, guaranteeing "All" is first and excluding legacy profiles.
+ * Normalizes a profile list, guaranteeing "All" is first and deduplicating by id.
  *
  * @param {unknown} raw
  * @returns {TopbarProfile[]}
@@ -122,7 +96,6 @@ export function sanitizeProfiles(raw) {
       const label = typeof obj.label === "string" ? obj.label.trim() : "";
       const description = typeof obj.description === "string" ? obj.description.trim() : "";
       if (!id || !label || id === DEFAULT_PROFILE_ID) continue;
-      if (isExcludedProfile(id) || isExcludedProfile(label)) continue;
       const existing = byId.get(id);
       byId.set(id, {
         id: id.slice(0, 32),
@@ -143,7 +116,6 @@ export function normalizeProfileId(value, allowedIds) {
   if (typeof value !== "string") return DEFAULT_PROFILE_ID;
   const trimmed = value.trim().toLowerCase();
   if (!trimmed || trimmed.length > MAX_PROFILE_STORAGE_LENGTH) return DEFAULT_PROFILE_ID;
-  if (isExcludedProfile(trimmed)) return DEFAULT_PROFILE_ID;
   return allowedIds.includes(trimmed) ? trimmed : DEFAULT_PROFILE_ID;
 }
 
@@ -317,6 +289,25 @@ export function isValidTopbarResponse(raw) {
     obj.upcomingInterviewsCount < 0
   ) {
     return false;
+  }
+  if (obj.nextInterview !== null) {
+    if (
+      !obj.nextInterview ||
+      typeof obj.nextInterview !== "object" ||
+      Array.isArray(obj.nextInterview)
+    ) {
+      return false;
+    }
+    const ni = /** @type {Record<string, unknown>} */ (obj.nextInterview);
+    if (
+      typeof ni.id !== "string" ||
+      typeof ni.company !== "string" ||
+      typeof ni.role !== "string" ||
+      typeof ni.date !== "string" ||
+      (ni.time !== null && typeof ni.time !== "string")
+    ) {
+      return false;
+    }
   }
   if (obj.lastScanAt !== null && typeof obj.lastScanAt !== "string") return false;
   if (!Array.isArray(obj.profiles)) return false;
