@@ -345,7 +345,7 @@ export function boardStatusInfo(row) {
   const entry = Object.hasOwn(BOARD_LEDGER_INFO, key) ? BOARD_LEDGER_INFO[key] : undefined;
   const label = entry ? entry[0] : key || "Unknown";
   const todo = entry ? entry[1] : "Unknown result. Check the latest scan log.";
-  const tone = row.state === "bad" ? (key === "partial" || key === "empty" ? "acc" : "warn") : "ok";
+  const tone = row.state === "bad" ? (key === "partial" ? "acc" : "warn") : "ok";
   return { label, tone, todo };
 }
 

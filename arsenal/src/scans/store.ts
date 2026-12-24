@@ -388,7 +388,8 @@ function readConfinedTsv(
       }
     }
 
-    const tail = readTailFromFd(fd, stat.size, maxBytes);
+    const currentSize = fstatSync(fd).size;
+    const tail = readTailFromFd(fd, currentSize, maxBytes);
     if (!includeHeader) return tail;
 
     const headerBuf = Buffer.allocUnsafe(Math.min(stat.size, MAX_TSV_HEADER_BYTES));
@@ -495,10 +496,16 @@ export function parseRunLog(text: string): ParsedRunLog {
   let start = -1;
   let runDate: string | null = null;
   for (let i = 0; i < boundedLines.length; i++) {
-    const candidate = parseLogHeaderDate(boundedLines[i] ?? "");
-    if (candidate) {
-      start = i;
-      runDate = candidate;
+    const line = boundedLines[i] ?? "";
+    if (line.startsWith("===== ")) {
+      const candidate = parseLogHeaderDate(line);
+      if (candidate) {
+        start = i;
+        runDate = candidate;
+      } else {
+        start = -1;
+        runDate = null;
+      }
     }
   }
 
@@ -596,21 +603,20 @@ export function cleanSourceHealthNotes(raw: unknown): SourceHealthNotes {
   return out;
 }
 
-function lookupLogDetail(map: Record<string, string>, name: string): string {
-  if (Object.hasOwn(map, name) && map[name]) return map[name] ?? "";
-  const lower = name.toLowerCase();
+function indexLogMap(map: Record<string, string>): Map<string, string> {
+  const indexed = new Map<string, string>();
   for (const [k, v] of Object.entries(map)) {
-    if (k.toLowerCase() === lower && v) return v;
+    if (v) indexed.set(k.toLowerCase(), v);
   }
-  return "";
+  return indexed;
 }
 
 function logMatchesLastRun(logDate: string | null, lastMs: number): boolean {
   if (!logDate || !isValidCalendarDate(logDate)) return false;
   const logStart = Date.parse(`${logDate}T00:00:00.000Z`);
   if (Number.isNaN(logStart)) return false;
-  // Allow +/- 1 day tolerance for local-time log header vs UTC ISO ledger timestamp.
-  return Math.abs(lastMs - (logStart + DAY_MS / 2)) <= 1.5 * DAY_MS;
+  // Cover any timezone offset (-12h to +14h) around the log's calendar day without bleeding into adjacent days.
+  return lastMs >= logStart - 14 * 3_600_000 && lastMs <= logStart + DAY_MS + 14 * 3_600_000;
 }
 
 export function buildSourceHealth(
@@ -651,6 +657,9 @@ export function buildSourceHealth(
       byBoard.set(key, { displayName: row.name, rows: [{ entry: row, ms, order: i }] });
     }
   }
+
+  const logErrorsByLower = indexLogMap(runLog.errors);
+  const logPartialByLower = indexLogMap(runLog.partial);
 
   const boards: SourceHealthBoard[] = [];
   for (const [, bucket] of byBoard) {
@@ -715,15 +724,18 @@ export function buildSourceHealth(
     let runsInARow = streak;
 
     const logMatches = logMatchesLastRun(runLog.date, lastItem.ms);
+    const nameLower = name.toLowerCase();
+    const logErr = logMatches ? (logErrorsByLower.get(nameLower) ?? "") : "";
+    const logPart = logMatches ? (logPartialByLower.get(nameLower) ?? "") : "";
     if (state === "ok") {
       since = null;
       sinceFloor = false;
       runsInARow = 0;
-    } else if (logMatches && lookupLogDetail(runLog.errors, name)) {
-      lastError = lookupLogDetail(runLog.errors, name);
+    } else if (logErr) {
+      lastError = logErr;
       basis = "ledger + scan log";
-    } else if (logMatches && last.status === "partial" && lookupLogDetail(runLog.partial, name)) {
-      lastError = `${WHY_BY_LEDGER.get("partial") ?? "Only partly read"}: ${lookupLogDetail(runLog.partial, name)}`;
+    } else if (last.status === "partial" && logPart) {
+      lastError = `${WHY_BY_LEDGER.get("partial") ?? "Only partly read"}: ${logPart}`;
       basis = "ledger + scan log";
     } else {
       lastError = WHY_BY_LEDGER.get(last.status) ?? "";
@@ -855,10 +867,9 @@ export function buildJobBoards(
     const hit = latestByLower.get(portal.name.toLowerCase())?.entry ?? null;
     let state: BoardRowState;
     if (!portal.enabled) state = "off";
+    else if (hit) state = isHealthyLedgerStatus(hit.status) ? "ok" : "bad";
     else if (portal.method === "websearch") state = "search";
-    else if (!hit) state = "new";
-    else if (isHealthyLedgerStatus(hit.status)) state = "ok";
-    else state = "bad";
+    else state = "new";
 
     return {
       name: portal.name,

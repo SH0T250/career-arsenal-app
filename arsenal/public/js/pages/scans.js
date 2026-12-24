@@ -707,9 +707,15 @@ export function mountScans(doc) {
       if (!isValidScansResponse(payload)) {
         throw new Error("Unexpected response format from /api/scans.");
       }
-      data = payload;
-      loadError = "";
-      renderAll();
+      const prevData = data;
+      try {
+        data = payload;
+        loadError = "";
+        renderAll();
+      } catch (renderErr) {
+        data = prevData;
+        throw renderErr;
+      }
     } catch (err) {
       if (destroyed || seq !== requestSeq) return;
       loadingNotice.hidden = true;
