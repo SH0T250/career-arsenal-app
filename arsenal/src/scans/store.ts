@@ -1017,3 +1017,43 @@ export function readLatestScanTimestamp(dataRoot: string): string | null {
   }
   return bestTs;
 }
+
+/**
+ * Latest scan run (timestamp and status) from data/scan-runs.tsv, read through
+ * the same confined, size-bounded reader the Scans page uses. Returns null when
+ * the log is missing or has no valid runs.
+ */
+export function readLatestScanRun(
+  dataRoot: string,
+): { timestamp: string; status: string; latestRowInvalid: boolean } | null {
+  const runsText = readConfinedTsv(dataRoot, ["data", "scan-runs.tsv"], MAX_SCAN_RUNS_BYTES, true);
+  const runs = parseScanRuns(runsText);
+  const last = runs.at(-1);
+  const latestRowInvalid = lastScanRowIsInvalid(runsText);
+  if (!last && !latestRowInvalid) return null;
+  if (!last) return { timestamp: "", status: "", latestRowInvalid: true };
+  return { timestamp: last.timestamp, status: last.status, latestRowInvalid };
+}
+
+/**
+ * True when the last non-empty data row of the scan log cannot be parsed as a
+ * run. parseScanRuns drops those rows, so the Overview uses this to warn
+ * instead of showing an older run as the latest.
+ */
+function lastScanRowIsInvalid(text: string): boolean {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0);
+  if (lines.length < 2) return false;
+  const headers = (lines[0] ?? "").split("\t").map((h) => h.trim());
+  const idxTs = headers.indexOf("timestamp");
+  const idxFound = headers.indexOf("found");
+  if (idxTs < 0 || idxFound < 0) return true;
+  const cols = (lines[lines.length - 1] ?? "").split("\t");
+  if (cols.length !== headers.length) return true;
+  const ts = cap(cols[idxTs], 64);
+  if (!ts || Number.isNaN(parseZonedIsoTimestamp(ts))) return true;
+  const idxStatus = headers.indexOf("status");
+  if (idxStatus >= 0 && !cap(cols[idxStatus], 40)) return true;
+  return false;
+}

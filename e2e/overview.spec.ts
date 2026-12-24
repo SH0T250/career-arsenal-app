@@ -62,7 +62,7 @@ async function startWorkspaceServer(
     routes: appRoutes(repoRoot, {
       liveHub,
       actionQueue: { db: wsDb.db, liveHub },
-      applications: { db: wsDb.db },
+      applications: { db: wsDb.db, dataRoot },
       getStatus: () => ({
         ok: true,
         live: !liveHub.closed && watcher.watchedCount > 0,
@@ -118,7 +118,9 @@ test("renders Overview KPIs, breakdown, attention queue, and activity from demo 
     const seen = watchPage(page);
     await page.goto(srv.url);
     await expect(page).toHaveURL(/\/#overview$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Welcome back to the War Room" }),
+    ).toBeVisible();
 
     await expect(page.getByTestId("kpi-active").locator(".ov-kpi-value")).toHaveText("3");
 
@@ -395,5 +397,176 @@ test("refreshes Overview live over SSE when disk files change and preserves acti
     await expect(page.locator(`[data-ov-link="${focusedKey}"]`)).toBeFocused();
   } finally {
     await srv.close();
+  }
+});
+
+test.describe("Overview parity Part 1", () => {
+  const viewports = [
+    { width: 1440, height: 900 },
+    { width: 1280, height: 720 },
+    { width: 1024, height: 768 },
+    { width: 768, height: 1024 },
+    { width: 390, height: 844 },
+    { width: 320, height: 640 },
+  ];
+
+  test("shows the welcome header, status lights, Needs you now, and KPI sparklines", async ({
+    page,
+  }) => {
+    const srv = await startWorkspaceServer({ withDemo: true });
+    try {
+      const seen = watchPage(page);
+      await page.goto(srv.url);
+      const heading = page.getByRole("heading", { level: 1, name: "Welcome back to the War Room" });
+      await expect(heading).toBeVisible();
+      await expect(page.getByTestId("overview-reminder")).not.toBeEmpty();
+
+      const lights = page.getByTestId("overview-lights");
+      await expect(lights).toBeVisible();
+      await expect(lights.getByRole("link")).toHaveCount(4);
+      await expect(page.getByTestId("overview-light-scan")).toHaveAttribute("href", "#scans");
+      await expect(page.getByTestId("overview-light-mail")).toHaveAttribute("href", "#mail");
+      await expect(page.getByTestId("overview-light-ready")).toHaveAttribute("href", "#ready");
+      await expect(page.getByTestId("overview-light-interviews")).toHaveAttribute(
+        "href",
+        "#interviews",
+      );
+      for (const key of ["scan", "mail", "ready", "interviews"]) {
+        const state = await page.getByTestId("overview-light-" + key).getAttribute("data-state");
+        expect(["ok", "warn", "stale", "idle"]).toContain(state);
+      }
+      // Compare the rendered scan light with the server pulse, so the assertion
+      // does not depend on the wall clock or the demo log date.
+      const pulseRes = await page.request.get(srv.url.replace(/\/$/, "") + "/api/overview");
+      const pulseBody = (await pulseRes.json()) as { pulse: { scan: { state: string } } };
+      await expect(page.getByTestId("overview-light-scan")).toHaveAttribute(
+        "data-state",
+        pulseBody.pulse.scan.state,
+      );
+      await expect(page.getByTestId("overview-light-mail")).toHaveAttribute("data-state", "idle");
+      await expect(page.getByTestId("overview-light-mail")).toContainText("No sweep logged yet");
+
+      await expect(page.getByRole("heading", { level: 2, name: "Needs you now" })).toBeVisible();
+      await expect(page.getByTestId("overview-chip-scan-stale")).toHaveAttribute("href", "#scans");
+
+      for (const id of ["active", "interviews", "recent", "score"]) {
+        const spark = page.getByTestId("kpi-" + id + "-spark");
+        await expect(spark).toHaveCount(1);
+        await expect(spark).toHaveAttribute("role", "img");
+        expect(await spark.locator("rect").count()).toBe(14);
+        expect(((await spark.getAttribute("aria-label")) ?? "").length).toBeGreaterThan(10);
+      }
+      await expect(page.locator(".ov-kpi-label")).toHaveText([
+        "Active Roles",
+        "Interviews",
+        "Last 7 Days",
+        "Average Score",
+      ]);
+
+      expect(seen.consoleErrors).toEqual([]);
+      expect(seen.pageErrors).toEqual([]);
+      const violations = await page.evaluate(
+        () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+      );
+      expect(violations).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("status lights and chips navigate with the keyboard", async ({ page }) => {
+    const srv = await startWorkspaceServer({ withDemo: true });
+    try {
+      await page.goto(srv.url);
+      const scan = page.getByTestId("overview-light-scan");
+      await scan.focus();
+      await expect(scan).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/#scans$/);
+
+      await page.goto(srv.url);
+      const chip = page.getByTestId("overview-chip-scan-stale");
+      await chip.focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/#scans$/);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("shows status lights and a quiet state on an empty workspace", async ({ page }) => {
+    const srv = await startWorkspaceServer();
+    try {
+      const seen = watchPage(page);
+      await page.goto(srv.url);
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Welcome back to the War Room" }),
+      ).toBeVisible();
+      await expect(page.getByTestId("overview-empty")).toBeVisible();
+      await expect(page.getByTestId("overview-lights").getByRole("link")).toHaveCount(4);
+      await expect(page.getByTestId("overview-light-scan")).toHaveAttribute("data-state", "idle");
+      await expect(page.getByTestId("overview-needs-quiet")).toHaveText(
+        "All clear. Nothing needs you right now.",
+      );
+      await expect(page.getByTestId("overview-reminder")).toContainText(
+        "No interviews in the next 7 days.",
+      );
+      expect(seen.consoleErrors).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  for (const vp of viewports) {
+    test(
+      "fits without overflow or clipped search placeholder at " + vp.width + "x" + vp.height,
+      async ({ page }) => {
+        const srv = await startWorkspaceServer({ withDemo: true });
+        try {
+          await page.setViewportSize(vp);
+          if (vp.width === 320) {
+            await page.addInitScript(() => {
+              document.addEventListener("DOMContentLoaded", () => {
+                document.documentElement.style.fontSize = "200%";
+              });
+            });
+          }
+          await page.goto(srv.url);
+          await expect(page.getByTestId("overview-lights")).toBeVisible();
+
+          const overflow = await page.evaluate(
+            () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          );
+          expect(overflow).toBeLessThanOrEqual(1);
+
+          const clipped = await page.evaluate(() => {
+            const input = document.querySelector<HTMLInputElement>("#global-search-input");
+            if (!input) return "missing";
+            const style = getComputedStyle(input);
+            const canvas = document.createElement("canvas");
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return "no-canvas";
+            ctx.font = style.font;
+            const textWidth = ctx.measureText(input.placeholder).width;
+            const avail =
+              input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return textWidth <= avail + 0.5 ? "fits" : "clipped " + textWidth + " > " + avail;
+          });
+          expect(clipped).toBe("fits");
+
+          const badCase = await page.evaluate(() => {
+            const texts = [
+              ...document.querySelectorAll(
+                ".ov-light-label, .ov-needs-title, .ov-chip-label, .ov-welcome-main",
+              ),
+            ].map((n) => (n.textContent ?? "").trim());
+            return texts.filter((t) => t.length > 0 && t[0] !== t[0]?.toUpperCase());
+          });
+          expect(badCase).toEqual([]);
+        } finally {
+          await srv.close();
+        }
+      },
+    );
   }
 });

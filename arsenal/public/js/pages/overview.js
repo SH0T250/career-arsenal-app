@@ -15,9 +15,14 @@ import {
 } from "../applications-model.js";
 import {
   attentionReasonTone,
+  buildAlertChips,
+  buildStatusLights,
+  buildWelcomeLine,
   formatActivityTransition,
   formatKpiScore,
   isValidOverviewResponse,
+  sparklineBars,
+  sparklineSummary,
 } from "../overview-model.js";
 import { hashFor, hashForApplication } from "../router.js";
 import {
@@ -30,6 +35,9 @@ import {
 /** @typedef {import("../overview-model.js").OverviewAttentionItem} OverviewAttentionItem */
 /** @typedef {import("../overview-model.js").OverviewResponse} OverviewResponse */
 /** @typedef {import("../overview-model.js").OverviewStatusBucket} OverviewStatusBucket */
+/** @typedef {import("../overview-model.js").OverviewPulse} OverviewPulse */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 /**
  * @typedef {object} MountOverviewOptions
@@ -117,24 +125,152 @@ function restoreFocusKey(container, key, fallback) {
 }
 
 /**
+ * OV2 compact system status lights. Each light links to the page that
+ * inspects or fixes it, and names its state in text for screen readers.
+ *
+ * @param {Document} doc
+ * @param {OverviewPulse} pulse
+ * @returns {HTMLElement}
+ */
+function buildStatusLightRow(doc, pulse) {
+  const nav = el(doc, "section", "ov-lights");
+  nav.setAttribute("aria-labelledby", "ov-lights-heading");
+  nav.setAttribute("data-testid", "overview-lights");
+  const lightsHeading = el(doc, "h2", "ov-sr-only", "System status");
+  lightsHeading.id = "ov-lights-heading";
+  nav.append(lightsHeading);
+  const list = el(doc, "ul", "ov-lights-list");
+  for (const light of buildStatusLights(pulse)) {
+    const li = el(doc, "li", "ov-light-item");
+    const link = doc.createElement("a");
+    link.className = "ov-light";
+    link.href = light.href;
+    link.setAttribute("data-state", light.state);
+    link.setAttribute("data-ov-link", "light-" + light.key);
+    link.setAttribute("data-testid", "overview-light-" + light.key);
+    const dot = el(doc, "span", "ov-light-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const text = el(doc, "span", "ov-light-text");
+    text.append(
+      el(doc, "span", "ov-light-label", light.label),
+      el(doc, "span", "ov-light-detail", light.detail),
+    );
+    const sr = el(doc, "span", "ov-sr-only", ", " + light.stateLabel);
+    link.append(dot, text, sr);
+    li.append(link);
+    list.append(li);
+  }
+  nav.append(list);
+  return nav;
+}
+
+/**
+ * OV3 "Needs you now" alert chips, or a calm quiet state.
+ *
+ * @param {Document} doc
+ * @param {OverviewPulse} pulse
+ * @returns {HTMLElement}
+ */
+function buildNeedsYou(doc, pulse) {
+  const chips = buildAlertChips(pulse);
+  const box = el(doc, "section", "ov-needs");
+  box.setAttribute("aria-labelledby", "ov-needs-heading");
+  box.setAttribute("data-testid", "overview-needs");
+  const head = el(doc, "div", "ov-needs-head");
+  const title = el(doc, "h2", "ov-needs-title", "Needs you now");
+  title.id = "ov-needs-heading";
+  head.append(title);
+  if (chips.length > 0) {
+    const count = el(doc, "span", "ov-panel-count", String(chips.length));
+    count.setAttribute("aria-label", chips.length === 1 ? "1 item" : chips.length + " items");
+    head.append(count);
+  }
+  box.append(head);
+
+  if (chips.length === 0) {
+    const quiet = el(doc, "p", "ov-needs-quiet", "All clear. Nothing needs you right now.");
+    quiet.setAttribute("data-testid", "overview-needs-quiet");
+    box.append(quiet);
+    return box;
+  }
+
+  const list = el(doc, "ul", "ov-needs-list");
+  for (const chip of chips) {
+    const li = el(doc, "li", "ov-needs-item");
+    const link = doc.createElement("a");
+    link.className = "ov-chip";
+    link.href = chip.href;
+    link.setAttribute("data-level", chip.level);
+    link.setAttribute("data-ov-link", "chip-" + chip.key);
+    link.setAttribute("data-testid", "overview-chip-" + chip.key);
+    const dot = el(doc, "span", "ov-chip-dot");
+    dot.setAttribute("aria-hidden", "true");
+    link.append(dot, el(doc, "span", "ov-chip-label", chip.label));
+    li.append(link);
+    list.append(li);
+  }
+  box.append(list);
+  return box;
+}
+
+/**
+ * OV4 SVG bar sparkline. Built with createElementNS and attributes only, so it
+ * stays inside the strict CSP. Flat or empty series draw a quiet baseline.
+ *
+ * @param {Document} doc
+ * @param {readonly number[]} series
+ * @param {string} subject
+ * @param {string} windowText
+ * @param {string} testId
+ * @returns {SVGSVGElement}
+ */
+function buildSparkline(doc, series, subject, windowText, testId) {
+  const geo = sparklineBars(series);
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", geo.flat ? "ov-spark is-flat" : "ov-spark");
+  svg.setAttribute("viewBox", "0 0 " + geo.width + " " + geo.height);
+  svg.setAttribute("width", String(geo.width));
+  svg.setAttribute("height", String(geo.height));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", sparklineSummary(subject, series, windowText));
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("data-testid", testId);
+  for (const bar of geo.bars) {
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(bar.x));
+    rect.setAttribute("y", String(bar.y));
+    rect.setAttribute("width", String(bar.width));
+    rect.setAttribute("height", String(bar.height));
+    rect.setAttribute("rx", "1");
+    rect.setAttribute("class", bar.value > 0 ? "ov-spark-bar is-on" : "ov-spark-bar");
+    svg.append(rect);
+  }
+  return svg;
+}
+
+/**
  * @param {Document} doc
  * @param {string} label
  * @param {string} value
  * @param {string} subtext
  * @param {string} testId
  * @param {"accent" | "violet" | "gold" | "neutral"} tone
+ * @param {SVGSVGElement} [spark]
  * @returns {HTMLElement}
  */
-function buildKpiCard(doc, label, value, subtext, testId, tone) {
+function buildKpiCard(doc, label, value, subtext, testId, tone, spark) {
   const card = el(doc, "div", "ov-kpi-card");
   card.setAttribute("data-testid", testId);
   card.setAttribute("data-tone", tone);
 
+  const top = el(doc, "div", "ov-kpi-top");
   const labelEl = el(doc, "p", "ov-kpi-label", label);
+  top.append(labelEl);
+  if (spark) top.append(spark);
   const valueEl = el(doc, "p", "ov-kpi-value", value);
   const subEl = el(doc, "p", "ov-kpi-sub", subtext);
 
-  card.append(labelEl, valueEl, subEl);
+  card.append(top, valueEl, subEl);
   return card;
 }
 
@@ -156,14 +292,23 @@ function buildKpiGrid(doc, data) {
       ? `Top ${formatKpiScore(kpis.topScore)} across ${kpis.scoredCount} scored`
       : "No scored roles yet";
 
+  const sparks = data.pulse.sparks;
+  const windowText = "in the last 14 days";
   grid.append(
     buildKpiCard(
       doc,
-      "Active roles",
+      "Active Roles",
       String(kpis.active),
       `of ${kpis.total} total`,
       "kpi-active",
       "accent",
+      buildSparkline(
+        doc,
+        sparks.active,
+        "Currently active roles by their date",
+        windowText,
+        "kpi-active-spark",
+      ),
     ),
     buildKpiCard(
       doc,
@@ -172,15 +317,37 @@ function buildKpiGrid(doc, data) {
       offersSub,
       "kpi-interviews",
       "violet",
+      buildSparkline(
+        doc,
+        sparks.interviews,
+        "Interviews by interview date",
+        windowText,
+        "kpi-interviews-spark",
+      ),
     ),
-    buildKpiCard(doc, "Last 7 days", String(kpis.recent7d), recentSub, "kpi-recent", "neutral"),
     buildKpiCard(
       doc,
-      "Average score",
+      "Last 7 Days",
+      String(kpis.recent7d),
+      recentSub,
+      "kpi-recent",
+      "neutral",
+      buildSparkline(doc, sparks.recent, "Roles by their date", windowText, "kpi-recent-spark"),
+    ),
+    buildKpiCard(
+      doc,
+      "Average Score",
       formatKpiScore(kpis.averageScore),
       scoreSub,
       "kpi-score",
       "gold",
+      buildSparkline(
+        doc,
+        sparks.scored,
+        "Scored roles by their date",
+        windowText,
+        "kpi-score-spark",
+      ),
     ),
   );
   return grid;
@@ -415,11 +582,16 @@ export function mountOverview(doc, options = {}) {
   const header = el(doc, "div", "ov-header");
   header.setAttribute("data-ed-panel", "hero");
   const titleGroup = el(doc, "div", "ov-title-group");
-  const eyebrow = el(doc, "p", "page-eyebrow", "Command center");
-  const heading = el(doc, "h1", "page-heading ov-heading", "Overview");
+  const heading = el(doc, "h1", "page-heading ov-heading ov-welcome");
   heading.id = "overview-heading";
   heading.tabIndex = -1;
-  titleGroup.append(eyebrow, heading);
+  heading.append(
+    el(doc, "span", "ov-welcome-lead", "Welcome back to the"),
+    el(doc, "span", "ov-welcome-main", "War Room"),
+  );
+  const reminder = el(doc, "p", "ov-reminder");
+  reminder.setAttribute("data-testid", "overview-reminder");
+  titleGroup.append(heading, reminder);
 
   const headerMeta = el(doc, "div", "ov-header-meta");
   const syncMeta = el(doc, "p", "ov-sync-meta");
@@ -492,10 +664,13 @@ export function mountOverview(doc, options = {}) {
 
     if (currentData !== null) {
       syncMeta.textContent = formatSyncTimestamp(currentData.syncedAt);
+      reminder.textContent = buildWelcomeLine(currentData.pulse);
     } else if (loading) {
+      reminder.textContent = "";
       syncMeta.textContent = "Loading index...";
     } else {
       syncMeta.textContent = "Index unavailable";
+      reminder.textContent = "";
     }
 
     renderBanner();
@@ -549,12 +724,20 @@ export function mountOverview(doc, options = {}) {
         el(doc, "p", "empty-state-text", bodyText),
         hint,
       );
-      bodySlot.replaceChildren(card);
+      const emptyWrap = doc.createDocumentFragment();
+      emptyWrap.append(
+        buildStatusLightRow(doc, currentData.pulse),
+        buildNeedsYou(doc, currentData.pulse),
+        card,
+      );
+      bodySlot.replaceChildren(emptyWrap);
       restoreFocusKey(section, focusKey, heading);
       return;
     }
 
     const fragment = doc.createDocumentFragment();
+    fragment.append(buildStatusLightRow(doc, currentData.pulse));
+    fragment.append(buildNeedsYou(doc, currentData.pulse));
     fragment.append(buildKpiGrid(doc, currentData));
 
     const columns = el(doc, "div", "ov-columns");
@@ -641,6 +824,19 @@ export function mountOverview(doc, options = {}) {
   };
   window.addEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
 
+  // Ages and due dates move while a tab stays open, so reload when the tab
+  // becomes visible again and every 5 minutes while it is visible.
+  const onVisibility = () => {
+    if (doc.visibilityState === "visible") void loadOverview();
+  };
+  doc.addEventListener("visibilitychange", onVisibility);
+  const ageTimer = setInterval(
+    () => {
+      if (!destroyed && doc.visibilityState === "visible") void loadOverview();
+    },
+    5 * 60 * 1000,
+  );
+
   void loadOverview();
 
   return {
@@ -651,6 +847,8 @@ export function mountOverview(doc, options = {}) {
     destroy: () => {
       destroyed = true;
       window.removeEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
+      doc.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(ageTimer);
       if (loadingAnnounceTimer !== null) {
         clearTimeout(loadingAnnounceTimer);
         loadingAnnounceTimer = null;
