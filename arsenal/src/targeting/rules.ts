@@ -14,8 +14,10 @@ import {
 export const BRIEF_SECTIONS = [
   "Target Archetypes",
   "Comp Strategy",
+  "Compensation Strategy",
   "Location Scoring",
   "Hard DQ",
+  "Hard Disqualification",
   "Quick Scoring Guide",
   "Soft Red Flags",
   "Priority Override",
@@ -141,7 +143,11 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   const text = String(md ?? "")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<!--[\s\S]*$/, "");
-  for (const raw of text.split(/\r?\n/)) {
+  const rawLines = text.split(/\r?\n/);
+  for (const [lineIndex, raw] of rawLines.entries()) {
+    // A table header is the row directly above the |---| delimiter row.
+    const nextLine = (rawLines[lineIndex + 1] ?? "").trim();
+    const isTableHeader = raw.trim().startsWith("|") && /^\|?\s*:?-{2,}/.test(nextLine);
     // Up to 3 leading spaces are allowed before a Markdown heading.
     const heading = raw.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading && (heading[1] ?? "").length <= 2) {
@@ -150,6 +156,7 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       current = matched ? { title: displayBriefText(headingText), lines: [] } : null;
       lastKind = null;
       excludedDepth = null;
+      tableHasNumberColumn = false;
       if (current) out.push(current);
       lastDropped = false;
       continue;
@@ -159,6 +166,7 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     const subheading = heading && (heading[1] ?? "").length >= 3 ? heading : null;
     if (subheading) {
       // A nested heading ends the paragraph or bullet above it.
+      tableHasNumberColumn = false;
       lastKind = null;
       lastDropped = false;
       const level = (subheading[1] ?? "").length;
@@ -199,15 +207,17 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
         .map((cell) => plainMarkdown(cell.replace(/\uE000/g, "|")));
       if (cells.length > 0 && cells[0] === "") cells.shift();
       if (cells.length > 0 && cells[cells.length - 1] === "" && /\|\s*$/.test(line)) cells.pop();
-      if (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell))) {
+      if (
+        isTableHeader ||
+        (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell)))
+      ) {
         // Only a table whose header starts with "#" has a row-number column.
         tableHasNumberColumn = (cells[0] ?? "") === "#";
         continue;
       }
+      // In a numbered table, drop the first column by position, even when its cell is blank.
+      if (tableHasNumberColumn && cells.length > 1) cells.shift();
       const kept = cells.filter(Boolean);
-      if (tableHasNumberColumn && kept.length > 1 && /^\d+[.)]?$/.test(kept[0] ?? "")) {
-        kept.shift();
-      }
       const [firstCell, ...restCells] = kept;
       const joined =
         firstCell === undefined

@@ -305,3 +305,11 @@ describe("targeting chip fixes from review round 16", () => {
     expect(formatChipLabel("rest of the api team")).toBe("Rest of the API Team");
   });
 });
+
+describe("targeting chip fixes from review round 17", () => {
+  it("reads rest apis as REST APIs and keeps US as the country after for", () => {
+    expect(formatChipLabel("rest apis")).toBe("REST APIs");
+    expect(formatChipLabel("remote for us")).toBe("Remote for US");
+    expect(formatChipLabel("about us page")).toBe("About Us Page");
+  });
+});

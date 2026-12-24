@@ -299,3 +299,30 @@ describe("targeting fixes from review round 16", () => {
     ]);
   });
 });
+
+describe("targeting grading table fixes from review round 17", () => {
+  it("recognizes the displayed Compensation Strategy and Hard Disqualification headings", () => {
+    const sections = briefRules(
+      "## Compensation Strategy\n- Target $150k\n## Hard Disqualification\n- No travel",
+    );
+    expect(sections.map((s) => s.title)).toEqual([
+      "Compensation Strategy",
+      "Hard Disqualification",
+    ]);
+  });
+
+  it("detects header rows by the delimiter row and strips the number column by position", () => {
+    const custom = briefRules(
+      "## Target Archetypes\n| # | Role | Proof |\n|---|---|---|\n| 1 | Platform Engineer | Cloud |",
+    );
+    expect(custom[0]?.lines).toEqual(["Platform Engineer: Cloud"]);
+    const blank = briefRules(
+      "## Quick Scoring Guide\n| # | Score | Meaning |\n|---|---|---|\n|  | 5 | Strong fit |",
+    );
+    expect(blank[0]?.lines).toEqual(["5: Strong fit"]);
+    const nested = briefRules(
+      "## Quick Scoring Guide\n| # | Score | Meaning |\n|---|---|---|\n| 1 | 5 | Strong fit |\n### Remote roles\n| 5 | PASS | ok |",
+    );
+    expect(nested[0]?.lines).toEqual(["5: Strong fit", "Remote roles", "5: PASS - ok"]);
+  });
+});

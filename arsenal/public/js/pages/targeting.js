@@ -878,11 +878,49 @@ export function mountTargeting(doc) {
       : 'Switch to "' +
         displayName +
         '"? No preset is active. If any current targeting files exist, save them first with Save Current as Preset, then switch.';
+    // With no active preset and files on disk, the server always refuses the switch, so show
+    // the save-first guidance instead of a confirmation that cannot succeed.
+    let liveFilesExist = editorFileExists;
+    if (!activeName) {
+      try {
+        const reads = await Promise.all(
+          PARAM_FILES.map((meta) =>
+            win
+              .fetch("/api/presets/file?name=" + encodeURIComponent(meta.name), {
+                cache: "no-store",
+              })
+              .then((r) => r.json()),
+          ),
+        );
+        liveFilesExist = reads.some(
+          (body) => !(body && typeof body === "object" && body.exists === false),
+        );
+      } catch {
+        liveFilesExist = true;
+      }
+      if (destroyed) return;
+    }
+    if (!activeName && liveFilesExist) {
+      showToast(
+        "No preset is active. Save your current files with Save Current as Preset, then switch.",
+        false,
+      );
+      return;
+    }
     if (
+      activeName &&
       !win.confirm(
         editor.dirty
           ? switchNote + " Your unsaved edits in the editor will be discarded."
           : switchNote,
+      )
+    )
+      return;
+    if (
+      !activeName &&
+      editor.dirty &&
+      !win.confirm(
+        'Switch to "' + displayName + '"? Your unsaved edits in the editor will be discarded.',
       )
     )
       return;

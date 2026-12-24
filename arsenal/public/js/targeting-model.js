@@ -438,7 +438,6 @@ const PRONOUN_IT_PREVIOUS_WORDS = new Set([
   "to",
 ]);
 
-/** True while formatting a chip whose text mentions API, so "rest api" reads "REST API". */
 /** Lowercase word before and after the chip word being capitalized. */
 let chipPreviousWord = "";
 let chipNextWord = "";
@@ -449,7 +448,6 @@ const PRONOUN_US_PREVIOUS_WORDS = new Set([
   "join",
   "contact",
   "about",
-  "for",
   "help",
   "hire",
   "choose",
@@ -474,7 +472,7 @@ function capitalizeChipWord(word) {
   if (canonical && word !== word.toLowerCase() && word !== word.toUpperCase()) return canonical;
   if (!word || word !== word.toLowerCase()) return word;
   // "rest" is an ordinary word ("Rest of World"); it reads REST only directly before API.
-  if (word === "rest") return chipNextWord === "api" ? "REST" : "Rest";
+  if (word === "rest") return chipNextWord === "api" || chipNextWord === "apis" ? "REST" : "Rest";
   // "stem" is the STEM acronym unless it names stem cells.
   if (word === "stem") return chipNextWord === "cell" || chipNextWord === "cells" ? "Stem" : "STEM";
   // "us" is the country unless it is the pronoun after a verb or preposition ("Work with Us").
