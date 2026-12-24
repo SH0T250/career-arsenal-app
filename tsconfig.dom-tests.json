@@ -20,6 +20,7 @@
     "tests/leads-model.test.ts",
     "tests/action-queue-model.test.ts",
     "tests/ready-model.test.ts",
+    "tests/topbar-model.test.ts",
     "tests/documents-model.test.ts",
     "tests/answers-model.test.ts",
     "tests/learn-model.test.ts",

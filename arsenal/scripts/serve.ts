@@ -474,6 +474,10 @@ const server = await startServer({
       dataRoot: config.dataRoot,
       liveHub,
     },
+    topbar: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+    },
     getStatus: () => ({
       ok: true,
       live: !liveHub.closed && watcher.watchedCount > 0,

@@ -28,6 +28,7 @@ describe("design shell source", () => {
       "css/targeting.css",
       "css/tokens.css",
       "css/tools.css",
+      "css/topbar.css",
       "css/websites.css",
       "index.html",
       "js/action-queue-model.js",
@@ -73,6 +74,8 @@ describe("design shell source", () => {
       "js/settings-model.js",
       "js/targeting-model.js",
       "js/tools-model.js",
+      "js/topbar-model.js",
+      "js/topbar.js",
       "js/websites-model.js",
       "prep.html",
     ]);

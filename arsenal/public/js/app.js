@@ -30,6 +30,7 @@ import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
+import { mountTopbar } from "./topbar.js";
 
 /** @typedef {import("./nav.js").PageId} PageId */
 /** @typedef {import("./router.js").ParsedRoute<PageId>} ParsedPageRoute */
@@ -475,6 +476,7 @@ function route() {
     if (activePage?.destroy) activePage.destroy();
     activePage = mountPage(parsed);
   }
+  const prevAcceptedHash = acceptedHash;
   stampIfFreshPush();
   canonicalizeHash();
   acceptedHash = window.location.hash;
@@ -493,7 +495,9 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
+  const hashChanged = acceptedHash !== prevAcceptedHash;
   document.title = `${label} | Career Arsenal`;
+  if (hashChanged) topbar.closePopovers();
   actionQueue.onPageChange(parsed.page);
   revealCurrentDockLink();
 }
@@ -565,12 +569,14 @@ window.addEventListener("storage", (event) => {
   if (event.key !== null && event.key !== STORAGE_KEY) return;
   const previous = document.documentElement.getAttribute("data-accent");
   const accent = syncAccentFromStorage();
+  topbar.syncAccent(accent);
   syncSettingsRadios(view, accent, previous !== accent);
 });
 
 let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
+  void topbar.refreshSummary();
   actionQueue.onRefresh();
   editMode.onRefresh();
   if (activePage?.id !== "answers") void refreshAnswersBadge();
@@ -600,6 +606,15 @@ view.addEventListener("focusout", (event) => {
 });
 
 syncAccentFromStorage();
+const topbar = mountTopbar(document, {
+  getStorage: safeLocalStorage,
+  onAccentChange: (accent) => {
+    syncSettingsRadios(view, accent, false);
+  },
+  onNavigateHash: (hash) => {
+    window.location.hash = hash;
+  },
+});
 buildNav();
 const actionQueue = mountActionQueue(document, { initialPage: DEFAULT_PAGE });
 actionQueueHost.replaceChildren(actionQueue.element);

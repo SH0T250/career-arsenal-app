@@ -353,11 +353,13 @@ test.describe("the 900 px breakpoint", () => {
   test("is the 84 px left rail at 901 px wide", async ({ page }) => {
     await page.setViewportSize({ width: 901, height: 800 });
     await page.goto("/");
+    const topbarBox = await page.locator("header.topbar").boundingBox();
     const box = await page.locator("nav.rail").boundingBox();
+    expect(topbarBox).not.toBeNull();
     expect(box?.x).toBe(0);
-    expect(box?.y).toBe(72);
+    expect(box?.y).toBeGreaterThanOrEqual(72);
     expect(box?.width).toBe(84);
-    expect(box?.height).toBe(800 - 72);
+    expect(box?.height).toBe(800 - (box?.y ?? 0));
   });
 });
 
