@@ -779,10 +779,15 @@ export function mountEditMode(doc, options = {}) {
     // Applications "Edit notes and follow-up" button, the picker follows it.
     const prevPick = drawer.querySelector('form[data-ed-pick-app] select[name="appId"]');
     const loadedId = selectedAppId ?? "";
-    const pickValue =
-      prevPick instanceof HTMLSelectElement && prevPick.dataset.edPickBase === loadedId
-        ? prevPick.value
-        : loadedId;
+    let pickValue = loadedId;
+    if (prevPick instanceof HTMLSelectElement && prevPick.dataset.edPickBase === loadedId) {
+      // An empty picker is an intentional clear only when the loaded row was
+      // available in it. While the list is still loading, or when the loaded row
+      // is not listed, the empty picker just follows the loaded row.
+      const loadedListed =
+        loadedId === "" || Array.from(prevPick.options).some((opt) => opt.value === loadedId);
+      pickValue = prevPick.value === "" && !loadedListed ? loadedId : prevPick.value;
+    }
     select.dataset.edPickBase = loadedId;
 
     const placeholderOpt = doc.createElement("option");

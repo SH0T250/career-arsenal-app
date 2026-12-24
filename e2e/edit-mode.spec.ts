@@ -462,6 +462,55 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 
+  test("a row opened from Applications shows in the picker once a delayed list arrives", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    let releaseList = () => {};
+    try {
+      // Hold every applications list response so the Job row picker is built
+      // before its options exist.
+      const held = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let listCalls = 0;
+      await page.route(/\/api\/applications\?/, async (route) => {
+        listCalls += 1;
+        await held;
+        await route.continue();
+      });
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#applications/4");
+      await page.getByTestId("edit-mode-toggle").click();
+      const editRow = page.getByTestId("apps-edit-row-btn");
+      await expect(editRow).toBeVisible();
+      const pickSelect = page.locator('form[data-ed-pick-app] select[name="appId"]');
+      await page.getByTestId("edit-tab-row").click();
+      await expect(pickSelect).toBeVisible();
+      const detailLoaded = page.waitForResponse((res) =>
+        res.url().includes("/api/applications/detail?"),
+      );
+      await editRow.click();
+      await detailLoaded;
+      await expect.poll(() => listCalls).toBeGreaterThanOrEqual(2);
+
+      // Leave the Job row tab and come back while the list is still held, so the
+      // picker is rebuilt empty for the loaded row.
+      await page.getByTestId("edit-tab-panels").click();
+      await page.getByTestId("edit-tab-row").click();
+      await expect(pickSelect).toBeVisible();
+      const listed = page.waitForResponse((res) => /\/api\/applications\?/.test(res.url()));
+      releaseList();
+      await listed;
+      await expect(pickSelect.locator("option")).not.toHaveCount(1);
+      await expect(page.locator('form[data-ed-app-save="4"]')).toBeVisible();
+      await expect(pickSelect).toHaveValue("4");
+    } finally {
+      releaseList();
+      await srv.close();
+    }
+  });
+
   test("mobile 390px viewport opens drawer cleanly with zero horizontal overflow", async ({
     page,
   }) => {
