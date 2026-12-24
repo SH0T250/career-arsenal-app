@@ -83,10 +83,95 @@ function formatOutcome(outcome: string): string {
   }
 }
 
+/**
+ * Hidden marker written after section 8 so later content a user adds below the
+ * notes is never replaced by checklist or notes sync.
+ */
+export const PREP_NOTES_END_MARKER = "<!-- prep-notes-end -->";
+
+const CHECKLIST_HEADING_RE = /^##\s+7\.\s+Prep [Cc]hecklist\s*$/;
+const NOTES_HEADING_RE = /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/;
+
+interface FenceDelimiter {
+  char: string;
+  length: number;
+  rest: string;
+}
+
+function fenceDelimiter(line: string): FenceDelimiter | null {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const run = match[1] ?? "";
+  return { char: run[0] ?? "`", length: run.length, rest: match[2] ?? "" };
+}
+
+interface FenceTracker {
+  inside: () => boolean;
+  /** Returns true when the line opened or closed a fenced code block. */
+  step: (line: string) => boolean;
+  openFence: () => string | null;
+}
+
+/** Tracks CommonMark style fenced code blocks (backtick or tilde, any length of 3 or more). */
+function makeFenceTracker(): FenceTracker {
+  let open: FenceDelimiter | null = null;
+  return {
+    inside: () => open !== null,
+    openFence: () => (open ? open.char.repeat(open.length) : null),
+    step: (line: string): boolean => {
+      const fence = fenceDelimiter(line);
+      if (!fence) return false;
+      if (open === null) {
+        if (fence.char === "`" && fence.rest.includes("`")) return false;
+        open = fence;
+        return true;
+      }
+      if (fence.char === open.char && fence.length >= open.length && fence.rest.trim() === "") {
+        open = null;
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
+function findHeadingOutsideFences(lines: readonly string[], headingRe: RegExp): number {
+  const fences = makeFenceTracker();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (fences.step(line)) continue;
+    if (!fences.inside() && headingRe.test(line)) return i;
+  }
+  return -1;
+}
+
+function trimBlankEdges(lines: readonly string[]): string[] {
+  let a = 0;
+  let b = lines.length;
+  while (a < b && (lines[a] ?? "").trim() === "") a += 1;
+  while (b > a && (lines[b - 1] ?? "").trim() === "") b -= 1;
+  return lines.slice(a, b);
+}
+
+/** Joins document parts with exactly one blank line between them, leaving each part untouched. */
+function joinParts(parts: ReadonlyArray<readonly string[]>): string {
+  const kept = parts.filter((part) => part.length > 0).map((part) => part.join("\n"));
+  return `${kept.join("\n\n")}\n`;
+}
+
+/** Returns the closing fence line when the excerpt ends inside an open code fence. */
+function unclosedFenceCloser(text: string): string | null {
+  const fences = makeFenceTracker();
+  for (const line of text.split("\n")) fences.step(line);
+  return fences.openFence();
+}
+
 function truncateBlock(text: string, maxChars: number): string {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, maxChars).trimEnd()}\n\n*(Excerpt truncated for quick reading.)*`;
+  const cut = normalized.slice(0, maxChars).trimEnd();
+  const closer = unclosedFenceCloser(cut);
+  return `${cut}${closer === null ? "" : `\n${closer}`}\n\n*(Excerpt truncated for quick reading.)*`;
 }
 
 function extractReportHighlights(reportText: string): string[] {
@@ -121,6 +206,8 @@ export function renderDynamicPrepSections(
     "",
     notesBody ||
       "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.",
+    "",
+    PREP_NOTES_END_MARKER,
   ];
   return {
     checklistSection: checklistLines.join("\n"),
@@ -128,68 +215,88 @@ export function renderDynamicPrepSections(
   };
 }
 
+interface ManagedSpan {
+  start: number;
+  end: number;
+  replacement: string[];
+}
+
 /**
  * Updates sections 7 and 8 inside an existing markdown document while preserving
- * all other user-edited sections.
+ * all other user-edited sections. Headings inside fenced code blocks are ignored,
+ * section 8 ends at its end marker (or the end of the file for older packs without
+ * one), notes that contain "## " lines are replaced whole, and missing managed
+ * sections are restored. Content outside the managed sections is never rewritten.
  */
 export function syncChecklistAndNotesInMarkdown(
   markdown: string,
   checklist: readonly PrepChecklistItem[],
   customNotes: string,
 ): string {
-  const normalized = markdown.replace(/\r\n/g, "\n");
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const { checklistSection, notesSection } = renderDynamicPrepSections(checklist, customNotes);
+  const checklistLines = checklistSection.split("\n");
+  const notesLines = notesSection.split("\n");
 
-  const replaceSection = (
-    doc: string,
-    headingRe: RegExp,
-    replacement: string,
-    toEndOfFile: boolean,
-  ): string => {
-    const lines = doc.split("\n");
-    let inFence = false;
-    let start = -1;
-    for (let i = 0; i < lines.length; i += 1) {
+  const start7 = findHeadingOutsideFences(lines, CHECKLIST_HEADING_RE);
+  const start8 = findHeadingOutsideFences(lines, NOTES_HEADING_RE);
+
+  let end8 = lines.length;
+  if (start8 !== -1) {
+    const fences = makeFenceTracker();
+    let marker = -1;
+    for (let i = start8 + 1; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
-      if (/^\s*```/.test(line)) {
-        inFence = !inFence;
-        continue;
-      }
-      if (!inFence && headingRe.test(line)) {
-        start = i;
+      if (fences.step(line)) continue;
+      if (!fences.inside() && line.trim() === PREP_NOTES_END_MARKER) {
+        marker = i;
         break;
       }
     }
-    if (start === -1) return doc;
-    let end = lines.length;
-    if (!toEndOfFile) {
-      inFence = false;
-      for (let i = start + 1; i < lines.length; i += 1) {
-        const line = lines[i] ?? "";
-        if (/^\s*```/.test(line)) {
-          inFence = !inFence;
-          continue;
-        }
-        if (!inFence && /^##\s+/.test(line)) {
-          end = i;
-          break;
-        }
+    if (marker !== -1) {
+      end8 = marker + 1;
+    } else if (start7 > start8) {
+      // Older pack whose notes heading sits above the checklist: stop at section 7.
+      end8 = start7;
+    }
+  }
+
+  let end7 = lines.length;
+  if (start7 !== -1) {
+    if (start8 > start7) end7 = start8;
+    const fences = makeFenceTracker();
+    for (let i = start7 + 1; i < end7; i += 1) {
+      const line = lines[i] ?? "";
+      if (fences.step(line)) continue;
+      if (!fences.inside() && /^##\s+/.test(line)) {
+        end7 = i;
+        break;
       }
     }
-    const before = lines.slice(0, start);
-    const after = lines.slice(end);
-    return [...before, replacement, "", ...after].join("\n").replace(/\n{3,}/g, "\n\n");
-  };
+  }
 
-  let out = replaceSection(
-    normalized,
-    /^##\s+7\.\s+Prep [Cc]hecklist\s*$/,
-    checklistSection,
-    false,
-  );
-  // Section 8 is always last in generated packs, so replacing to EOF avoids splitting on ## lines inside notes.
-  out = replaceSection(out, /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/, notesSection, true);
-  return out.endsWith("\n") ? out : `${out}\n`;
+  const spans: ManagedSpan[] = [];
+  if (start7 !== -1) spans.push({ start: start7, end: end7, replacement: checklistLines });
+  if (start8 !== -1) spans.push({ start: start8, end: end8, replacement: notesLines });
+  spans.sort((a, b) => a.start - b.start);
+
+  const parts: string[][] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    parts.push(trimBlankEdges(lines.slice(cursor, span.start)));
+    parts.push(span.replacement);
+    cursor = span.end;
+  }
+  parts.push(trimBlankEdges(lines.slice(cursor)));
+
+  if (start7 === -1) {
+    const idx8 = start8 === -1 ? -1 : parts.indexOf(notesLines);
+    if (idx8 !== -1) parts.splice(idx8, 0, checklistLines);
+    else parts.push(checklistLines);
+  }
+  if (start8 === -1) parts.push(notesLines);
+  return joinParts(parts);
 }
 
 /**

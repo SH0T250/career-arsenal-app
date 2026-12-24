@@ -278,7 +278,12 @@ function ensureConfinedDir(root: string, relDir: string, engineDir?: string): st
   return realDir;
 }
 
-async function renameWithRetry(src: string, dest: string): Promise<void> {
+/** Synchronous pause so a rename retry never yields the event loop inside a SQLite transaction. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function renameWithRetry(src: string, dest: string): void {
   for (let i = 0; i <= RETRY_DELAYS_MS.length; i += 1) {
     try {
       renameSync(src, dest);
@@ -289,17 +294,18 @@ async function renameWithRetry(src: string, dest: string): Promise<void> {
       if (!TRANSIENT_FS_CODES.has(code) || delay === undefined) {
         throw error;
       }
-      await new Promise((r) => setTimeout(r, delay));
+      sleepSync(delay);
     }
   }
+  throw new PrepStoreError(500, "write_failed", "Unable to save prep pack file.");
 }
 
-async function atomicWriteConfined(
+function atomicWriteConfined(
   root: string,
   relPath: string,
   content: string,
   engineDir?: string,
-): Promise<void> {
+): void {
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > MAX_PREP_MARKDOWN_BYTES) {
     throw new PrepStoreError(
@@ -332,7 +338,7 @@ async function atomicWriteConfined(
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    await renameWithRetry(tmpPath, dest);
+    renameWithRetry(tmpPath, dest);
   } catch (error) {
     if (fd !== null) {
       try {
@@ -452,8 +458,9 @@ function findMatchingJd(
     ...(reportSlug ? [`${reportSlug}.md`, `${reportSlug}.txt`] : []),
     ...(numPrefixed ? [numPrefixed] : []),
   ];
-  for (const name of candidates) {
-    if (jdFiles.includes(name)) {
+  for (const candidate of candidates) {
+    const name = jdFiles.find((file) => file.toLowerCase() === candidate.toLowerCase());
+    if (name !== undefined) {
       try {
         return readConfinedUtf8(root, `jds/${name}`, MAX_LOCAL_SOURCE_BYTES);
       } catch {
@@ -478,10 +485,30 @@ function slugFromReportFile(reportFile: string | null): string | null {
   return stem && PREP_SLUG_RE.test(stem) && !RESERVED_SLUGS.has(stem) ? stem : null;
 }
 
+/** True when exactly one application (this one) maps to an unowned interview-prep/<slug>.md file. */
+function isSoleDiskOwner(db: Database, app: ApplicationRow, slug: string): boolean {
+  const apps = db
+    .prepare("SELECT id, num, company, role, report_file FROM applications")
+    .all() as unknown as Pick<ApplicationRow, "id" | "num" | "company" | "role" | "report_file">[];
+  const withRows = new Set(
+    (
+      db.prepare("SELECT application_id FROM prep_packs").all() as Array<{ application_id: string }>
+    ).map((r) => r.application_id),
+  );
+  const owners = apps.filter(
+    (other) =>
+      !withRows.has(other.id) &&
+      (slugFromReportFile(other.report_file) === slug ||
+        makePrepSlug(other.company, other.role, other.id) === slug),
+  );
+  return owners.length === 1 && owners[0]?.id === app.id;
+}
+
 function chooseUniqueSlug(
   db: Database,
   app: ApplicationRow,
   existingRow: PrepPackRow | undefined,
+  diskFiles: ReadonlySet<string>,
 ): string {
   if (existingRow && PREP_SLUG_RE.test(existingRow.slug) && !RESERVED_SLUGS.has(existingRow.slug)) {
     return existingRow.slug;
@@ -492,7 +519,11 @@ function chooseUniqueSlug(
     const taken = db
       .prepare("SELECT application_id FROM prep_packs WHERE slug = ?")
       .get(candidate) as { application_id: string } | undefined;
-    return !taken || taken.application_id === app.id;
+    if (taken && taken.application_id !== app.id) return false;
+    if (taken) return true;
+    // A hand-written file on disk may only be adopted when this application is its one clear owner.
+    if (diskFiles.has(`${candidate}.md`) && !isSoleDiskOwner(db, app, candidate)) return false;
+    return true;
   };
   if (isAvailable(base)) return base;
   const rowCandidate = `${base.slice(0, 64)}-row${app.num}`;
@@ -713,14 +744,36 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
     return null;
   }
 
-  async function backupIfExists(root: string, slug: string, stamp: string): Promise<void> {
+  /** Writes a backup copy of the current file, if any. Pruning happens only after a successful commit. */
+  function backupIfExists(root: string, slug: string, stamp: string): boolean {
     // Only ENOENT means absent; refuse overwrite if the existing file is unreadable/corrupt/oversized.
     const existing = readExistingMarkdownStrict(root, slug);
-    if (existing === null) return;
+    if (existing === null) return false;
     const safeStamp = stamp.replace(/[^0-9A-Za-z]/g, "").slice(0, 16);
     const backupRel = `${PREP_BACKUPS_REL_DIR}/${slug}-${safeStamp}-${randomBytes(3).toString("hex")}.md`;
-    await atomicWriteConfined(root, backupRel, existing, engineDir);
-    pruneBackups(root, slug);
+    atomicWriteConfined(root, backupRel, existing, engineDir);
+    return true;
+  }
+
+  /**
+   * Restores the file state from before a failed save: puts the previous bytes back,
+   * or removes a file that this save created for the first time.
+   */
+  function restorePreviousFile(root: string, fileRel: string, previous: string | null): void {
+    try {
+      if (previous === null) {
+        const dest = assertNoSymlinkSegments(root, fileRel);
+        try {
+          unlinkSync(dest);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      } else {
+        atomicWriteConfined(root, fileRel, previous, engineDir);
+      }
+    } catch {
+      // Best effort: the backup copy written before the save still holds the previous bytes.
+    }
   }
 
   async function buildPack(body: PrepBuildBody): Promise<PrepPackDetail> {
@@ -734,6 +787,13 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
 
       const existingRow = loadPackRow(app.id);
       const currentVersion = existingRow?.version ?? 0;
+      if (existingRow && body.expectedVersion === undefined) {
+        throw new PrepStoreError(
+          409,
+          "version_required",
+          "Rebuilding an existing prep pack needs the version you last saw. Reload and try again.",
+        );
+      }
       if (body.expectedVersion !== undefined && body.expectedVersion !== currentVersion) {
         throw new PrepStoreError(
           409,
@@ -742,7 +802,8 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         );
       }
 
-      const slug = chooseUniqueSlug(db, app, existingRow);
+      const diskFiles = new Set(safeListDir(root, PREP_REL_DIR));
+      const slug = chooseUniqueSlug(db, app, existingRow, diskFiles);
       const fileRel = `${PREP_REL_DIR}/${slug}.md`;
       const preserveNotes = body.preserveNotes !== false;
       const customNotes = preserveNotes && existingRow ? existingRow.custom_notes : "";
@@ -825,9 +886,15 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       });
 
       const nextVersion = currentVersion + 1;
-      // Wrap DB mutation and file publication in a transaction so a file I/O failure rolls back SQLite.
-      db.exec("BEGIN IMMEDIATE");
+      // Back up before touching the database so an unreadable existing file aborts with no version change.
+      const previousFile = readExistingMarkdownStrict(root, slug);
+      const backedUp = backupIfExists(root, slug, nowIso);
+      // Every step between BEGIN and COMMIT is synchronous, so no other request can join this transaction.
+      let began = false;
+      let published = false;
       try {
+        db.exec("BEGIN IMMEDIATE");
+        began = true;
         if (existingRow) {
           const res = db
             .prepare(
@@ -877,15 +944,19 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
             nextVersion,
           );
         }
-        await backupIfExists(root, slug, nowIso);
-        await atomicWriteConfined(root, fileRel, built.markdown, engineDir);
+        atomicWriteConfined(root, fileRel, built.markdown, engineDir);
+        published = true;
         db.exec("COMMIT");
+        began = false;
       } catch (error) {
-        try {
-          db.exec("ROLLBACK");
-        } catch {
-          // ignore rollback error
+        if (began) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // ignore rollback error
+          }
         }
+        if (published) restorePreviousFile(root, fileRel, previousFile);
         if (error instanceof PrepStoreError) throw error;
         const msg = error instanceof Error ? error.message : "";
         if (/UNIQUE/i.test(msg)) {
@@ -897,6 +968,8 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         }
         throw error;
       }
+
+      if (backedUp) pruneBackups(root, slug);
 
       const detail = getPack(app.id);
       if (!detail) {
@@ -952,10 +1025,18 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         }
       }
 
-      // Wrap version-checked DB update and file write in a transaction so I/O failure rolls back SQLite.
+      // Back up a direct markdown edit before touching the database.
+      const previousFile =
+        nextMarkdown !== null ? readExistingMarkdownStrict(root, existing.slug) : null;
+      const backedUp =
+        nextMarkdown !== null && needsBackup ? backupIfExists(root, existing.slug, nowIso) : false;
+      // Every step between BEGIN and COMMIT is synchronous, so no other request can join this transaction.
       const nextVersion = existing.version + 1;
-      db.exec("BEGIN IMMEDIATE");
+      let began = false;
+      let published = false;
       try {
+        db.exec("BEGIN IMMEDIATE");
+        began = true;
         const res = db
           .prepare(
             `UPDATE prep_packs
@@ -979,20 +1060,24 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         }
 
         if (nextMarkdown !== null) {
-          if (needsBackup) {
-            await backupIfExists(root, existing.slug, nowIso);
-          }
-          await atomicWriteConfined(root, existing.file_rel, nextMarkdown, engineDir);
+          atomicWriteConfined(root, existing.file_rel, nextMarkdown, engineDir);
+          published = true;
         }
         db.exec("COMMIT");
+        began = false;
       } catch (error) {
-        try {
-          db.exec("ROLLBACK");
-        } catch {
-          // ignore rollback error
+        if (began) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // ignore rollback error
+          }
         }
+        if (published) restorePreviousFile(root, existing.file_rel, previousFile);
         throw error;
       }
+
+      if (backedUp) pruneBackups(root, existing.slug);
 
       const detail = getPack(existing.application_id);
       if (!detail) {

@@ -1349,6 +1349,14 @@ Adds local-first Interview prep packs so the user can compile a structured prepa
 - `tests/prep-routes.test.ts`: `GET /prep` strict CSP, `Cache-Control: no-store`, query validation, `403` on missing `X-Dashboard: 1`, `415` on non-JSON, `400` on extra fields, build/patch/conflict (`409`) round trip, SSE broadcast counts, and `text/markdown` attachment download with `nosniff`.
 - `e2e/prep-pack.spec.ts`: Playwright browser verification across Interviews, Applications detail, and standalone `/prep` reader covering build, checklist persistence, XSS-safe personal notes, rebuild with backup creation, reload persistence, mobile 390 px zero horizontal overflow, and zero CSP or console errors.
 
+### Review hardening
+
+- Checklist and notes sync ignores headings inside backtick or tilde fences of any length, ends section 8 at a hidden `<!-- prep-notes-end -->` marker so content added below the notes survives, restores managed sections that a direct markdown edit removed, and leaves blank lines elsewhere in the document untouched. The reader hides single-line HTML comments.
+- Build and save run every step between `BEGIN IMMEDIATE` and `COMMIT` synchronously, so no other request can join the transaction. Backups are written before the transaction, backups are pruned only after a successful commit, and a failed commit puts the previous file back.
+- Rebuilding an existing pack requires `expectedVersion` (`409 version_required` when missing). Build and Rebuild buttons on Interviews and Applications send the version they last saw, and Applications reloads prep summaries on live refresh and after a `409`.
+- A hand-written `interview-prep/<slug>.md` file is adopted only when exactly one application maps to it.
+- The reader no longer shows an empty banner box on first load.
+
 ## PR 22. Desktop integration
 
 Not started. This section will be written when that pull request is built.

@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
-import { buildPrepMarkdown, syncChecklistAndNotesInMarkdown } from "../arsenal/src/prep/builder.ts";
+import {
+  buildPrepMarkdown,
+  PREP_NOTES_END_MARKER,
+  syncChecklistAndNotesInMarkdown,
+} from "../arsenal/src/prep/builder.ts";
 import {
   extractToc,
   makePrepSlug,
@@ -279,7 +283,11 @@ describe("createPrepStore", () => {
     ).rejects.toMatchObject({ status: 409, code: "version_conflict" });
 
     // Rebuild creates a backup and preserves custom notes + checklist
-    const rebuilt = await store.buildPack({ applicationId: "42", preserveNotes: true });
+    const rebuilt = await store.buildPack({
+      applicationId: "42",
+      preserveNotes: true,
+      expectedVersion: 2,
+    });
     expect(rebuilt.version).toBe(3);
     expect(rebuilt.backupCount).toBe(1);
     expect(rebuilt.customNotes).toBe("Ask about release cadence.");
@@ -400,5 +408,157 @@ describe("createPrepStore", () => {
       status: 403,
     });
     expect(store.getPack("42")?.version).toBe(1);
+  });
+  it("keeps content a user adds below the notes end marker and preserves blank lines in code", () => {
+    const checklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: true },
+    ];
+    const md = [
+      "# Interview prep pack: Acme",
+      "",
+      "```txt",
+      "line one",
+      "",
+      "",
+      "",
+      "line two",
+      "```",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Review job description and core requirements",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "## Interviewer: Jordan",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Day-of logistics",
+      "",
+      "Bring a printed copy.",
+      "",
+    ].join("\n");
+    const once = syncChecklistAndNotesInMarkdown(
+      md,
+      checklist,
+      "## Interviewer: Jordan\nAsk about scaling.",
+    );
+    const twice = syncChecklistAndNotesInMarkdown(
+      once,
+      checklist,
+      "## Interviewer: Jordan\nAsk about scaling.",
+    );
+    expect(once).toBe(twice);
+    expect(once).toContain("## 9. Day-of logistics");
+    expect(once).toContain("Bring a printed copy.");
+    expect(once).toContain("line one\n\n\n\nline two");
+    expect(once.match(/## Interviewer: Jordan/g)?.length).toBe(1);
+
+    const cleared = syncChecklistAndNotesInMarkdown(twice, checklist, "");
+    expect(cleared).not.toContain("Interviewer: Jordan");
+    expect(cleared).toContain("## 9. Day-of logistics");
+  });
+
+  it("ignores managed headings inside tilde fences and longer backtick fences", () => {
+    const checklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: false },
+    ];
+    for (const fence of ["~~~", "````"]) {
+      const md = [
+        "# Interview prep pack: Acme",
+        "",
+        fence,
+        "## 8. Personal prep notes",
+        "Example notes inside a fence",
+        fence,
+        "",
+        "## 7. Prep checklist",
+        "",
+        "- [ ] Review job description and core requirements",
+        "",
+        "## 8. Personal prep notes",
+        "",
+        "Real notes",
+        "",
+        PREP_NOTES_END_MARKER,
+        "",
+      ].join("\n");
+      const out = syncChecklistAndNotesInMarkdown(md, checklist, "Updated notes");
+      expect(out).toContain("Example notes inside a fence");
+      expect(out).toContain("Updated notes");
+      expect(out).not.toContain("Real notes");
+    }
+  });
+
+  it("restores managed sections that a direct markdown edit removed", () => {
+    const checklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: true },
+    ];
+    const md = "# Interview prep pack: Acme\n\n## 1. Role and logistics cheat sheet\n\nDetails\n";
+    const out = syncChecklistAndNotesInMarkdown(md, checklist, "My notes");
+    expect(out).toContain("## 7. Prep checklist");
+    expect(out).toContain("- [x] Review job description and core requirements");
+    expect(out).toContain("## 8. Personal prep notes");
+    expect(out).toContain("My notes");
+    expect(out).toContain("Details");
+    expect(syncChecklistAndNotesInMarkdown(out, checklist, "My notes")).toBe(out);
+  });
+
+  it("rejects rebuilding an existing pack without expectedVersion", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    await store.buildPack({ applicationId: "42" });
+    await expect(store.buildPack({ applicationId: "42" })).rejects.toMatchObject({
+      status: 409,
+      code: "version_required",
+    });
+    expect(store.getPack("42")?.version).toBe(1);
+  });
+
+  it("does not adopt a hand-written pack file that two applications could both claim", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    db.prepare(
+      `INSERT INTO applications (
+         id, alias, num, line_no, date, company, via, role, location, url,
+         score_text, score, status_raw, status_id, pdf_ready, report_numbers,
+         report_file, report_link, report_target, report_text, notes,
+         applied_date, applied_date_approx, duplicate_num, search_doc_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "43",
+      "43~def",
+      43,
+      6,
+      "2026-12-20",
+      "Northstar Systems",
+      "Direct",
+      "Principal Systems Engineer",
+      "Remote (US)",
+      "https://example.com/jobs/43",
+      "4.2/5",
+      4.2,
+      "Interview",
+      "interview",
+      1,
+      '["43"]',
+      "043-northstar-systems-principal-systems-engineer.md",
+      null,
+      null,
+      "## Fit summary\n- Second application to the same team",
+      "",
+      "2026-12-21",
+      0,
+      0,
+      43,
+    );
+    const slug = "northstar-systems-principal-systems-engineer";
+    const handwritten = "# Hand-written prep\n\nKeep this text.\n";
+    writeFileSync(join(dataRoot, "interview-prep", `${slug}.md`), handwritten, "utf8");
+
+    const built = await store.buildPack({ applicationId: "42" });
+    expect(built.slug).not.toBe(slug);
+    expect(readFileSync(join(dataRoot, "interview-prep", `${slug}.md`), "utf8")).toBe(handwritten);
   });
 });

@@ -213,6 +213,11 @@ body {
   color: #9bf2cd;
 }
 
+.prep-banner[hidden],
+.prep-workbench[hidden] {
+  display: none;
+}
+
 .prep-workbench {
   display: grid;
   gap: 16px;

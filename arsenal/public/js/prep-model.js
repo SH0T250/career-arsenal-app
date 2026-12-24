@@ -293,6 +293,13 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
+    // Skip single-line markdown HTML comments such as the notes end marker.
+    if (/^<!--.*-->$/.test(trimmed)) {
+      flushPara();
+      flushList();
+      continue;
+    }
+
     if (trimmed.startsWith("```")) {
       flushPara();
       flushList();

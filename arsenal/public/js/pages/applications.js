@@ -1814,6 +1814,7 @@ export function mountApplications(doc, options = {}) {
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         prepErrorMessage = data?.error?.message || "Could not build the interview prep pack.";
+        if (response.status === 409) await loadPrepSummaries();
         return;
       }
       prepStatusMessage = "Interview prep pack ready.";
@@ -2211,7 +2212,7 @@ export function mountApplications(doc, options = {}) {
         buildBtn.textContent = isPrepBuilding ? "Building..." : "Build prep pack";
         buildBtn.disabled = isPrepBuilding;
         buildBtn.setAttribute("data-testid", "apps-build-prep-pack");
-        buildBtn.addEventListener("click", () => void buildPrepForRow(item.id));
+        buildBtn.addEventListener("click", () => void buildPrepForRow(item.id, 0));
         prepActs.append(buildBtn);
       }
       prepSection.append(prepActs);
@@ -3070,6 +3071,7 @@ export function mountApplications(doc, options = {}) {
     },
     onRefresh() {
       if (destroyed) return;
+      void loadPrepSummaries();
       void loadList({ background: true });
       if (selectedId !== null && !selectedInvalid) {
         void loadDetail(backgroundDetailId() ?? selectedId, { background: true });

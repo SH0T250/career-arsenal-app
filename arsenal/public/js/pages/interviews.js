@@ -602,10 +602,6 @@ export function mountInterviews(doc) {
     }
   });
 
-  /**
-   * @param {string} applicationId
-   * @param {string} focusId
-   */
   /** @param {string} applicationId @param {string} focusId @param {number} [expectedVersion] */
   async function buildPrepPack(applicationId, focusId, expectedVersion) {
     if (destroyed || buildingPrepAppId !== null) return;
@@ -632,6 +628,7 @@ export function mountInterviews(doc) {
       if (!response.ok) {
         const err = await readApiError(response, "Could not build the interview prep pack.");
         setActionError(err.message);
+        if (response.status === 409) await loadData({ background: true });
         return;
       }
       succeeded = true;
@@ -954,7 +951,7 @@ export function mountInterviews(doc) {
         buildBtn.disabled = isBuilding;
         buildBtn.textContent = isBuilding ? "Building..." : "Build prep pack";
         buildBtn.addEventListener("click", () => {
-          void buildPrepPack(appId, `prep-open:${cardKey}`);
+          void buildPrepPack(appId, `prep-open:${cardKey}`, summary?.version ?? 0);
         });
         actions.append(buildBtn);
       }
