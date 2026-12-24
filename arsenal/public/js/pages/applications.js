@@ -1776,6 +1776,15 @@ export function mountApplications(doc, options = {}) {
     backBtn.setAttribute("data-testid", "apps-detail-close");
     backBtn.addEventListener("click", closeDetail);
     topBar.append(backBtn);
+    if (detailItem !== null) {
+      const editRowBtn = doc.createElement("button");
+      editRowBtn.type = "button";
+      editRowBtn.className = "ed-btn edit-only";
+      editRowBtn.textContent = "Edit notes and follow-up";
+      editRowBtn.setAttribute("data-edit-row", detailItem.id);
+      editRowBtn.setAttribute("data-testid", "apps-edit-row-btn");
+      topBar.append(editRowBtn);
+    }
     panel.append(topBar);
 
     if (detailNotFound || selectedInvalid) {

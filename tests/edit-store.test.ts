@@ -1,0 +1,258 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  applyLayoutOp,
+  applyToolPrefOp,
+  cleanFollowups,
+  compactWarroomLayout,
+  createEditStore,
+  EditStoreError,
+  FOLLOWUPS_REL_PATH,
+  HISTORY_REL_DIR,
+  LAYOUT_REL_PATH,
+  resolveWarroomLayout,
+  TOOLS_PREFS_REL_PATH,
+} from "../arsenal/src/edit/store.ts";
+import { isRealIsoDate } from "../arsenal/src/edit/schema.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempWorkspace(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ca-edit-store-"));
+  tempDirs.push(dir);
+  mkdirSync(join(dir, "data"), { recursive: true });
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("edit store pure helpers", () => {
+  it("validates real ISO calendar dates and rejects impossible ones", () => {
+    expect(isRealIsoDate("2026-12-24")).toBe(true);
+    expect(isRealIsoDate("2024-02-29")).toBe(true);
+    expect(isRealIsoDate("2026-02-29")).toBe(false);
+    expect(isRealIsoDate("2026-04-31")).toBe(false);
+    expect(isRealIsoDate("1999-12-31")).toBe(false);
+    expect(isRealIsoDate("2026-13-01")).toBe(false);
+    expect(isRealIsoDate("not-a-date")).toBe(false);
+  });
+
+  it("resolves and compacts War Room layouts and ignores unknown panels", () => {
+    const resolved = resolveWarroomLayout({
+      version: 1,
+      panels: {
+        attention: { title: "Priority queue", hidden: true },
+        activity: { order: 0 },
+        breakdown: { order: 1 },
+        unknownPanel: { hidden: true },
+      },
+    });
+    expect(Object.keys(resolved).sort()).toEqual([
+      "activity",
+      "attention",
+      "breakdown",
+      "hero",
+      "kpis",
+    ]);
+    expect(resolved.attention.title).toBe("Priority queue");
+    expect(resolved.attention.hidden).toBe(true);
+    expect(resolved.activity.order).toBe(0);
+    expect(resolved.breakdown.order).toBe(1);
+
+    const compact = compactWarroomLayout(resolved);
+    expect(compact.version).toBe(1);
+    expect(compact.panels.attention).toEqual({ title: "Priority queue", hidden: true });
+    expect(compact.panels.activity).toEqual({ order: 0 });
+    expect(compact.panels.breakdown).toEqual({ order: 1 });
+    expect(compact.panels.hero).toBeUndefined();
+  });
+
+  it("applies panel rename, hide, move, and reset operations with validation", () => {
+    const r1 = applyLayoutOp(null, {
+      op: "panel-title",
+      id: "attention",
+      title: "Action queue",
+    });
+    expect(r1.layout.panels.attention?.title).toBe("Action queue");
+    expect(r1.label).toContain("Action queue");
+
+    const r2 = applyLayoutOp(r1.layout, { op: "panel-move", id: "activity", dir: "up" });
+    expect(r2.layout.panels.activity?.order).toBe(0);
+    expect(r2.layout.panels.breakdown?.order).toBe(1);
+
+    expect(() => applyLayoutOp(r2.layout, { op: "panel-move", id: "activity", dir: "up" })).toThrow(
+      EditStoreError,
+    );
+    expect(() =>
+      applyLayoutOp(r2.layout, { op: "panel-title", id: "hero", title: "Nope" }),
+    ).toThrow(EditStoreError);
+    expect(() =>
+      applyLayoutOp(r2.layout, { op: "panel-title", id: "attention", title: "<script>" }),
+    ).toThrow(EditStoreError);
+
+    const r3 = applyLayoutOp(r2.layout, { op: "reset-layout" });
+    expect(r3.layout).toEqual({ version: 1, panels: {} });
+  });
+
+  it("applies tool row hide, show, and note operations matching tools-panel.json", () => {
+    const r1 = applyToolPrefOp(null, { op: "hide", id: "node" });
+    expect(r1.prefs).toEqual({ version: 1, rows: { node: { hidden: true } } });
+
+    const r2 = applyToolPrefOp(r1.prefs, { op: "note", id: "node", note: "Local LTS" });
+    expect(r2.prefs).toEqual({ version: 1, rows: { node: { hidden: true, note: "Local LTS" } } });
+
+    const r3 = applyToolPrefOp(r2.prefs, { op: "show", id: "node" });
+    expect(r3.prefs).toEqual({ version: 1, rows: { node: { note: "Local LTS" } } });
+
+    const r4 = applyToolPrefOp(r3.prefs, { op: "note", id: "node", note: "" });
+    expect(r4.prefs).toEqual({ version: 1, rows: {} });
+  });
+
+  it("cleans follow-up dates and drops invalid keys or dates", () => {
+    expect(
+      cleanFollowups({
+        version: 1,
+        dates: {
+          "1": "2026-12-30",
+          "bad id": "2026-12-30",
+          "2": "2026-02-30",
+        },
+      }),
+    ).toEqual({ "1": "2026-12-30" });
+  });
+});
+
+describe("createEditStore persistence, backups, undo, and confinement", () => {
+  it("writes layout, tool prefs, and follow-ups with backup snapshots and supports multi-step undo", async () => {
+    const root = makeTempWorkspace();
+    let tick = 0;
+    const store = createEditStore({
+      dataRoot: root,
+      now: () => new Date(Date.UTC(2026, 11, 24, 8, 0, ++tick)),
+    });
+
+    expect(store.getState()).toEqual({
+      layout: { version: 1, panels: {} },
+      followups: {},
+      history: [],
+    });
+
+    // 1. Rename panel (creates data/warroom-layout.json)
+    const e1 = await store.editLayout({
+      op: "panel-title",
+      id: "attention",
+      title: "Focus items",
+    });
+    expect(e1.state.layout.panels.attention?.title).toBe("Focus items");
+    expect(existsSync(join(root, LAYOUT_REL_PATH))).toBe(true);
+
+    // 2. Save tool note (creates data/tools-panel.json)
+    const e2 = await store.editTool({ op: "note", id: "database", note: "WAL enabled" });
+    expect(e2.state.history.length).toBe(2);
+    const prefsDisk = JSON.parse(readFileSync(join(root, TOOLS_PREFS_REL_PATH), "utf8"));
+    expect(prefsDisk).toEqual({ version: 1, rows: { database: { note: "WAL enabled" } } });
+
+    // 3. Set follow-up date (creates data/row-followups.json)
+    const e3 = await store.editFollowup({ id: "42", date: "2026-12-31" });
+    expect(e3.state.followups["42"]).toBe("2026-12-31");
+    expect(existsSync(join(root, FOLLOWUPS_REL_PATH))).toBe(true);
+
+    // Undo #3 -> removes newly created followups file
+    const u1 = await store.undoLast();
+    expect(u1.file).toBe(FOLLOWUPS_REL_PATH);
+    expect(existsSync(join(root, FOLLOWUPS_REL_PATH))).toBe(false);
+    expect(u1.state.followups).toEqual({});
+
+    // Undo #2 -> removes newly created tools-panel file
+    const u2 = await store.undoLast();
+    expect(u2.file).toBe(TOOLS_PREFS_REL_PATH);
+    expect(existsSync(join(root, TOOLS_PREFS_REL_PATH))).toBe(false);
+
+    // Undo #1 -> removes newly created layout file
+    const u3 = await store.undoLast();
+    expect(u3.file).toBe(LAYOUT_REL_PATH);
+    expect(existsSync(join(root, LAYOUT_REL_PATH))).toBe(false);
+
+    // Undo again -> nothing left to undo
+    await expect(store.undoLast()).rejects.toThrow(EditStoreError);
+  });
+
+  it("restores prior file content on undo when the file already existed", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+
+    await store.editLayout({ op: "panel-title", id: "breakdown", title: "Stage mix" });
+    await store.editLayout({ op: "panel-title", id: "breakdown", title: "Pipeline stages" });
+    expect(store.getState().layout.panels.breakdown?.title).toBe("Pipeline stages");
+
+    await store.undoLast();
+    expect(store.getState().layout.panels.breakdown?.title).toBe("Stage mix");
+  });
+
+  it("prunes backup history beyond 100 entries", async () => {
+    const root = makeTempWorkspace();
+    let tick = 0;
+    const store = createEditStore({
+      dataRoot: root,
+      now: () => new Date(Date.UTC(2026, 11, 24, 9, 0, ++tick)),
+    });
+
+    for (let i = 0; i < 105; i++) {
+      await store.editLayout({ op: "panel-hidden", id: "hero", hidden: i % 2 === 0 });
+    }
+    const files = readdirSync(join(root, HISTORY_REL_DIR)).filter((f) => f.endsWith(".json"));
+    expect(files.length).toBeLessThanOrEqual(100);
+  });
+
+  it("refuses symlinks and writes inside engine/", async () => {
+    const root = makeTempWorkspace();
+    const outside = mkdtempSync(join(tmpdir(), "ca-edit-outside-"));
+    tempDirs.push(outside);
+    const outsideFile = join(outside, "target.json");
+    writeFileSync(outsideFile, "{}", "utf8");
+
+    // Symlink at data/warroom-layout.json
+    symlinkSync(outsideFile, join(root, LAYOUT_REL_PATH));
+    const store = createEditStore({ dataRoot: root });
+    await expect(
+      store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
+    ).rejects.toThrow(EditStoreError);
+
+    // Refuses when engineDir covers dataRoot
+    const engStore = createEditStore({ dataRoot: root, engineDir: root });
+    await expect(engStore.editTool({ op: "hide", id: "node" })).rejects.toThrow(EditStoreError);
+  });
+
+  it("serializes concurrent edits without losing updates", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+
+    await Promise.all([
+      store.editFollowup({ id: "1", date: "2026-12-26" }),
+      store.editFollowup({ id: "2", date: "2026-12-27" }),
+      store.editFollowup({ id: "3", date: "2026-12-28" }),
+    ]);
+
+    expect(store.getState().followups).toEqual({
+      "1": "2026-12-26",
+      "2": "2026-12-27",
+      "3": "2026-12-28",
+    });
+  });
+});

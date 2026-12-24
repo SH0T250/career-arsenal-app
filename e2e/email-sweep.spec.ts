@@ -232,7 +232,7 @@ test.describe("War Room Email sweep page", () => {
       await expect(page.locator(".mail-table")).toContainText("Harborline Logistics");
 
       // Edit the newly added action item
-      await page.getByRole("button", { name: "Edit" }).first().click();
+      await page.locator(".mail-table").getByRole("button", { name: "Edit" }).first().click();
       await page.locator("#mail-f-title").fill("Send updated portfolio link");
       await page.getByRole("button", { name: "Save changes" }).click();
       await expect(page.locator(".mail-table")).toContainText("Send updated portfolio link");

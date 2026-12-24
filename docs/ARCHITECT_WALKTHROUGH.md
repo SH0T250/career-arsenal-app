@@ -1296,7 +1296,29 @@ Adds the **Scans** page (`#scans`) so you can monitor daily scan runs, per-board
 
 ## PR 20. Edit mode
 
-Not started. This section will be written when that pull request is built.
+Adds the Edit mode drawer so the user can customize War Room panels, update Tools and connectors row notes and visibility, edit application status, notes, and follow-up dates, and undo recent edits from automatic backups.
+
+### What was built
+
+- **Edit store and schema** (`arsenal/src/edit/schema.ts`, `arsenal/src/edit/store.ts`):
+  - Strict Zod schemas for War Room panel layout (`data/warroom-layout.json`), Tools row preferences (`data/tools-panel.json`, matching the format already read by `arsenal/src/tools/store.ts`), application follow-up dates (`data/row-followups.json`), and backup history (`data/edit-history/`).
+  - Confined descriptor-verified reads (`O_NOFOLLOW`, symlink-segment refusal, size caps) and atomic temp-file writes (`O_CREAT | O_EXCL | O_NOFOLLOW`, inode-0 fallback, temp identity recorded at open and refreshed before cleanup, Windows transient rename retry, and `engine/` write refusal).
+  - Serialized in-process write queue so concurrent requests never interleave read-modify-write cycles.
+  - Every mutation writes a backup snapshot under `data/edit-history/` first (pruned to the 100 most recent entries) and `undoLast()` restores the prior file contents or removes newly created files when `existed` is false.
+- **HTTP API** (`arsenal/src/server/edit-routes.ts`, mounted in `arsenal/src/server/routes.ts` and `arsenal/scripts/serve.ts`):
+  - `GET /api/edit/state` and `GET /api/edit/history` with `Cache-Control: no-store` and query-parameter rejection.
+  - `POST /api/edit/layout`, `POST /api/edit/tool`, `POST /api/edit/followup`, and `POST /api/edit/undo` enforcing loopback `Host`, same-origin `Origin`, `X-Dashboard: 1`, JSON `Content-Type` (`415`), strict Zod validation (`400`), and SSE live refresh broadcast.
+- **Drawer UI and page hooks** (`arsenal/public/js/edit-model.js`, `arsenal/public/js/edit-mode.js`, `arsenal/public/css/edit-mode.css`, `arsenal/public/index.html`, `arsenal/public/js/app.js`, `arsenal/public/js/pages/overview.js`, `arsenal/public/js/pages/applications.js`):
+  - Topbar pencil `Edit` / `Done` toggle button (`#edToggle`) and resizable left slide-out drawer (`#edPanel`) with four tabs: `Panels`, `Tools`, `Job row`, and `Recent edits`, plus a persistent `Undo last change` footer.
+  - Drag and keyboard resize handle (`ArrowLeft`/`ArrowRight`, `Shift` for 60 px steps, `Home` or double-click to reset) using discrete `data-ed-w` CSS step rules and `data-ed-order` ordering classes so zero inline styles are ever written under strict CSP (`style-src 'self'`).
+  - Click-to-edit integration on Overview panel headers, Tools rows, and the Applications detail `Edit notes and follow-up` button.
+
+### Tests
+
+- `tests/edit-store.test.ts`: calendar date validation, War Room layout resolution/compaction/operations, Tools preference operations, multi-step backup and undo (both restore and unlink), 100-entry history pruning, symlink and `engine/` write refusal, and concurrent write serialization.
+- `tests/edit-routes.test.ts`: `Cache-Control: no-store`, query rejection, `403` on missing `X-Dashboard: 1` or cross-origin `Origin`, `415` on non-JSON, `400` on extra fields or invalid dates, SSE broadcast counts, and full layout/tool/follow-up/undo round trip.
+- `tests/edit-model.test.ts`: drawer width clamping and 20 px snapping, layout fallback on corrupt input, title/note/date validators, and response guards.
+- `e2e/edit-mode.spec.ts`: Playwright browser tests covering desktop open/close, keyboard resize with zero inline styles and zero CSP errors, War Room panel rename and undo, XSS rejection, Tools note save and undo, Job row follow-up save and undo, Recent edits list, Escape key close, and mobile 390 px zero horizontal overflow.
 
 ## PR 21. Interview prep pack
 

@@ -20,6 +20,11 @@ import {
   isValidOverviewResponse,
 } from "../overview-model.js";
 import { hashFor, hashForApplication } from "../router.js";
+import {
+  applyWarroomLayoutToDom,
+  EDIT_LAYOUT_EVENT,
+  getCurrentWarroomLayout,
+} from "../edit-mode.js";
 
 /** @typedef {import("../overview-model.js").OverviewActivityItem} OverviewActivityItem */
 /** @typedef {import("../overview-model.js").OverviewAttentionItem} OverviewAttentionItem */
@@ -142,6 +147,7 @@ function buildKpiGrid(doc, data) {
   const { kpis } = data;
   const grid = el(doc, "div", "ov-kpi-grid");
   grid.setAttribute("data-testid", "overview-kpis");
+  grid.setAttribute("data-ed-panel", "kpis");
 
   const offersSub = kpis.offers === 1 ? "1 offer" : `${kpis.offers} offers`;
   const recentSub = kpis.recent7d === 1 ? "role updated or applied" : "roles updated or applied";
@@ -189,9 +195,11 @@ function buildAttentionSection(doc, items) {
   const card = el(doc, "section", "ov-panel");
   card.setAttribute("aria-labelledby", "ov-attention-heading");
   card.setAttribute("data-testid", "overview-attention");
+  card.setAttribute("data-ed-panel", "attention");
 
   const head = el(doc, "div", "ov-panel-head");
   const title = el(doc, "h2", "ov-panel-title", "Needs attention");
+  title.setAttribute("data-ed-title-for", "attention");
   title.id = "ov-attention-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(items.length));
   countBadge.setAttribute("aria-label", items.length === 1 ? "1 item" : `${items.length} items`);
@@ -260,9 +268,11 @@ function buildBreakdownSection(doc, breakdown, total) {
   const card = el(doc, "section", "ov-panel");
   card.setAttribute("aria-labelledby", "ov-breakdown-heading");
   card.setAttribute("data-testid", "overview-breakdown");
+  card.setAttribute("data-ed-panel", "breakdown");
 
   const head = el(doc, "div", "ov-panel-head");
   const title = el(doc, "h2", "ov-panel-title", "Pipeline breakdown");
+  title.setAttribute("data-ed-title-for", "breakdown");
   title.id = "ov-breakdown-heading";
   const totalBadge = el(doc, "span", "ov-panel-count", `${total} total`);
   totalBadge.setAttribute("aria-label", `${total} total applications`);
@@ -323,9 +333,11 @@ function buildActivitySection(doc, activity) {
   const card = el(doc, "section", "ov-panel");
   card.setAttribute("aria-labelledby", "ov-activity-heading");
   card.setAttribute("data-testid", "overview-activity");
+  card.setAttribute("data-ed-panel", "activity");
 
   const head = el(doc, "div", "ov-panel-head");
   const title = el(doc, "h2", "ov-panel-title", "Recent activity");
+  title.setAttribute("data-ed-title-for", "activity");
   title.id = "ov-activity-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(activity.length));
   countBadge.setAttribute(
@@ -401,6 +413,7 @@ export function mountOverview(doc, options = {}) {
   section.setAttribute("aria-labelledby", "overview-heading");
 
   const header = el(doc, "div", "ov-header");
+  header.setAttribute("data-ed-panel", "hero");
   const titleGroup = el(doc, "div", "ov-title-group");
   const eyebrow = el(doc, "p", "page-eyebrow", "Command center");
   const heading = el(doc, "h1", "page-heading ov-heading", "Overview");
@@ -432,6 +445,8 @@ export function mountOverview(doc, options = {}) {
 
   /** @type {OverviewResponse | null} */
   let currentData = null;
+  /** @type {unknown} */
+  let currentLayout = getCurrentWarroomLayout();
   let loading = true;
   /** @type {string | null} */
   let errorMessage = null;
@@ -554,6 +569,7 @@ export function mountOverview(doc, options = {}) {
     fragment.append(columns);
 
     bodySlot.replaceChildren(fragment);
+    if (currentLayout !== null) applyWarroomLayoutToDom(section, currentLayout);
     restoreFocusKey(section, focusKey, heading);
   };
 
@@ -613,6 +629,16 @@ export function mountOverview(doc, options = {}) {
     }
   };
 
+  /** @param {Event} ev */
+  const onLayoutEvent = (ev) => {
+    const custom = /** @type {CustomEvent<{ layout?: unknown }>} */ (ev);
+    if (custom.detail && custom.detail.layout !== undefined) {
+      currentLayout = custom.detail.layout;
+      applyWarroomLayoutToDom(section, currentLayout);
+    }
+  };
+  window.addEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
+
   void loadOverview();
 
   return {
@@ -622,6 +648,7 @@ export function mountOverview(doc, options = {}) {
     },
     destroy: () => {
       destroyed = true;
+      window.removeEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
       if (loadingAnnounceTimer !== null) {
         clearTimeout(loadingAnnounceTimer);
         loadingAnnounceTimer = null;

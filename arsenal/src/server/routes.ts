@@ -11,6 +11,7 @@ import { websitesRoutes, type WebsitesRoutesOptions } from "./websites-routes.ts
 import { targetingRoutes, type TargetingRoutesOptions } from "./targeting-routes.ts";
 import { scansRoutes, type ScansRoutesOptions } from "./scans-routes.ts";
 import { toolsRoutes, type ToolsRoutesOptions } from "./tools-routes.ts";
+import { editRoutes, type EditRoutesOptions } from "./edit-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -46,6 +47,7 @@ export interface AppRoutesOptions {
   targeting?: TargetingRoutesOptions;
   scans?: ScansRoutesOptions;
   tools?: ToolsRoutesOptions;
+  edit?: EditRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -121,6 +123,7 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
         const status = statusResponseSchema.parse({
           ...baseStatus,
           ...(answersOpenCount !== undefined ? { answersOpenCount } : {}),
+          ...(options.edit !== undefined ? { editReady: true } : {}),
         });
         res.setHeader("Cache-Control", "no-store");
         sendJson(res, 200, status);
@@ -180,6 +183,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.tools) {
     routes.push(...toolsRoutes(options.tools));
+  }
+  if (options.edit) {
+    routes.push(...editRoutes(options.edit));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));
