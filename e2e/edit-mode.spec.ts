@@ -142,6 +142,21 @@ test.describe("Edit mode drawer (PR 20)", () => {
       expect(firstVal).toBeTruthy();
       await pickSelect.selectOption(firstVal!);
       await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
+      // Save notes through Job row form (PATCH /api/applications/detail with expectedRevision)
+      const appForm = page.locator(`form[data-ed-app-save="${firstVal}"]`);
+      await expect(appForm).toBeVisible();
+      await appForm.locator('textarea[name="notes"]').fill("Drawer notes verified");
+      await appForm.getByRole("button", { name: "Save status and notes" }).click();
+      await expect(page.getByTestId("edit-notice")).toContainText("Saved.");
+
+      // Verify notes persisted on disk via detail API
+      const detailCheck = await page.request.get(
+        `${srv.url}/api/applications/detail?id=${encodeURIComponent(firstVal!)}`,
+      );
+      expect(detailCheck.status()).toBe(200);
+      const detailJson = (await detailCheck.json()) as { item: { notes: string } };
+      expect(detailJson.item.notes).toContain("Drawer notes verified");
+
       const fuForm = page.locator(`form[data-ed-followup="${firstVal}"]`);
       await expect(fuForm).toBeVisible();
       await fuForm.locator('input[name="date"]').fill("2026-12-30");

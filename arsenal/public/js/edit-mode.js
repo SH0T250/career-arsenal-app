@@ -184,6 +184,9 @@ export function mountEditMode(doc, options = {}) {
   let selectedApp = null;
   /** @type {string | null} */
   let selectedAppId = null;
+  /** @type {{ id: string, revision: string, statusId: string | null, notes: string } | null} */
+  let appDraftBaseline = null;
+  let appDetailReqSeq = 0;
 
   let activeTab = "panels";
   let busy = false;
@@ -390,19 +393,23 @@ export function mountEditMode(doc, options = {}) {
   /** @param {string} appId */
   async function loadApplicationDetail(appId) {
     selectedAppId = appId;
+    const reqSeq = ++appDetailReqSeq;
     try {
       const res = await fetchFn(`/api/applications/detail?id=${encodeURIComponent(appId)}`, {
         headers: { Accept: "application/json" },
         cache: "no-store",
       });
+      if (reqSeq !== appDetailReqSeq) return;
       if (!res.ok) {
         selectedApp = null;
+        appDraftBaseline = null;
         return;
       }
       const data = await res.json();
+      if (reqSeq !== appDetailReqSeq) return;
       const item = data?.item;
       if (item && typeof item === "object") {
-        selectedApp = {
+        const nextApp = {
           id: String(item.id ?? appId),
           num: Number(item.num ?? 0),
           company: String(item.company ?? ""),
@@ -415,11 +422,23 @@ export function mountEditMode(doc, options = {}) {
           canEditStatus: item.canEditStatus !== false,
           canEditNotes: item.canEditNotes !== false,
         };
+        selectedApp = nextApp;
+        appDraftBaseline = nextApp.revision
+          ? {
+              id: nextApp.id,
+              revision: nextApp.revision,
+              statusId: nextApp.statusId,
+              notes: nextApp.notes,
+            }
+          : null;
       } else {
         selectedApp = null;
+        appDraftBaseline = null;
       }
     } catch {
+      if (reqSeq !== appDetailReqSeq) return;
       selectedApp = null;
+      appDraftBaseline = null;
     }
   }
 
@@ -721,6 +740,15 @@ export function mountEditMode(doc, options = {}) {
         const stLabel = el(doc, "label", "ed-label", "Status");
         const stSelect = doc.createElement("select");
         stSelect.name = "status";
+        if (selectedApp.statusId === null) {
+          const keepOpt = doc.createElement("option");
+          keepOpt.value = "";
+          keepOpt.textContent = selectedApp.statusRaw
+            ? `(unchanged: ${selectedApp.statusRaw})`
+            : "(unchanged)";
+          keepOpt.selected = true;
+          stSelect.append(keepOpt);
+        }
         for (const s of statusStates) {
           const opt = doc.createElement("option");
           opt.value = s.id;
@@ -755,7 +783,7 @@ export function mountEditMode(doc, options = {}) {
           doc,
           "p",
           "ed-hint",
-          "Status and notes use the same safe, locked tracker path as Applications.",
+          "Status and notes use the safe tracker path and are not undone by the drawer Undo button.",
         ),
       );
       frag.append(trackerForm);
@@ -953,7 +981,7 @@ export function mountEditMode(doc, options = {}) {
     undoBtn.className = "ed-btn";
     undoBtn.textContent = "Undo last change";
     undoBtn.disabled = nextUndo === null;
-    undoBtn.setAttribute("data-ed-undo", "1");
+    undoBtn.setAttribute("data-ed-undo", nextUndo ? nextUndo.id : "");
     undoBtn.setAttribute("data-testid", "edit-undo-button");
     const undoMeta = el(
       doc,
@@ -1068,12 +1096,27 @@ export function mountEditMode(doc, options = {}) {
       activeTab = tabBtn.dataset.edTab;
       dirty = false;
       renderDrawer(true);
+      const newTabEl = drawer.querySelector(`[data-ed-tab="${activeTab}"]`);
+      if (newTabEl instanceof HTMLElement) newTabEl.focus({ preventScroll: true });
+      const restoreTabFocus = () => {
+        const curTabEl = drawer.querySelector(`[data-ed-tab="${activeTab}"]`);
+        if (curTabEl instanceof HTMLElement) curTabEl.focus({ preventScroll: true });
+      };
       if (activeTab === "tools") {
-        void loadTools().then(() => renderDrawer(true));
+        void loadTools().then(() => {
+          renderDrawer(true);
+          restoreTabFocus();
+        });
       } else if (activeTab === "row") {
-        void loadApplicationsList().then(() => renderDrawer(true));
+        void loadApplicationsList().then(() => {
+          renderDrawer(true);
+          restoreTabFocus();
+        });
       } else if (activeTab === "history") {
-        void loadEditState().then(() => renderDrawer(true));
+        void loadEditState().then(() => {
+          renderDrawer(true);
+          restoreTabFocus();
+        });
       }
       return;
     }
@@ -1121,8 +1164,10 @@ export function mountEditMode(doc, options = {}) {
       return;
     }
 
-    if (target.closest("[data-ed-undo]")) {
-      void sendMutation("/api/edit/undo", {});
+    const undoBtn = target.closest("[data-ed-undo]");
+    if (undoBtn instanceof HTMLButtonElement && !undoBtn.disabled) {
+      const expectedId = undoBtn.dataset.edUndo || undefined;
+      void sendMutation("/api/edit/undo", expectedId ? { id: expectedId } : {});
     }
   }
 
@@ -1177,19 +1222,36 @@ export function mountEditMode(doc, options = {}) {
       return;
     }
 
-    if (form.dataset.edAppSave && selectedApp && selectedApp.revision) {
+    if (
+      form.dataset.edAppSave &&
+      selectedApp &&
+      appDraftBaseline &&
+      appDraftBaseline.id === selectedApp.id
+    ) {
       const statusEl = form.elements.namedItem("status");
       const notesEl = form.elements.namedItem("notes");
       /** @type {Record<string, unknown>} */
       const payload = {
-        id: selectedApp.id,
-        revision: selectedApp.revision,
+        id: appDraftBaseline.id,
+        expectedRevision: appDraftBaseline.revision,
       };
+      let changed = false;
       if (statusEl instanceof HTMLSelectElement && selectedApp.canEditStatus) {
-        payload.status = statusEl.value;
+        const nextStatus = statusEl.value;
+        if (nextStatus && nextStatus !== (appDraftBaseline.statusId ?? "")) {
+          payload.status = nextStatus;
+          changed = true;
+        }
       }
       if (notesEl instanceof HTMLTextAreaElement && selectedApp.canEditNotes) {
-        payload.notes = notesEl.value;
+        if (notesEl.value !== appDraftBaseline.notes) {
+          payload.notes = notesEl.value;
+          changed = true;
+        }
+      }
+      if (!changed) {
+        setNotice("No changes to save.", "ok");
+        return;
       }
       void sendMutation("/api/applications/detail", payload, "PATCH");
       return;
@@ -1221,6 +1283,17 @@ export function mountEditMode(doc, options = {}) {
   function onDocumentKeydown(e) {
     if (!isOpen()) return;
     if (e.key === "Escape") {
+      if (doc.querySelector("dialog[open]")) return;
+      const active = doc.activeElement;
+      if (!(active instanceof Node) || (!drawer.contains(active) && active !== toggleBtn)) {
+        return;
+      }
+      if (dirty && typeof window.confirm === "function") {
+        if (!window.confirm("Discard unsaved edits in the drawer?")) {
+          e.preventDefault();
+          return;
+        }
+      }
       e.preventDefault();
       setOpen(false);
       return;
@@ -1282,7 +1355,7 @@ export function mountEditMode(doc, options = {}) {
           if (activeTab === "tools") loads.push(loadTools());
           if (activeTab === "row") {
             loads.push(loadApplicationsList());
-            if (selectedAppId) loads.push(loadApplicationDetail(selectedAppId));
+            if (selectedAppId && !dirty) loads.push(loadApplicationDetail(selectedAppId));
           }
           void Promise.all(loads).then(() => renderDrawer(false));
         }

@@ -158,7 +158,13 @@ export const editFollowupBodySchema = z
 
 export type EditFollowupBody = z.infer<typeof editFollowupBodySchema>;
 
-export const editUndoBodySchema = z.object({}).strict();
+export const editUndoBodySchema = z
+  .object({
+    id: z.string().min(1).max(120).optional(),
+  })
+  .strict();
+
+export type EditUndoBody = z.infer<typeof editUndoBodySchema>;
 
 export const editHistoryItemSchema = z
   .object({

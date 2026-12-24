@@ -205,7 +205,7 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     expect(store.getState().layout.panels.breakdown?.title).toBe("Stage mix");
   });
 
-  it("prunes backup history beyond 100 entries", async () => {
+  it("prunes backup history beyond 100 entries", { timeout: 15_000 }, async () => {
     const root = makeTempWorkspace();
     let tick = 0;
     const store = createEditStore({

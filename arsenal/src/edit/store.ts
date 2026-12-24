@@ -46,7 +46,8 @@ const ALLOWED_EDIT_FILES = new Set<string>([
   FOLLOWUPS_REL_PATH,
 ]);
 
-const MAX_JSON_BYTES = 256 * 1024;
+export const MAX_JSON_BYTES = 256 * 1024;
+const MAX_BACKUP_BYTES = 1024 * 1024;
 const RETRY_DELAYS_MS = [15, 35, 75, 150] as const;
 const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
@@ -84,7 +85,7 @@ export interface EditStore {
   editLayout(body: EditLayoutBody): Promise<{ label: string; state: EditStateData }>;
   editTool(body: EditToolBody): Promise<{ label: string; state: EditStateData }>;
   editFollowup(body: EditFollowupBody): Promise<{ label: string; state: EditStateData }>;
-  undoLast(): Promise<{ undid: string; file: string; state: EditStateData }>;
+  undoLast(expectedId?: string): Promise<{ undid: string; file: string; state: EditStateData }>;
 }
 
 interface BackupRecord {
@@ -95,6 +96,7 @@ interface BackupRecord {
   existed: boolean;
   before: string | null;
   afterHash: string;
+  committed: boolean;
   undone: boolean;
 }
 
@@ -288,7 +290,6 @@ export function applyToolPrefOp(
     return { prefs, label: `Showed tool row "${op.id}"` };
   }
 
-  // note
   const raw = String(op.note ?? "").trim();
   if (raw.length > MAX_TOOL_NOTE_LENGTH) {
     throw new EditStoreError(
@@ -377,16 +378,41 @@ function hasSymlinkSegment(realRoot: string, targetPath: string): boolean {
   return false;
 }
 
-function assertNotInsideEngine(candidateReal: string, engineDir?: string): void {
-  if (!engineDir) return;
-  let realEngine: string;
+function resolveRealEngineDir(engineDir?: string): string | null {
+  if (!engineDir) return null;
   try {
-    realEngine = realpathSync.native(engineDir);
+    return realpathSync.native(engineDir);
   } catch {
-    realEngine = resolve(engineDir);
+    return resolve(engineDir);
   }
-  if (isWithinRoot(realEngine, candidateReal)) {
+}
+
+/**
+ * Checks a candidate path and its nearest existing ancestor against engineDir
+ * BEFORE any mkdirSync or file write can touch the filesystem.
+ */
+function assertPathNotInsideEngine(candidatePath: string, engineDir?: string): void {
+  const realEngine = resolveRealEngineDir(engineDir);
+  if (!realEngine) return;
+  const resolvedCandidate = resolve(candidatePath);
+  if (isWithinRoot(realEngine, resolvedCandidate)) {
     throw new EditStoreError(400, "engine_protected", "Refusing to write inside engine/.");
+  }
+  // Walk up to the nearest existing ancestor and verify its realpath too.
+  let cur = resolvedCandidate;
+  for (let i = 0; i < 64; i++) {
+    try {
+      const realCur = realpathSync.native(cur);
+      if (isWithinRoot(realEngine, realCur)) {
+        throw new EditStoreError(400, "engine_protected", "Refusing to write inside engine/.");
+      }
+      break;
+    } catch (error) {
+      if (error instanceof EditStoreError) throw error;
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
   }
 }
 
@@ -415,11 +441,12 @@ function sameFolderIdentity(a: FileIdentity, b: FileIdentity): boolean {
 }
 
 /**
- * Reads a confined regular file as UTF-8 text, or returns null when missing or
- * invalid. Refuses symlinks, directories, paths outside dataRoot, and files
- * larger than maxBytes.
+ * Reads a confined regular file as UTF-8 text. Returns { existed: false, text: null }
+ * ONLY for ENOENT / ENOTDIR. Throws EditStoreError for symlinks, path escapes,
+ * oversize files, non-regular files, or unreadable files so callers never mistake
+ * a read failure for a missing file.
  */
-function readConfinedText(
+function readConfinedTextStrict(
   dataRoot: string,
   relPath: string,
   maxBytes = MAX_JSON_BYTES,
@@ -428,7 +455,7 @@ function readConfinedText(
   try {
     realRoot = realpathSync.native(dataRoot);
   } catch {
-    return { existed: false, text: null };
+    throw new EditStoreError(500, "read_failed", "Workspace root is not available.");
   }
   const abs = resolve(realRoot, relPath);
   if (!isWithinRoot(realRoot, abs)) {
@@ -441,23 +468,44 @@ function readConfinedText(
   let fd: number | null = null;
   try {
     fd = openSync(abs, constants.O_RDONLY | NOFOLLOW_FLAG);
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > maxBytes) {
-      return { existed: false, text: null };
+    const fdStat = fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      throw new EditStoreError(400, "symlink_refused", "Target path is not a regular file.");
     }
+    if (fdStat.size > BigInt(maxBytes)) {
+      throw new EditStoreError(
+        413,
+        "file_too_large",
+        "Target file exceeds the maximum allowed size.",
+      );
+    }
+    // Bind the opened descriptor back to the confined path to close TOCTOU gaps.
     const realAbs = realpathSync.native(abs);
-    if (!isWithinRoot(realRoot, realAbs)) {
+    if (!isWithinRoot(realRoot, realAbs) || hasSymlinkSegment(realRoot, abs)) {
       throw new EditStoreError(400, "invalid_path", "Target path escapes the workspace root.");
     }
+    const pathStat = lstatSync(realAbs, { bigint: true });
+    if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
+      throw new EditStoreError(400, "symlink_refused", "Target path is not a regular file.");
+    }
+    if (!sameFileIdentity(identityOf(fdStat), identityOf(pathStat))) {
+      throw new EditStoreError(409, "file_changed", "Target file changed while reading.");
+    }
+
+    const sizeNum = Number(fdStat.size);
     const chunks: Buffer[] = [];
     let total = 0;
-    const buf = Buffer.allocUnsafe(Math.min(Math.max(st.size, 1), 65536));
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(sizeNum, 1), 65536));
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
       total += n;
       if (total > maxBytes) {
-        return { existed: false, text: null };
+        throw new EditStoreError(
+          413,
+          "file_too_large",
+          "Target file exceeds the maximum allowed size.",
+        );
       }
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
@@ -471,7 +519,7 @@ function readConfinedText(
     if (code === "ELOOP") {
       throw new EditStoreError(400, "symlink_refused", "Refusing to read a symbolic link.");
     }
-    return { existed: false, text: null };
+    throw error;
   } finally {
     if (fd !== null) {
       try {
@@ -483,9 +531,26 @@ function readConfinedText(
   }
 }
 
-function readConfinedJsonSafe(dataRoot: string, relPath: string): unknown {
+async function readConfinedTextForWrite(
+  dataRoot: string,
+  relPath: string,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<{ existed: boolean; text: string | null }> {
   try {
-    const res = readConfinedText(dataRoot, relPath);
+    return await retryTransientFs(() => readConfinedTextStrict(dataRoot, relPath, maxBytes));
+  } catch (error) {
+    if (error instanceof EditStoreError) throw error;
+    throw new EditStoreError(500, "read_failed", "Could not read existing file before saving.");
+  }
+}
+
+function readConfinedJsonSafe(
+  dataRoot: string,
+  relPath: string,
+  maxBytes = MAX_JSON_BYTES,
+): unknown {
+  try {
+    const res = readConfinedTextStrict(dataRoot, relPath, maxBytes);
     if (!res.existed || res.text === null) return null;
     return JSON.parse(res.text) as unknown;
   } catch {
@@ -495,15 +560,25 @@ function readConfinedJsonSafe(dataRoot: string, relPath: string): unknown {
 
 /**
  * Atomically writes UTF-8 text to a confined file inside dataRoot. Refuses
- * symlinks, non-regular destinations, and writes inside engine/. Records temp
- * file identity immediately at open so partial write failures still clean up.
+ * symlinks, non-regular destinations, oversize payloads, and writes inside engine/
+ * BEFORE creating any directories.
  */
 async function writeConfinedAtomicText(
   dataRoot: string,
   relPath: string,
   text: string,
   engineDir?: string,
+  maxBytes = MAX_JSON_BYTES,
 ): Promise<void> {
+  const content = Buffer.from(text, "utf8");
+  if (content.length > maxBytes) {
+    throw new EditStoreError(
+      413,
+      "file_too_large",
+      "Saved data exceeds the maximum allowed file size.",
+    );
+  }
+
   let realRoot: string;
   try {
     realRoot = realpathSync.native(dataRoot);
@@ -515,6 +590,10 @@ async function writeConfinedAtomicText(
   if (!isWithinRoot(realRoot, target)) {
     throw new EditStoreError(400, "invalid_path", "Target path escapes the workspace root.");
   }
+  // Check engine/ protection BEFORE mkdirSync so no directory is ever created inside engine/.
+  assertPathNotInsideEngine(realRoot, engineDir);
+  assertPathNotInsideEngine(target, engineDir);
+
   const dir = dirname(target);
   if (hasSymlinkSegment(realRoot, dir)) {
     throw new EditStoreError(400, "symlink_refused", "Target directory contains a symbolic link.");
@@ -525,7 +604,7 @@ async function writeConfinedAtomicText(
   if (!isWithinRoot(realRoot, realDir) || hasSymlinkSegment(realRoot, dir)) {
     throw new EditStoreError(400, "invalid_path", "Target directory escapes the workspace root.");
   }
-  assertNotInsideEngine(realDir, engineDir);
+  assertPathNotInsideEngine(realDir, engineDir);
 
   const dirStatBefore = lstatSync(realDir, { bigint: true });
   if (dirStatBefore.isSymbolicLink() || !dirStatBefore.isDirectory()) {
@@ -559,7 +638,6 @@ async function writeConfinedAtomicText(
     }
   }
 
-  const content = Buffer.from(text, "utf8");
   const safeBase = relPath.replace(/[\\/]/g, "_");
   const tmpName = `.${safeBase}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   const tmpPath = join(realDir, tmpName);
@@ -585,12 +663,13 @@ async function writeConfinedAtomicText(
       constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW_FLAG,
       0o600,
     );
-    // Record identity immediately at open so a mid-write failure still cleans up.
     tmpIdentity = identityOf(fstatSync(fd, { bigint: true }));
     let offset = 0;
     while (offset < content.length) {
       const written = writeSync(fd, content, offset, content.length - offset);
-      if (written <= 0) break;
+      if (written <= 0) {
+        throw new EditStoreError(500, "write_failed", "Short write while saving file.");
+      }
       offset += written;
     }
     fsyncSync(fd);
@@ -602,7 +681,7 @@ async function writeConfinedAtomicText(
       if (!parentStillVerified()) {
         throw new EditStoreError(400, "symlink_refused", "Target directory changed before commit.");
       }
-      assertNotInsideEngine(realDir, engineDir);
+      assertPathNotInsideEngine(realDir, engineDir);
       if (!tmpStillOwned()) {
         throw new EditStoreError(400, "symlink_refused", "Temporary file changed before commit.");
       }
@@ -632,7 +711,6 @@ async function writeConfinedAtomicText(
   } catch (error) {
     if (fd !== null) {
       try {
-        // Refresh size before closing so inode-0 identity matches partial writes.
         tmpIdentity = identityOf(fstatSync(fd, { bigint: true }));
       } catch {
         // ignore
@@ -643,11 +721,15 @@ async function writeConfinedAtomicText(
         // ignore
       }
     }
-    if (!committed && parentStillVerified() && tmpStillOwned()) {
+    if (!committed) {
       try {
-        unlinkSync(tmpPath);
+        await retryTransientFs(() => {
+          if (parentStillVerified() && tmpStillOwned()) {
+            unlinkSync(tmpPath);
+          }
+        });
       } catch {
-        // ignore
+        // ignore cleanup failure after original error
       }
     }
     if (error instanceof EditStoreError) throw error;
@@ -670,6 +752,9 @@ async function unlinkConfinedFile(
   if (!isWithinRoot(realRoot, target) || hasSymlinkSegment(realRoot, target)) {
     throw new EditStoreError(400, "symlink_refused", "Refusing to remove a symbolic link.");
   }
+  assertPathNotInsideEngine(realRoot, engineDir);
+  assertPathNotInsideEngine(target, engineDir);
+
   const dir = dirname(target);
   let realDir: string;
   try {
@@ -680,26 +765,49 @@ async function unlinkConfinedFile(
   if (!isWithinRoot(realRoot, realDir)) {
     throw new EditStoreError(400, "invalid_path", "Target path escapes the workspace root.");
   }
-  assertNotInsideEngine(realDir, engineDir);
+  assertPathNotInsideEngine(realDir, engineDir);
 
-  try {
-    const st = lstatSync(target);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new EditStoreError(400, "symlink_refused", "Refusing to remove a non-regular file.");
-    }
-  } catch (error) {
-    if (error instanceof EditStoreError) throw error;
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") return;
-    throw new EditStoreError(500, "write_failed", "Could not verify file before removal.");
+  const dirStatBefore = lstatSync(realDir, { bigint: true });
+  if (dirStatBefore.isSymbolicLink() || !dirStatBefore.isDirectory()) {
+    throw new EditStoreError(400, "symlink_refused", "Target directory is not a regular folder.");
   }
+  const dirIdentityBefore = identityOf(dirStatBefore);
+
+  const verifyBeforeUnlink = (): boolean => {
+    if (hasSymlinkSegment(realRoot, target)) {
+      throw new EditStoreError(400, "symlink_refused", "Target path changed before removal.");
+    }
+    const curRealDir = realpathSync.native(dir);
+    if (curRealDir !== realDir || !isWithinRoot(realRoot, curRealDir)) {
+      throw new EditStoreError(400, "symlink_refused", "Target directory changed before removal.");
+    }
+    const curDirStat = lstatSync(curRealDir, { bigint: true });
+    if (
+      curDirStat.isSymbolicLink() ||
+      !curDirStat.isDirectory() ||
+      !sameFolderIdentity(dirIdentityBefore, identityOf(curDirStat))
+    ) {
+      throw new EditStoreError(400, "symlink_refused", "Target directory changed before removal.");
+    }
+    assertPathNotInsideEngine(curRealDir, engineDir);
+    try {
+      const st = lstatSync(target);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new EditStoreError(400, "symlink_refused", "Refusing to remove a non-regular file.");
+      }
+      return true;
+    } catch (error) {
+      if (error instanceof EditStoreError) throw error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") return false;
+      throw error;
+    }
+  };
 
   await retryTransientFs(() => {
-    const st = lstatSync(target);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new EditStoreError(400, "symlink_refused", "Refusing to remove a non-regular file.");
+    if (verifyBeforeUnlink()) {
+      unlinkSync(target);
     }
-    unlinkSync(target);
   });
 }
 
@@ -725,6 +833,9 @@ function parseBackupRecord(raw: unknown): BackupRecord | null {
     return null;
   }
   if (!ALLOWED_EDIT_FILES.has(r.file)) return null;
+  // Backward-compatible default: older backups without a committed flag count as committed.
+  const committed = r.committed === undefined ? true : r.committed === true;
+  if (!committed) return null;
   return {
     id: r.id,
     at: r.at,
@@ -733,6 +844,7 @@ function parseBackupRecord(raw: unknown): BackupRecord | null {
     existed: r.existed,
     before: r.before,
     afterHash: r.afterHash,
+    committed,
     undone: r.undone,
   };
 }
@@ -778,11 +890,33 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     const items: Array<{ filename: string; record: BackupRecord }> = [];
     for (const filename of files) {
       if (items.length >= limit) break;
-      const raw = readConfinedJsonSafe(options.dataRoot, `${HISTORY_REL_DIR}/${filename}`);
+      const raw = readConfinedJsonSafe(
+        options.dataRoot,
+        `${HISTORY_REL_DIR}/${filename}`,
+        MAX_BACKUP_BYTES,
+      );
       const parsed = parseBackupRecord(raw);
       if (parsed) items.push({ filename, record: parsed });
     }
     return items;
+  }
+
+  function findLatestUndoable(): { filename: string; record: BackupRecord } | null {
+    const files = listHistoryFiles(options.dataRoot);
+    const limit = Math.min(files.length, HISTORY_KEEP);
+    for (let i = 0; i < limit; i++) {
+      const filename = files[i]!;
+      const raw = readConfinedJsonSafe(
+        options.dataRoot,
+        `${HISTORY_REL_DIR}/${filename}`,
+        MAX_BACKUP_BYTES,
+      );
+      const parsed = parseBackupRecord(raw);
+      if (parsed && !parsed.undone) {
+        return { filename, record: parsed };
+      }
+    }
+    return null;
   }
 
   function listHistory(limit = HISTORY_VISIBLE): EditHistoryItem[] {
@@ -821,21 +955,50 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     }
   }
 
-  async function commitWithBackup(
+  /**
+   * Reads a target file once, computes the updated JSON from that exact snapshot,
+   * writes an uncommitted backup first, atomically writes the target, and then
+   * marks the backup committed. If the target write fails, the uncommitted backup
+   * is removed so it can never be offered for Undo.
+   */
+  async function mutateWithSingleSnapshot(
     relPath: string,
-    nextJson: unknown,
-    label: string,
+    compute: (parsedCurrent: unknown) => { nextJson: unknown; label: string },
   ): Promise<{ label: string; state: EditStateData }> {
     if (!ALLOWED_EDIT_FILES.has(relPath)) {
       throw new EditStoreError(400, "invalid_path", "That file cannot be edited here.");
     }
-    const prev = readConfinedText(options.dataRoot, relPath);
+
+    const prev = await readConfinedTextForWrite(options.dataRoot, relPath, MAX_JSON_BYTES);
+    let parsedCurrent: unknown = null;
+    if (prev.existed && prev.text !== null) {
+      try {
+        parsedCurrent = JSON.parse(prev.text) as unknown;
+      } catch {
+        throw new EditStoreError(
+          409,
+          "corrupt_file",
+          "The existing file is not valid JSON, so Edit mode refused to overwrite it.",
+        );
+      }
+    }
+
+    const { nextJson, label } = compute(parsedCurrent);
     const nextText = `${JSON.stringify(nextJson, null, 2)}\n`;
+    if (Buffer.byteLength(nextText, "utf8") > MAX_JSON_BYTES) {
+      throw new EditStoreError(
+        413,
+        "file_too_large",
+        "Saved data exceeds the maximum allowed file size.",
+      );
+    }
+
     const now = nowFn();
     const at = now.toISOString();
     seq = (seq + 1) % 10000;
     const stamp = at.replace(/[-:.]/g, "");
     const id = `${stamp}-${String(seq).padStart(4, "0")}-${randomBytes(3).toString("hex")}`;
+    const backupPath = `${HISTORY_REL_DIR}/${id}.json`;
     const record: BackupRecord = {
       id,
       at,
@@ -844,17 +1007,46 @@ export function createEditStore(options: EditStoreOptions): EditStore {
       existed: prev.existed,
       before: prev.existed ? prev.text : null,
       afterHash: sha256(nextText),
+      committed: false,
       undone: false,
     };
 
-    // Save the backup snapshot first, then atomically write the target file.
+    // 1. Write uncommitted backup snapshot first.
     await writeConfinedAtomicText(
       options.dataRoot,
-      `${HISTORY_REL_DIR}/${id}.json`,
+      backupPath,
       `${JSON.stringify(record, null, 2)}\n`,
       options.engineDir,
+      MAX_BACKUP_BYTES,
     );
-    await writeConfinedAtomicText(options.dataRoot, relPath, nextText, options.engineDir);
+
+    // 2. Write the target file; clean up the uncommitted backup if this fails.
+    try {
+      await writeConfinedAtomicText(
+        options.dataRoot,
+        relPath,
+        nextText,
+        options.engineDir,
+        MAX_JSON_BYTES,
+      );
+    } catch (error) {
+      try {
+        await unlinkConfinedFile(options.dataRoot, backupPath, options.engineDir);
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+
+    // 3. Mark backup committed so Undo sees only completed edits.
+    const committedRecord: BackupRecord = { ...record, committed: true };
+    await writeConfinedAtomicText(
+      options.dataRoot,
+      backupPath,
+      `${JSON.stringify(committedRecord, null, 2)}\n`,
+      options.engineDir,
+      MAX_BACKUP_BYTES,
+    );
     await pruneHistory();
 
     return { label, state: getState() };
@@ -865,61 +1057,88 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     listHistory,
 
     editLayout(body: EditLayoutBody) {
-      return enqueue(async () => {
-        const curRaw = readConfinedJsonSafe(options.dataRoot, LAYOUT_REL_PATH);
-        const { layout, label } = applyLayoutOp(curRaw, body);
-        return commitWithBackup(LAYOUT_REL_PATH, layout, label);
-      });
+      return enqueue(() =>
+        mutateWithSingleSnapshot(LAYOUT_REL_PATH, (cur) => {
+          const { layout, label } = applyLayoutOp(cur, body);
+          return { nextJson: layout, label };
+        }),
+      );
     },
 
     editTool(body: EditToolBody) {
-      return enqueue(async () => {
-        const curRaw = readConfinedJsonSafe(options.dataRoot, TOOLS_PREFS_REL_PATH);
-        const { prefs, label } = applyToolPrefOp(curRaw, body);
-        return commitWithBackup(TOOLS_PREFS_REL_PATH, prefs, label);
-      });
+      return enqueue(() =>
+        mutateWithSingleSnapshot(TOOLS_PREFS_REL_PATH, (cur) => {
+          const { prefs, label } = applyToolPrefOp(cur, body);
+          return { nextJson: prefs, label };
+        }),
+      );
     },
 
     editFollowup(body: EditFollowupBody) {
-      return enqueue(async () => {
-        const curRaw = readConfinedJsonSafe(options.dataRoot, FOLLOWUPS_REL_PATH);
-        const dates = cleanFollowups(curRaw);
-        let label: string;
-        if (body.date === null) {
-          delete dates[body.id];
-          label = `Cleared follow-up date for ${body.id}`;
-        } else {
-          if (!isRealIsoDate(body.date)) {
-            throw new EditStoreError(
-              400,
-              "invalid_date",
-              "Follow-up date must be a real date in YYYY-MM-DD format.",
-            );
+      return enqueue(() =>
+        mutateWithSingleSnapshot(FOLLOWUPS_REL_PATH, (cur) => {
+          const dates = cleanFollowups(cur);
+          let label: string;
+          if (body.date === null) {
+            delete dates[body.id];
+            label = `Cleared follow-up date for ${body.id}`;
+          } else {
+            if (!isRealIsoDate(body.date)) {
+              throw new EditStoreError(
+                400,
+                "invalid_date",
+                "Follow-up date must be a real date in YYYY-MM-DD format.",
+              );
+            }
+            dates[body.id] = body.date;
+            label = `Set follow-up date for ${body.id} to ${body.date}`;
           }
-          dates[body.id] = body.date;
-          label = `Set follow-up date for ${body.id} to ${body.date}`;
-        }
-        return commitWithBackup(FOLLOWUPS_REL_PATH, { version: 1, dates }, label);
-      });
+          return { nextJson: { version: 1, dates }, label };
+        }),
+      );
     },
 
-    undoLast() {
+    undoLast(expectedId?: string) {
       return enqueue(async () => {
-        const records = readHistoryRecords(HISTORY_KEEP);
-        const target = records.find((item) => !item.record.undone);
+        const target = findLatestUndoable();
         if (!target) {
           throw new EditStoreError(400, "nothing_to_undo", "Nothing left to undo.");
         }
         const { filename, record } = target;
+        if (expectedId !== undefined && record.id !== expectedId) {
+          throw new EditStoreError(
+            409,
+            "undo_conflict",
+            "A newer edit was saved in another tab. Refresh and try Undo again.",
+          );
+        }
         if (!ALLOWED_EDIT_FILES.has(record.file)) {
           throw new EditStoreError(400, "invalid_path", "Cannot undo that file.");
         }
+
+        // Verify the file has not been modified outside Edit mode since this edit.
+        const current = await readConfinedTextForWrite(
+          options.dataRoot,
+          record.file,
+          MAX_JSON_BYTES,
+        );
+        const currentHash = sha256(current.existed ? current.text : null);
+        if (currentHash !== record.afterHash) {
+          throw new EditStoreError(
+            409,
+            "file_changed",
+            "That file changed since this edit, so Undo was stopped to protect your newer changes.",
+          );
+        }
+
+        // Mark undone after restoring target; if restoring succeeds we immediately persist undone=true.
         if (record.existed && record.before !== null) {
           await writeConfinedAtomicText(
             options.dataRoot,
             record.file,
             record.before,
             options.engineDir,
+            MAX_JSON_BYTES,
           );
         } else {
           await unlinkConfinedFile(options.dataRoot, record.file, options.engineDir);
@@ -930,6 +1149,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
           `${HISTORY_REL_DIR}/${filename}`,
           `${JSON.stringify(updated, null, 2)}\n`,
           options.engineDir,
+          MAX_BACKUP_BYTES,
         );
         return { undid: record.label, file: record.file, state: getState() };
       });

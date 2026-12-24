@@ -203,7 +203,7 @@ export function editRoutes(options: EditRoutesOptions): Route[] {
           throw new HttpError(400, "invalid_body", "Undo does not take any extra fields.");
         }
         try {
-          const result = await store.undoLast();
+          const result = await store.undoLast(parsed.data.id);
           options.liveHub?.broadcastRefresh();
           const payload = editUndoResponseSchema.parse({
             ok: true,

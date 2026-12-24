@@ -166,6 +166,14 @@ describe("edit mode HTTP routes", () => {
     const fuJson = (await fuRes.json()) as { state: { followups: Record<string, string> } };
     expect(fuJson.state.followups["7"]).toBe("2026-12-29");
 
+    // Stale expected backup id returns 409 conflict
+    const staleUndo = await fetch(`${base}/api/edit/undo`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: "wrong-backup-id" }),
+    });
+    expect(staleUndo.status).toBe(409);
+
     const undoRes = await fetch(`${base}/api/edit/undo`, {
       method: "POST",
       headers,
