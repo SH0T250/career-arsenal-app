@@ -182,6 +182,80 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 
+  test("Job row draft keeps its rendered revision when another tab saves first", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    try {
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#overview");
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.getByTestId("edit-mode-toggle").click();
+      await page.getByTestId("edit-tab-row").click();
+      const pickSelect = page.locator('form[data-ed-pick-app] select[name="appId"]');
+      await expect(pickSelect.locator("option")).not.toHaveCount(1);
+      const firstVal = await pickSelect.locator("option").nth(1).getAttribute("value");
+      expect(firstVal).toBeTruthy();
+      await pickSelect.selectOption(firstVal!);
+      await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
+      const appForm = page.locator('form[data-ed-app-save="' + firstVal + '"]');
+      await expect(appForm).toBeVisible();
+      const renderedRev = await appForm.getAttribute("data-ed-base-rev");
+      expect(renderedRev).toBeTruthy();
+
+      // Focus notes without typing, so the drawer is not dirty yet.
+      const notes = appForm.locator('textarea[name="notes"]');
+      await notes.focus();
+
+      // Another tab saves notes for the same row, which triggers a live refresh.
+      const detailUrl = srv.url + "/api/applications/detail?id=" + encodeURIComponent(firstVal!);
+      const before = (await (await page.request.get(detailUrl)).json()) as {
+        item: { revision: string };
+      };
+      // Sent from inside the page so the browser attaches the same-origin Origin header.
+      const otherStatus = await page.evaluate(
+        async ({ id, expectedRevision }) => {
+          const res = await fetch("/api/applications/detail", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", "X-Dashboard": "1" },
+            body: JSON.stringify({ id, expectedRevision, notes: "Saved in other tab" }),
+          });
+          return res.status;
+        },
+        { id: firstVal!, expectedRevision: before.item.revision },
+      );
+      expect(otherStatus).toBe(200);
+      await page.waitForTimeout(800);
+
+      // The mounted form still carries the revision it was rendered with.
+      await expect(appForm).toHaveAttribute("data-ed-base-rev", renderedRev!);
+      await notes.fill("Stale drawer draft");
+      await appForm.getByRole("button", { name: "Save status and notes" }).click();
+      await expect(page.getByTestId("edit-notice")).toContainText("Not saved");
+      await expect(notes).toHaveValue("Stale drawer draft");
+
+      const after = (await (await page.request.get(detailUrl)).json()) as {
+        item: { notes: string };
+      };
+      expect(after.item.notes).toContain("Saved in other tab");
+      expect(after.item.notes).not.toContain("Stale drawer draft");
+
+      // After a save, keyboard focus stays inside the drawer so Escape still closes it.
+      await page.getByTestId("edit-tab-panels").click();
+      const titleForm = page.locator('form[data-ed-ptitle="attention"]');
+      await titleForm.locator('input[name="title"]').fill("Focus kept");
+      await titleForm.getByRole("button", { name: "Rename" }).click();
+      await expect(page.getByTestId("edit-notice")).toContainText("Focus kept");
+      const focusInDrawer = await page.evaluate(() => {
+        const drawer = document.querySelector("#edPanel");
+        return Boolean(drawer && document.activeElement && drawer.contains(document.activeElement));
+      });
+      expect(focusInDrawer).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
   test("mobile 390px viewport opens drawer cleanly with zero horizontal overflow", async ({
     page,
   }) => {

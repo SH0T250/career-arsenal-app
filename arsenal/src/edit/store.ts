@@ -51,6 +51,15 @@ const MAX_BACKUP_BYTES = 1024 * 1024;
 const RETRY_DELAYS_MS = [15, 35, 75, 150] as const;
 const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+// O_NONBLOCK keeps a FIFO or device planted at an allowed path from blocking the
+// synchronous open before the descriptor-level regular-file check rejects it.
+const NONBLOCK_FLAG = typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0;
+
+/** Snapshot of a target file as read earlier in the same operation. */
+interface ExpectedSnapshot {
+  existed: boolean;
+  text: string | null;
+}
 
 const PANEL_BY_ID = new Map(WARROOM_PANELS.map((p) => [p.id, p]));
 const TOOL_ID_SET = new Set<string>(TOOL_IDS);
@@ -467,7 +476,7 @@ function readConfinedTextStrict(
 
   let fd: number | null = null;
   try {
-    fd = openSync(abs, constants.O_RDONLY | NOFOLLOW_FLAG);
+    fd = openSync(abs, constants.O_RDONLY | NOFOLLOW_FLAG | NONBLOCK_FLAG);
     const fdStat = fstatSync(fd, { bigint: true });
     if (!fdStat.isFile()) {
       throw new EditStoreError(400, "symlink_refused", "Target path is not a regular file.");
@@ -559,6 +568,31 @@ function readConfinedJsonSafe(
 }
 
 /**
+ * Throws 409 file_changed when the target no longer matches the snapshot the
+ * caller based its decision on (for example an external editor saved the file).
+ */
+function assertSnapshotUnchanged(
+  dataRoot: string,
+  relPath: string,
+  expected: ExpectedSnapshot,
+): void {
+  let cur: { existed: boolean; text: string | null };
+  try {
+    cur = readConfinedTextStrict(dataRoot, relPath, MAX_BACKUP_BYTES);
+  } catch (error) {
+    if (error instanceof EditStoreError) throw error;
+    throw new EditStoreError(500, "read_failed", "Could not recheck the file before saving.");
+  }
+  if (cur.existed !== expected.existed || (cur.text ?? null) !== (expected.text ?? null)) {
+    throw new EditStoreError(
+      409,
+      "file_changed",
+      "That file changed since Edit mode read it, so the change was stopped to protect your newer edits.",
+    );
+  }
+}
+
+/**
  * Atomically writes UTF-8 text to a confined file inside dataRoot. Refuses
  * symlinks, non-regular destinations, oversize payloads, and writes inside engine/
  * BEFORE creating any directories.
@@ -569,6 +603,7 @@ async function writeConfinedAtomicText(
   text: string,
   engineDir?: string,
   maxBytes = MAX_JSON_BYTES,
+  expected?: ExpectedSnapshot,
 ): Promise<void> {
   const content = Buffer.from(text, "utf8");
   if (content.length > maxBytes) {
@@ -705,6 +740,8 @@ async function writeConfinedAtomicText(
 
     await retryTransientFs(() => {
       verifyBeforeRename();
+      // Recheck content on every attempt, including Windows sharing retries.
+      if (expected) assertSnapshotUnchanged(dataRoot, relPath, expected);
       renameSync(tmpPath, target);
     });
     committed = true;
@@ -741,6 +778,7 @@ async function unlinkConfinedFile(
   dataRoot: string,
   relPath: string,
   engineDir?: string,
+  expected?: ExpectedSnapshot,
 ): Promise<void> {
   let realRoot: string;
   try {
@@ -806,6 +844,7 @@ async function unlinkConfinedFile(
 
   await retryTransientFs(() => {
     if (verifyBeforeUnlink()) {
+      if (expected) assertSnapshotUnchanged(dataRoot, relPath, expected);
       unlinkSync(target);
     }
   });
@@ -836,6 +875,9 @@ function parseBackupRecord(raw: unknown): BackupRecord | null {
   // Backward-compatible default: older backups without a committed flag count as committed.
   const committed = r.committed === undefined ? true : r.committed === true;
   if (!committed) return null;
+  // A record that claims the file existed must carry its prior contents, or Undo
+  // would delete the file instead of restoring it.
+  if (r.existed ? typeof r.before !== "string" : r.before !== null) return null;
   return {
     id: r.id,
     at: r.at,
@@ -883,6 +925,95 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     return next;
   }
 
+  /** Reads a history record as raw JSON, including uncommitted records. */
+  function readHistoryRecordRaw(filename: string): Record<string, unknown> | null {
+    const raw = readConfinedJsonSafe(
+      options.dataRoot,
+      `${HISTORY_REL_DIR}/${filename}`,
+      MAX_BACKUP_BYTES,
+    );
+    return raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+  }
+
+  /**
+   * Rewrites one history record through a confined exclusive temp file. Used only
+   * for small bookkeeping flags during reconciliation.
+   */
+  function rewriteHistoryRecordSync(filename: string, record: Record<string, unknown>): void {
+    const realRoot = realpathSync.native(options.dataRoot);
+    const rel = `${HISTORY_REL_DIR}/${filename}`;
+    const target = resolve(realRoot, rel);
+    if (!isWithinRoot(realRoot, target) || hasSymlinkSegment(realRoot, target)) return;
+    assertPathNotInsideEngine(target, options.engineDir);
+    const st = lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) return;
+    const tmp = join(
+      dirname(target),
+      `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+    );
+    const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    try {
+      writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, target);
+  }
+
+  /**
+   * Repairs history after an interrupted commit or Undo marker write:
+   * - an uncommitted edit whose target already holds its afterHash becomes committed;
+   * - a committed edit whose Undo restored the file (target no longer matches
+   *   afterHash but matches the recorded before state) becomes undone.
+   */
+  function reconcileHistory(): void {
+    for (const filename of listHistoryFiles(options.dataRoot)) {
+      const raw = readHistoryRecordRaw(filename);
+      if (!raw) continue;
+      const file = raw.file;
+      const afterHash = raw.afterHash;
+      if (
+        typeof file !== "string" ||
+        !ALLOWED_EDIT_FILES.has(file) ||
+        typeof afterHash !== "string" ||
+        typeof raw.existed !== "boolean"
+      ) {
+        continue;
+      }
+      const uncommitted = raw.committed === false;
+      const pendingUndo = raw.committed !== false && raw.undone === false;
+      if (!uncommitted && !pendingUndo) continue;
+      let current: { existed: boolean; text: string | null };
+      try {
+        current = readConfinedTextStrict(options.dataRoot, file, MAX_JSON_BYTES);
+      } catch {
+        continue;
+      }
+      const currentHash = sha256(current.existed ? current.text : null);
+      try {
+        if (uncommitted) {
+          if (currentHash === afterHash) {
+            rewriteHistoryRecordSync(filename, { ...raw, committed: true });
+          }
+          continue;
+        }
+        if (currentHash === afterHash) continue;
+        const before = raw.before;
+        const restoredMatches = raw.existed
+          ? typeof before === "string" && current.existed && current.text === before
+          : !current.existed;
+        if (restoredMatches) {
+          rewriteHistoryRecordSync(filename, { ...raw, undone: true });
+        }
+      } catch {
+        // Leave the record as is; reconciliation retries on the next read.
+      }
+    }
+  }
+
   function readHistoryRecords(
     limit = HISTORY_VISIBLE,
   ): Array<{ filename: string; record: BackupRecord }> {
@@ -903,9 +1034,9 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
   function findLatestUndoable(): { filename: string; record: BackupRecord } | null {
     const files = listHistoryFiles(options.dataRoot);
-    const limit = Math.min(files.length, HISTORY_KEEP);
-    for (let i = 0; i < limit; i++) {
-      const filename = files[i]!;
+    // Scan every retained record: uncommitted or unreadable records are skipped,
+    // never treated as the end of the undo chain.
+    for (const filename of files) {
       const raw = readConfinedJsonSafe(
         options.dataRoot,
         `${HISTORY_REL_DIR}/${filename}`,
@@ -920,6 +1051,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   function listHistory(limit = HISTORY_VISIBLE): EditHistoryItem[] {
+    reconcileHistory();
     return readHistoryRecords(limit).map(({ record }) => ({
       id: record.id,
       at: record.at,
@@ -930,6 +1062,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   function getState(): EditStateData {
+    reconcileHistory();
     const layoutRaw = readConfinedJsonSafe(options.dataRoot, LAYOUT_REL_PATH);
     const layout = compactWarroomLayout(resolveWarroomLayout(layoutRaw));
     const followupsRaw = readConfinedJsonSafe(options.dataRoot, FOLLOWUPS_REL_PATH);
@@ -968,6 +1101,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     if (!ALLOWED_EDIT_FILES.has(relPath)) {
       throw new EditStoreError(400, "invalid_path", "That file cannot be edited here.");
     }
+    reconcileHistory();
 
     const prev = await readConfinedTextForWrite(options.dataRoot, relPath, MAX_JSON_BYTES);
     let parsedCurrent: unknown = null;
@@ -1020,7 +1154,8 @@ export function createEditStore(options: EditStoreOptions): EditStore {
       MAX_BACKUP_BYTES,
     );
 
-    // 2. Write the target file; clean up the uncommitted backup if this fails.
+    // 2. Write the target file only if it still matches the snapshot; clean up
+    // the uncommitted backup if this fails.
     try {
       await writeConfinedAtomicText(
         options.dataRoot,
@@ -1028,6 +1163,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
         nextText,
         options.engineDir,
         MAX_JSON_BYTES,
+        prev,
       );
     } catch (error) {
       try {
@@ -1040,13 +1176,17 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
     // 3. Mark backup committed so Undo sees only completed edits.
     const committedRecord: BackupRecord = { ...record, committed: true };
-    await writeConfinedAtomicText(
-      options.dataRoot,
-      backupPath,
-      `${JSON.stringify(committedRecord, null, 2)}\n`,
-      options.engineDir,
-      MAX_BACKUP_BYTES,
-    );
+    try {
+      await writeConfinedAtomicText(
+        options.dataRoot,
+        backupPath,
+        `${JSON.stringify(committedRecord, null, 2)}\n`,
+        options.engineDir,
+        MAX_BACKUP_BYTES,
+      );
+    } catch {
+      // The target change is live; reconcileHistory() promotes this record later.
+    }
     await pruneHistory();
 
     return { label, state: getState() };
@@ -1100,6 +1240,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
     undoLast(expectedId?: string) {
       return enqueue(async () => {
+        reconcileHistory();
         const target = findLatestUndoable();
         if (!target) {
           throw new EditStoreError(400, "nothing_to_undo", "Nothing left to undo.");
@@ -1132,6 +1273,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
         }
 
         // Mark undone after restoring target; if restoring succeeds we immediately persist undone=true.
+        // Restore only if the file still matches the snapshot verified above.
         if (record.existed && record.before !== null) {
           await writeConfinedAtomicText(
             options.dataRoot,
@@ -1139,18 +1281,25 @@ export function createEditStore(options: EditStoreOptions): EditStore {
             record.before,
             options.engineDir,
             MAX_JSON_BYTES,
+            current,
           );
         } else {
-          await unlinkConfinedFile(options.dataRoot, record.file, options.engineDir);
+          await unlinkConfinedFile(options.dataRoot, record.file, options.engineDir, current);
         }
+        // The restore is live; if marking it undone fails, reads mark it undone
+        // once the file matches the restored contents.
         const updated: BackupRecord = { ...record, undone: true };
-        await writeConfinedAtomicText(
-          options.dataRoot,
-          `${HISTORY_REL_DIR}/${filename}`,
-          `${JSON.stringify(updated, null, 2)}\n`,
-          options.engineDir,
-          MAX_BACKUP_BYTES,
-        );
+        try {
+          await writeConfinedAtomicText(
+            options.dataRoot,
+            `${HISTORY_REL_DIR}/${filename}`,
+            `${JSON.stringify(updated, null, 2)}\n`,
+            options.engineDir,
+            MAX_BACKUP_BYTES,
+          );
+        } catch {
+          // reconcileHistory() marks this record undone later.
+        }
         return { undid: record.label, file: record.file, state: getState() };
       });
     },

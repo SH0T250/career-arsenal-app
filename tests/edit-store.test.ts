@@ -239,6 +239,75 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     await expect(engStore.editTool({ op: "hide", id: "node" })).rejects.toThrow(EditStoreError);
   });
 
+  it("refuses Undo with 409 when the file changed outside Edit mode", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editLayout({ op: "panel-title", id: "attention", title: "Focus items" });
+    const external = JSON.stringify({
+      version: 1,
+      panels: { attention: { title: "Hand edited" } },
+    });
+    writeFileSync(join(root, LAYOUT_REL_PATH), external, "utf8");
+
+    await expect(store.undoLast()).rejects.toMatchObject({ status: 409, code: "file_changed" });
+    expect(readFileSync(join(root, LAYOUT_REL_PATH), "utf8")).toBe(external);
+  });
+
+  it("refuses to overwrite a target file that is not valid JSON", async () => {
+    const root = makeTempWorkspace();
+    writeFileSync(join(root, LAYOUT_REL_PATH), "{ not json", "utf8");
+    const store = createEditStore({ dataRoot: root });
+
+    await expect(
+      store.editLayout({ op: "panel-title", id: "attention", title: "Focus items" }),
+    ).rejects.toMatchObject({ status: 409, code: "corrupt_file" });
+    expect(readFileSync(join(root, LAYOUT_REL_PATH), "utf8")).toBe("{ not json");
+  });
+
+  it("refuses engine/ writes before creating any folder inside engine/", async () => {
+    const protectedRoot = makeTempWorkspace();
+    const engineStore = createEditStore({
+      dataRoot: protectedRoot,
+      engineDir: join(protectedRoot, "data"),
+    });
+    await expect(
+      engineStore.editLayout({ op: "panel-title", id: "attention", title: "Focus items" }),
+    ).rejects.toMatchObject({ code: "engine_protected" });
+    expect(existsSync(join(protectedRoot, HISTORY_REL_DIR))).toBe(false);
+    expect(existsSync(join(protectedRoot, LAYOUT_REL_PATH))).toBe(false);
+  });
+
+  it("ignores a malformed backup that claims the file existed but has no snapshot", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editFollowup({ id: "9", date: "2026-12-30" });
+    const dir = join(root, HISTORY_REL_DIR);
+    const [name] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    const rec = JSON.parse(readFileSync(join(dir, name!), "utf8")) as Record<string, unknown>;
+    rec.existed = true;
+    rec.before = null;
+    writeFileSync(join(dir, name!), JSON.stringify(rec), "utf8");
+
+    await expect(store.undoLast()).rejects.toMatchObject({ code: "nothing_to_undo" });
+    expect(existsSync(join(root, FOLLOWUPS_REL_PATH))).toBe(true);
+  });
+
+  it("promotes an uncommitted backup when its target already holds the edit", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editTool({ op: "note", id: "node", note: "Checked" });
+    const dir = join(root, HISTORY_REL_DIR);
+    const [name] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    const rec = JSON.parse(readFileSync(join(dir, name!), "utf8")) as Record<string, unknown>;
+    rec.committed = false;
+    writeFileSync(join(dir, name!), JSON.stringify(rec), "utf8");
+
+    expect(store.getState().history.length).toBe(1);
+    const undone = await store.undoLast();
+    expect(undone.file).toBe(TOOLS_PREFS_REL_PATH);
+    expect(existsSync(join(root, TOOLS_PREFS_REL_PATH))).toBe(false);
+  });
+
   it("serializes concurrent edits without losing updates", async () => {
     const root = makeTempWorkspace();
     const store = createEditStore({ dataRoot: root });

@@ -184,8 +184,6 @@ export function mountEditMode(doc, options = {}) {
   let selectedApp = null;
   /** @type {string | null} */
   let selectedAppId = null;
-  /** @type {{ id: string, revision: string, statusId: string | null, notes: string } | null} */
-  let appDraftBaseline = null;
   let appDetailReqSeq = 0;
 
   let activeTab = "panels";
@@ -402,7 +400,6 @@ export function mountEditMode(doc, options = {}) {
       if (reqSeq !== appDetailReqSeq) return;
       if (!res.ok) {
         selectedApp = null;
-        appDraftBaseline = null;
         return;
       }
       const data = await res.json();
@@ -423,22 +420,12 @@ export function mountEditMode(doc, options = {}) {
           canEditNotes: item.canEditNotes !== false,
         };
         selectedApp = nextApp;
-        appDraftBaseline = nextApp.revision
-          ? {
-              id: nextApp.id,
-              revision: nextApp.revision,
-              statusId: nextApp.statusId,
-              notes: nextApp.notes,
-            }
-          : null;
       } else {
         selectedApp = null;
-        appDraftBaseline = null;
       }
     } catch {
       if (reqSeq !== appDetailReqSeq) return;
       selectedApp = null;
-      appDraftBaseline = null;
     }
   }
 
@@ -462,14 +449,42 @@ export function mountEditMode(doc, options = {}) {
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
+      const errObj =
+        data && typeof data === "object" && data.error && typeof data.error === "object"
+          ? data.error
+          : null;
+      const errCode = errObj && typeof errObj.code === "string" ? errObj.code : "";
+      if (!res.ok && errCode === "sync_failed") {
+        // The tracker file was written even though the local index refresh failed.
+        dirty = false;
+        if (selectedAppId && activeTab === "row") {
+          await loadApplicationDetail(selectedAppId);
+        }
+        setNotice(
+          "Saved. The local index will catch up in a moment; reload the page if the change is not shown.",
+          "ok",
+        );
+        onMutate();
+        renderDrawer(true);
+        return { ok: true, data };
+      }
       if (!res.ok) {
         const msg =
-          data && typeof data.message === "string"
-            ? data.message
-            : data && typeof data.error === "string"
-              ? data.error
-              : `HTTP ${res.status}`;
-        setNotice(`Not saved: ${msg}`, "error");
+          errObj && typeof errObj.message === "string"
+            ? errObj.message
+            : data && typeof data.message === "string"
+              ? data.message
+              : data && typeof data.error === "string"
+                ? data.error
+                : `HTTP ${res.status}`;
+        if (res.status === 409 && url === "/api/applications/detail") {
+          setNotice(
+            `Not saved: ${msg} Your draft is kept. Reload the row to see the newer values.`,
+            "error",
+          );
+        } else {
+          setNotice(`Not saved: ${msg}`, "error");
+        }
         return { ok: false, error: msg };
       }
       if (data && data.state && isValidEditStateResponse({ ok: true, ...data.state })) {
@@ -735,6 +750,12 @@ export function mountEditMode(doc, options = {}) {
       const trackerForm = doc.createElement("form");
       trackerForm.className = "ed-form";
       trackerForm.setAttribute("data-ed-app-save", selectedApp.id);
+      // Bind the row id, revision, and baseline values to this rendered form so a
+      // background refresh can never pair an old form with a newer revision.
+      trackerForm.setAttribute("data-ed-base-id", selectedApp.id);
+      trackerForm.setAttribute("data-ed-base-rev", selectedApp.revision);
+      trackerForm.setAttribute("data-ed-base-status", selectedApp.statusId ?? "");
+      trackerForm.setAttribute("data-ed-base-notes", selectedApp.notes);
 
       if (selectedApp.canEditStatus && statusStates.length > 0) {
         const stLabel = el(doc, "label", "ed-label", "Status");
@@ -921,17 +942,80 @@ export function mountEditMode(doc, options = {}) {
     return handle;
   }
 
+  const FOCUS_KEY_ATTRS = [
+    "data-ed-tab",
+    "data-ed-done",
+    "data-ed-undo",
+    "data-testid",
+    "data-ed-fu-clear",
+    "name",
+  ];
+
+  /**
+   * Describes the focused drawer control so focus can be restored to the same
+   * control after a forced rebuild replaces the drawer contents.
+   * @returns {{ selector: string, formKey: string | null } | null}
+   */
+  function captureDrawerFocus() {
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLElement) || !drawer.contains(active)) return null;
+    let selector = null;
+    for (const attr of FOCUS_KEY_ATTRS) {
+      const v = active.getAttribute(attr);
+      if (v !== null && v !== "") {
+        selector = active.tagName.toLowerCase() + "[" + attr + "=" + JSON.stringify(v) + "]";
+        break;
+      }
+    }
+    if (!selector && active.tagName === "BUTTON" && active.getAttribute("type") === "submit") {
+      selector = "button[type=submit]";
+    }
+    if (!selector) return { selector: "", formKey: null };
+    const form = active.closest("form");
+    let formKey = null;
+    if (form) {
+      for (const attr of Array.from(form.attributes)) {
+        if (attr.name.startsWith("data-ed-") && !attr.name.startsWith("data-ed-base-")) {
+          formKey = "form[" + attr.name + "=" + JSON.stringify(attr.value) + "]";
+          break;
+        }
+      }
+    }
+    return { selector, formKey };
+  }
+
+  /** @param {{ selector: string, formKey: string | null } | null} saved */
+  function restoreDrawerFocus(saved) {
+    if (!saved || destroyed || drawer.hidden) return;
+    const active = doc.activeElement;
+    if (active instanceof Node && active !== doc.body && drawer.contains(active)) return;
+    /** @type {Element | null} */
+    let next = null;
+    if (saved.selector) {
+      const scope = saved.formKey ? drawer.querySelector(saved.formKey) : drawer;
+      next = scope ? scope.querySelector(saved.selector) : null;
+      if (!next) next = drawer.querySelector(saved.selector);
+    }
+    if (!(next instanceof HTMLElement)) {
+      next = drawer.querySelector(".ed-head h2");
+    }
+    if (next instanceof HTMLElement) next.focus({ preventScroll: true });
+  }
+
   /** @param {boolean} [force] */
   function renderDrawer(force = false) {
     if (destroyed || drawer.hidden) return;
     if (!force && (dirty || drawer.contains(doc.activeElement))) return;
+    const savedFocus = captureDrawerFocus();
 
     const prevBody = drawer.querySelector(".ed-body");
     const scrollTop = prevBody ? prevBody.scrollTop : 0;
 
     // Header
     const head = el(doc, "div", "ed-head");
-    head.append(el(doc, "h2", "", "Edit your dashboard"));
+    const heading = el(doc, "h2", "", "Edit your dashboard");
+    heading.setAttribute("tabindex", "-1");
+    head.append(heading);
     const doneBtn = doc.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = "ed-btn";
@@ -993,6 +1077,7 @@ export function mountEditMode(doc, options = {}) {
 
     drawer.replaceChildren(head, tabs, notice, body, foot, buildResizeHandle());
     body.scrollTop = scrollTop;
+    restoreDrawerFocus(savedFocus);
   }
 
   /** @param {boolean} open */
@@ -1003,7 +1088,12 @@ export function mountEditMode(doc, options = {}) {
     toggleLabel.textContent = open ? "Done" : "Edit";
     drawer.hidden = !open;
     if (open) {
+      const hadToggleFocus = doc.activeElement === toggleBtn;
       renderDrawer(true);
+      if (hadToggleFocus) {
+        const heading = drawer.querySelector(".ed-head h2");
+        if (heading instanceof HTMLElement) heading.focus({ preventScroll: true });
+      }
       void Promise.all([loadEditState(), loadTools(), loadApplicationsList()]).then(() => {
         if (!destroyed && isOpen()) renderDrawer(true);
       });
@@ -1222,29 +1312,28 @@ export function mountEditMode(doc, options = {}) {
       return;
     }
 
-    if (
-      form.dataset.edAppSave &&
-      selectedApp &&
-      appDraftBaseline &&
-      appDraftBaseline.id === selectedApp.id
-    ) {
+    const baseId = form.dataset.edBaseId;
+    const baseRev = form.dataset.edBaseRev;
+    if (form.dataset.edAppSave && baseId && baseRev && form.dataset.edAppSave === baseId) {
+      const baseStatus = form.dataset.edBaseStatus ?? "";
+      const baseNotes = form.dataset.edBaseNotes ?? "";
       const statusEl = form.elements.namedItem("status");
       const notesEl = form.elements.namedItem("notes");
       /** @type {Record<string, unknown>} */
       const payload = {
-        id: appDraftBaseline.id,
-        expectedRevision: appDraftBaseline.revision,
+        id: baseId,
+        expectedRevision: baseRev,
       };
       let changed = false;
-      if (statusEl instanceof HTMLSelectElement && selectedApp.canEditStatus) {
+      if (statusEl instanceof HTMLSelectElement) {
         const nextStatus = statusEl.value;
-        if (nextStatus && nextStatus !== (appDraftBaseline.statusId ?? "")) {
+        if (nextStatus && nextStatus !== baseStatus) {
           payload.status = nextStatus;
           changed = true;
         }
       }
-      if (notesEl instanceof HTMLTextAreaElement && selectedApp.canEditNotes) {
-        if (notesEl.value !== appDraftBaseline.notes) {
+      if (notesEl instanceof HTMLTextAreaElement) {
+        if (notesEl.value !== baseNotes) {
           payload.notes = notesEl.value;
           changed = true;
         }
