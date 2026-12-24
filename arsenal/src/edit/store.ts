@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -882,6 +883,26 @@ async function unlinkConfinedFile(
 
 const HISTORY_SEQ_RE = /^s(\d{12})-/;
 
+/**
+ * Reads a history entry for pruning only. The history folder is checked for links
+ * first, then only a regular file is read, which keeps pruning fast on Windows.
+ */
+function readHistoryRecordForPrune(dataRoot: string, filename: string): unknown {
+  try {
+    const realRoot = realpathSync.native(dataRoot);
+    const dir = resolve(realRoot, HISTORY_REL_DIR);
+    if (!isWithinRoot(realRoot, dir) || hasSymlinkSegment(realRoot, dir)) return null;
+    const dirStat = lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    const path = join(dir, filename);
+    const st = lstatSync(path);
+    if (!st.isFile() || st.size > MAX_BACKUP_BYTES) return null;
+    return JSON.parse(stripBom(readFileSync(path, "utf8"))) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 function isSafeHistoryFilename(name: string): boolean {
   return /^[0-9A-Za-z_-]{6,120}\.json$/.test(name);
 }
@@ -1174,11 +1195,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     // Count and prune only valid backup records whose id matches the file name,
     // so unrelated files in the history folder are never deleted or counted.
     const files = listHistoryFiles(options.dataRoot).filter((filename) => {
-      const raw = readConfinedJsonSafe(
-        options.dataRoot,
-        `${HISTORY_REL_DIR}/${filename}`,
-        MAX_BACKUP_BYTES,
-      );
+      const raw = readHistoryRecordForPrune(options.dataRoot, filename);
       const parsed = parseBackupRecord(raw) ?? parseUncommittedBackup(raw);
       return parsed !== null && filename === `${parsed.id}.json`;
     });
