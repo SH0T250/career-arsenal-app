@@ -118,6 +118,46 @@ export function formatInt(value) {
 }
 
 /**
+ * @param {number} count
+ * @param {string} singular
+ * @param {string} pluralForm
+ * @returns {string}
+ */
+export function plural(count, singular, pluralForm) {
+  return count === 1 ? singular : pluralForm;
+}
+
+/**
+ * Lightweight client-side payload guard so a malformed response never overwrites good rendered state.
+ * @param {unknown} payload
+ * @returns {payload is ScansPayload}
+ */
+export function isValidScansResponse(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const p = /** @type {Record<string, unknown>} */ (payload);
+  if (p["schedule"] !== null && typeof p["schedule"] !== "string") return false;
+  if (!Array.isArray(p["runs"])) return false;
+  if (!Array.isArray(p["boards"])) return false;
+  if (!Array.isArray(p["scanLog"])) return false;
+  const sh = p["sourceHealth"];
+  if (sh !== null) {
+    if (!sh || typeof sh !== "object" || Array.isArray(sh)) return false;
+    const s = /** @type {Record<string, unknown>} */ (sh);
+    if (
+      !Array.isArray(s["boards"]) ||
+      !Array.isArray(s["notes"]) ||
+      !s["counts"] ||
+      typeof s["counts"] !== "object"
+    ) {
+      return false;
+    }
+  }
+  const ai = p["aiSort"];
+  if (!ai || typeof ai !== "object" || Array.isArray(ai)) return false;
+  return true;
+}
+
+/**
  * @param {readonly ScanRun[]} runs
  * @param {number} [nowMs]
  * @param {number} [maxHours]
@@ -234,11 +274,13 @@ export function formatRunStatus(status) {
 
 /**
  * @param {SourceHealthState} state
+ * @param {string} [ledgerStatus]
  * @returns {{ label: string, tone: ChipTone }}
  */
-export function sourceStateInfo(state) {
+export function sourceStateInfo(state, ledgerStatus) {
   if (state === "failing") return { label: "Failing", tone: "warn" };
   if (state === "partial") return { label: "Partly Read", tone: "acc" };
+  if (ledgerStatus === "empty") return { label: "OK (0 Postings)", tone: "ok" };
   return { label: "OK", tone: "ok" };
 }
 
@@ -264,6 +306,14 @@ const BOARD_LEDGER_INFO = Object.freeze({
   server: [
     "Server Error",
     "The site returned a 5xx error. Act only if it repeats on the next scans.",
+  ],
+  rate_limit: [
+    "Rate Limited",
+    "The board throttled requests. Check if it clears on the next daily scan.",
+  ],
+  unverified_zero: [
+    "Unverified Zero",
+    "Returned zero postings with no successful HTTP response. Check the latest scan log.",
   ],
   partial: ["Partly Read", "Hit a rate limit or page cap. Some postings may have been skipped."],
   unknown: ["No Usable Answer", "Unknown result. Check the latest scan log for details."],
@@ -292,7 +342,7 @@ export function boardStatusInfo(row) {
     };
   }
   const key = row.lastStatus ?? "";
-  const entry = BOARD_LEDGER_INFO[key];
+  const entry = Object.hasOwn(BOARD_LEDGER_INFO, key) ? BOARD_LEDGER_INFO[key] : undefined;
   const label = entry ? entry[0] : key || "Unknown";
   const todo = entry ? entry[1] : "Unknown result. Check the latest scan log.";
   const tone = row.state === "bad" ? (key === "partial" || key === "empty" ? "acc" : "warn") : "ok";

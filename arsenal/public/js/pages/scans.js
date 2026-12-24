@@ -7,7 +7,9 @@
 
 import {
   BOARD_FILTERS,
+  isValidScansResponse,
   JOB_BOARDS_PAGE_SIZE,
+  plural,
   SOURCE_HEALTH_FILTERS,
   SOURCE_HEALTH_PAGE_SIZE,
   boardStatusInfo,
@@ -178,6 +180,22 @@ export function mountScans(doc) {
   const shFilterGroup = el(doc, "div", "sc-filter-chips");
   shFilterGroup.setAttribute("role", "group");
   shFilterGroup.setAttribute("aria-label", "Filter source health");
+  /** @type {Map<SourceHealthFilterId, { btn: HTMLButtonElement, countEl: HTMLSpanElement }>} */
+  const shFilterButtons = new Map();
+  for (const [id, label] of SOURCE_HEALTH_FILTERS) {
+    const btn = el(doc, "button", "sc-fchip");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(shFilter === id));
+    const countEl = el(doc, "span", "", "0");
+    btn.append(doc.createTextNode(`${label} `), countEl);
+    btn.addEventListener("click", () => {
+      shFilter = id;
+      shLimit = SOURCE_HEALTH_PAGE_SIZE;
+      renderSourceHealthPanel();
+    });
+    shFilterButtons.set(id, { btn, countEl });
+    shFilterGroup.append(btn);
+  }
   const shSearch = doc.createElement("input");
   shSearch.type = "search";
   shSearch.className = "sc-search";
@@ -237,6 +255,22 @@ export function mountScans(doc) {
   const boardsFilterGroup = el(doc, "div", "sc-filter-chips");
   boardsFilterGroup.setAttribute("role", "group");
   boardsFilterGroup.setAttribute("aria-label", "Filter job boards");
+  /** @type {Map<BoardFilterId, { btn: HTMLButtonElement, countEl: HTMLSpanElement }>} */
+  const boardFilterButtons = new Map();
+  for (const [id, label] of BOARD_FILTERS) {
+    const btn = el(doc, "button", "sc-fchip");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(boardFilter === id));
+    const countEl = el(doc, "span", "", "0");
+    btn.append(doc.createTextNode(`${label} `), countEl);
+    btn.addEventListener("click", () => {
+      boardFilter = id;
+      boardLimit = JOB_BOARDS_PAGE_SIZE;
+      renderBoardsPanel();
+    });
+    boardFilterButtons.set(id, { btn, countEl });
+    boardsFilterGroup.append(btn);
+  }
   const boardsSearch = doc.createElement("input");
   boardsSearch.type = "search";
   boardsSearch.className = "sc-search";
@@ -333,8 +367,9 @@ export function mountScans(doc) {
         : freshness.state === "fresh"
           ? "ok"
           : "default";
+    const stalePrefix = freshness.state === "stale" ? "Stale, " : "";
     const lastScanSub = last
-      ? `${formatRunStatus(last.status)}, ${formatShortDateTime(last.timestamp)}`
+      ? `${stalePrefix}${formatRunStatus(last.status)}, ${formatShortDateTime(last.timestamp)}`
       : "No runs logged";
 
     const answeringTone =
@@ -343,7 +378,7 @@ export function mountScans(doc) {
       scannedBoards.length === 0
         ? "No boards scanned yet"
         : badBoards.length > 0
-          ? `${formatInt(badBoards.length)} need attention`
+          ? `${formatInt(badBoards.length)} ${plural(badBoards.length, "needs", "need")} attention`
           : "All answered";
 
     kpiHost.replaceChildren(
@@ -366,7 +401,7 @@ export function mountScans(doc) {
         formatInt(last ? last.found : 0),
         "Postings Checked",
         last
-          ? `${formatInt(last.boards)} boards, ${formatInt(last.companies)} companies`
+          ? `${formatInt(last.boards)} ${plural(last.boards, "board", "boards")}, ${formatInt(last.companies)} ${plural(last.companies, "company", "companies")}`
           : "No runs logged",
       ),
       makeKpiCard(
@@ -426,7 +461,6 @@ export function mountScans(doc) {
       shSub.textContent =
         "Each job board: whether it is answering, when it last read in full, and what went wrong.";
       shToolbar.hidden = true;
-      shFilterGroup.replaceChildren();
       shMoreBtn.hidden = true;
       shNotesList.hidden = true;
       shNotesList.replaceChildren();
@@ -447,7 +481,10 @@ export function mountScans(doc) {
     shToolbar.hidden = false;
     const c = health.counts;
     const when = health.asOf ? formatShortDateTime(health.asOf) : "never";
-    shSub.textContent = `${formatInt(c.ok)} of ${formatInt(c.total)} boards answering in full as of ${when}: ${formatInt(c.failing)} failing, ${formatInt(c.partial)} partly read. Built from the scan ledger and scan log.`;
+    shSub.textContent =
+      c.total === 0
+        ? "No monitored boards in the ledger yet. Notes below were loaded from your workspace."
+        : `${formatInt(c.ok)} of ${formatInt(c.total)} ${plural(c.total, "board", "boards")} answering in full as of ${when}: ${formatInt(c.failing)} failing, ${formatInt(c.partial)} partly read. Built from the scan ledger and scan log.`;
 
     const filterCounts = {
       problems: c.failing + c.partial,
@@ -456,20 +493,10 @@ export function mountScans(doc) {
       all: c.total,
     };
 
-    const filterFrag = doc.createDocumentFragment();
-    for (const [id, label] of SOURCE_HEALTH_FILTERS) {
-      const btn = el(doc, "button", "sc-fchip");
-      btn.type = "button";
-      btn.setAttribute("aria-pressed", String(shFilter === id));
-      btn.append(doc.createTextNode(`${label} `), el(doc, "span", "", formatInt(filterCounts[id])));
-      btn.addEventListener("click", () => {
-        shFilter = id;
-        shLimit = SOURCE_HEALTH_PAGE_SIZE;
-        renderSourceHealthPanel();
-      });
-      filterFrag.append(btn);
+    for (const [id, refs] of shFilterButtons) {
+      refs.btn.setAttribute("aria-pressed", String(shFilter === id));
+      refs.countEl.textContent = formatInt(filterCounts[id]);
     }
-    shFilterGroup.replaceChildren(filterFrag);
 
     const list = filterSourceHealth(health.boards, shFilter, shQuery);
     shCountBadge.textContent = formatInt(list.length);
@@ -479,9 +506,11 @@ export function mountScans(doc) {
       const emptyMsg =
         shQuery.trim().length > 0
           ? "No sources match your filter."
-          : shFilter === "problems"
-            ? "Nothing here. Every board answered in full."
-            : "No sources in this view.";
+          : c.total === 0
+            ? "No monitored boards in the ledger yet."
+            : shFilter === "problems"
+              ? "Nothing here. Every board answered in full."
+              : "No sources in this view.";
       const td = el(doc, "td", "sc-empty", emptyMsg);
       td.colSpan = 5;
       tr.append(td);
@@ -490,7 +519,7 @@ export function mountScans(doc) {
       const rowFrag = doc.createDocumentFragment();
       for (const board of list.slice(0, shLimit)) {
         const tr = doc.createElement("tr");
-        const stateInfo = sourceStateInfo(board.state);
+        const stateInfo = sourceStateInfo(board.state, board.ledgerStatus);
 
         const nameTd = el(doc, "td", "sc-co", board.name);
         const statusTd = el(doc, "td");
@@ -517,8 +546,8 @@ export function mountScans(doc) {
         if (board.since) {
           const prefix = board.sinceFloor ? "At least " : "";
           const suffix =
-            board.runsInARow > 1 && board.basis !== "note"
-              ? ` (${formatInt(board.runsInARow)} scans)`
+            board.runsInARow >= 1 && board.basis !== "note"
+              ? ` (${formatInt(board.runsInARow)} ${plural(board.runsInARow, "scan", "scans")})`
               : "";
           sinceText = `${prefix}${formatShortDate(board.since)}${suffix}`;
         }
@@ -562,20 +591,10 @@ export function mountScans(doc) {
     boardsToolbar.hidden = allBoards.length === 0;
     const counts = countJobBoards(allBoards);
 
-    const filterFrag = doc.createDocumentFragment();
-    for (const [id, label] of BOARD_FILTERS) {
-      const btn = el(doc, "button", "sc-fchip");
-      btn.type = "button";
-      btn.setAttribute("aria-pressed", String(boardFilter === id));
-      btn.append(doc.createTextNode(`${label} `), el(doc, "span", "", formatInt(counts[id])));
-      btn.addEventListener("click", () => {
-        boardFilter = id;
-        boardLimit = JOB_BOARDS_PAGE_SIZE;
-        renderBoardsPanel();
-      });
-      filterFrag.append(btn);
+    for (const [id, refs] of boardFilterButtons) {
+      refs.btn.setAttribute("aria-pressed", String(boardFilter === id));
+      refs.countEl.textContent = formatInt(counts[id]);
     }
-    boardsFilterGroup.replaceChildren(filterFrag);
 
     const list = filterJobBoards(allBoards, boardFilter, boardQuery);
     boardsCountBadge.textContent = formatInt(list.length);
@@ -682,9 +701,12 @@ export function mountScans(doc) {
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}.`);
       }
-      /** @type {ScansPayload} */
+      /** @type {unknown} */
       const payload = await res.json();
       if (destroyed || seq !== requestSeq) return;
+      if (!isValidScansResponse(payload)) {
+        throw new Error("Unexpected response format from /api/scans.");
+      }
       data = payload;
       loadError = "";
       renderAll();

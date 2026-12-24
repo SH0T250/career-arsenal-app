@@ -170,6 +170,13 @@ test.describe("Scans and source health page", () => {
       await expect(page.getByText("Not Sorted")).toBeVisible();
       await expect(page.locator(".sc-kv-row")).toHaveCount(3);
 
+      // Equal height for the two bottom cards on desktop
+      const bottomBoxes = await page
+        .locator(".sc-two-col > .sc-panel")
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+      expect(bottomBoxes).toHaveLength(2);
+      expect(Math.abs((bottomBoxes[0] ?? 0) - (bottomBoxes[1] ?? 0))).toBeLessThanOrEqual(1);
+
       const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
       expect(cspViolations).toEqual([]);
     } finally {
@@ -203,6 +210,8 @@ test.describe("Scans and source health page", () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${srv.url}/#scans`);
       await expect(page.getByRole("heading", { level: 1, name: "Scans" })).toBeVisible();
+      await expect(page.getByText("Beacon Systems").first()).toBeVisible();
+      await expect(page.getByText("Career Track")).toBeVisible();
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );

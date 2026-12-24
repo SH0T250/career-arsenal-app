@@ -11,6 +11,8 @@ import {
   formatShortDate,
   safeExternalUrl,
   scanFreshness,
+  isValidScansResponse,
+  plural,
   sourceStateInfo,
 } from "../arsenal/public/js/scans-model.js";
 
@@ -90,6 +92,22 @@ describe("scans-model pure helpers", () => {
     expect(sourceStateInfo("failing")).toEqual({ label: "Failing", tone: "warn" });
     expect(sourceStateInfo("partial")).toEqual({ label: "Partly Read", tone: "acc" });
     expect(sourceStateInfo("ok")).toEqual({ label: "OK", tone: "ok" });
+    expect(sourceStateInfo("ok", "empty")).toEqual({ label: "OK (0 Postings)", tone: "ok" });
+    expect(plural(1, "board", "boards")).toBe("board");
+    expect(plural(2, "board", "boards")).toBe("boards");
+    expect(plural(1, "company", "companies")).toBe("company");
+    expect(plural(1, "needs", "need")).toBe("needs");
+    expect(isValidScansResponse(null)).toBe(false);
+    expect(
+      isValidScansResponse({
+        schedule: null,
+        runs: [],
+        sourceHealth: null,
+        boards: [],
+        scanLog: [],
+        aiSort: { careerTrack: 0, offTarget: 0, unsorted: 0, total: 0 },
+      }),
+    ).toBe(true);
   });
 
   it("filters source health and job boards and sanitizes external URLs", () => {

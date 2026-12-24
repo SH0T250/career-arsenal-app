@@ -144,7 +144,7 @@ describe("scans store pure parsers", () => {
 
     const failing = summary?.boards.find((b) => b.name === "Failing Co");
     expect(failing?.runsInARow).toBe(2);
-    expect(failing?.since).toBe("2026-12-22");
+    expect(failing?.since).toBe("2026-12-22T06:00:00.000Z");
     expect(failing?.sinceFloor).toBe(false);
     expect(failing?.lastError).toBe("HTTP 403");
     expect(failing?.basis).toBe("ledger + scan log");
@@ -193,6 +193,139 @@ describe("scans store pure parsers", () => {
     ]);
     expect(rows.find((r) => r.name === "Unsafe Link Co")?.url).toBe("");
   });
+
+  it("rejects torn/drifted scan-runs rows, supports legacy header without status, sorts chronologically, and clamps unsafe ints", () => {
+    const legacy = [
+      "timestamp\tcompanies\tboards\tfound\tfiltered_title\tfiltered_location\tdupes\tnew_added\terrors",
+      "2026-12-23T06:00:00.000Z\t10\t3\t50\t10\t5\t10\t25\t0",
+      "2026-12-22T06:00:00.000Z\t10\t3\t99999999999999999999\t10\t5\t10\t20\t1",
+      "2026-12-24T06:00:00.000Z\t10\t3\t50\t10\t5\t10\t25\t0\tEXTRA_COL",
+      "2026-12-25T06:00:00.000Z\t10\t3",
+      "2026-02-30T06:00:00.000Z\t10\t3\t10\t0\t0\t0\t0\t0",
+      "2026-12-23T06:00:00\t10\t3\t10\t0\t0\t0\t0\t0",
+    ].join("\n");
+    const runs = parseScanRuns(legacy);
+    expect(runs).toHaveLength(2);
+    expect(runs[0]?.timestamp).toBe("2026-12-22T06:00:00.000Z");
+    expect(runs[0]?.status).toBe("completed");
+    expect(runs[0]?.found).toBe(0);
+    expect(runs[1]?.timestamp).toBe("2026-12-23T06:00:00.000Z");
+  });
+
+  it("handles engine scan_method: websearch, ignores api endpoint as provider, dedupes companies, and rejects expanded long URLs", () => {
+    const expanded = "https://jobs.example.com/" + "✓".repeat(300);
+    expect(expanded.length).toBeLessThan(2048);
+    expect(safeHttpsUrl(expanded)).toBe("");
+
+    const portals = parsePortalsBoards(
+      [
+        "companies:",
+        "  - name: Native Websearch Co",
+        "    scan_method: websearch",
+        "    api: https://api.example.com/v1/jobs",
+        "    enabled: true",
+        "tracked_companies:",
+        "  - name: native websearch co",
+        "    provider: greenhouse",
+        "    enabled: true",
+        "  - name: Zero Jobs Co",
+        "    provider: lever",
+        "    enabled: true",
+      ].join("\n"),
+    );
+    expect(portals).toHaveLength(2);
+    const ws = portals.find((p) => p.name === "Native Websearch Co");
+    expect(ws?.method).toBe("websearch");
+    expect(ws?.provider).toBe("");
+
+    const ledger = parsePortalHealthLedger("2026-12-23T06:00:00.000Z\tZero Jobs Co\tempty\n");
+    const rows = buildJobBoards(portals, ledger);
+    expect(rows.find((r) => r.name === "Native Websearch Co")?.state).toBe("search");
+    expect(rows.find((r) => r.name === "Zero Jobs Co")?.state).toBe("ok");
+  });
+
+  it("retires boards relative to newest ledger asOf, treats empty as ok, separates partial/failing streaks, dedupes same-run rows, and validates untrustedThrough", () => {
+    // Stale ledger (30 days old): boards should NOT vanish when scanner pauses.
+    const staleLedger = parsePortalHealthLedger(
+      [
+        "2026-11-20T06:00:00.000Z\tStale Failing\tauth",
+        "2026-11-20T06:00:00.000Z\tStale Failing\tauth",
+        "2026-11-20T06:00:00.000Z\tZero Board\tempty",
+        "2026-11-19T06:00:00.000Z\tMixed Streak\tauth",
+        "2026-11-20T06:00:00.000Z\tMixed Streak\tpartial",
+        "2026-11-20T06:00:00.000Z\tCleared Co\tauth",
+        "2026-11-20T06:00:00.000Z\tBad Cutoff Co\treachable",
+        "2026-11-20T06:00:00.000Z\ttoString\tconstructor",
+      ].join("\n"),
+    );
+    const notes = cleanSourceHealthNotes({
+      overrides: [
+        {
+          name: "Cleared Co",
+          status: "ok",
+          untrustedThrough: "2026-11-20",
+          source: "Manual verify",
+        },
+        {
+          name: "Bad Cutoff Co",
+          status: "failing",
+          error: "Should be ignored due to invalid untrustedThrough",
+          untrustedThrough: "not-a-date",
+          source: "Bad note",
+        },
+      ],
+    });
+    const staleLog = parseRunLog(
+      [
+        "===== Tue 11/10/2026  6:00:00.00 =====",
+        "  ✗ Stale Failing: Stale log detail from 10 days earlier",
+      ].join("\n"),
+    );
+
+    const summary = buildSourceHealth({
+      ledger: staleLedger,
+      runLog: staleLog,
+      notes,
+      now: Date.parse("2026-12-23T12:00:00.000Z"),
+    });
+    expect(summary).not.toBeNull();
+    expect(summary?.counts.total).toBe(6);
+
+    const sf = summary?.boards.find((b) => b.name === "Stale Failing");
+    expect(sf?.runsInARow).toBe(1);
+    expect(sf?.basis).toBe("ledger");
+    expect(sf?.lastError).toBe("Access refused (HTTP 401 or 403)");
+
+    const zb = summary?.boards.find((b) => b.name === "Zero Board");
+    expect(zb?.state).toBe("ok");
+    expect(zb?.lastGood).toBe("2026-11-20T06:00:00.000Z");
+
+    const ms = summary?.boards.find((b) => b.name === "Mixed Streak");
+    expect(ms?.state).toBe("partial");
+    expect(ms?.runsInARow).toBe(1);
+
+    const cleared = summary?.boards.find((b) => b.name === "Cleared Co");
+    expect(cleared?.state).toBe("ok");
+    expect(cleared?.runsInARow).toBe(0);
+    expect(cleared?.sinceFloor).toBe(false);
+    expect(cleared?.since).toBeNull();
+
+    const badCutoff = summary?.boards.find((b) => b.name === "Bad Cutoff Co");
+    expect(badCutoff?.state).toBe("ok");
+
+    const protoKey = summary?.boards.find((b) => b.name === "toString");
+    expect(protoKey?.state).toBe("failing");
+    expect(protoKey?.lastError).toBe("");
+  });
+
+  it("handles pathological long log lines in linear time without backtracking", () => {
+    const evil = "  • " + "a (".repeat(10000);
+    const start = performance.now();
+    const parsed = parseRunLog(`===== Wed 12/23/2026  6:00:00.00 =====\n${evil}\n`);
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(parsed.date).toBe("2026-12-23");
+    expect(parsed.tailLines.at(-1)?.length).toBeLessThanOrEqual(500);
+  });
 });
 
 describe("scans store filesystem confinement and SQLite AI sort counts", () => {
@@ -205,7 +338,12 @@ describe("scans store filesystem confinement and SQLite AI sort counts", () => {
 
     const secretFile = join(outside, "secret.log");
     writeFileSync(secretFile, "TOP_SECRET_OUTSIDE_LINE\n", "utf8");
-    symlinkSync(secretFile, join(dataRoot, "data", "scheduled-scan.log"));
+    try {
+      symlinkSync(secretFile, join(dataRoot, "data", "scheduled-scan.log"));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EPERM") return;
+      throw err;
+    }
 
     const engineDir = join(repoRootFromImport(import.meta.url), "engine");
     const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });

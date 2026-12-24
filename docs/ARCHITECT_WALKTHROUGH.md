@@ -1255,14 +1255,14 @@ Adds the **Scans** page (`#scans`) so you can monitor daily scan runs, per-board
 
 - **Scans store and schema** (`arsenal/src/scans/schema.ts`, `arsenal/src/scans/store.ts`):
   - Strict Zod (`.strict()`) schemas for scan runs, source health boards, health notes, job board rows, AI sort counts, and the combined `/api/scans` response.
-  - Descriptor-verified confined file reads (`realpath`, symlink checks on every path segment, `O_NOFOLLOW`, `fstat` identity checks, and strict byte caps) for `data/scan-runs.tsv`, `data/portal-health.tsv`, `data/scheduled-scan.log` (tail read up to 600 KB), `data/source-health-notes.json`, `portals.yml`, and optional `data/handoff.json` schedule metadata.
-  - Pure, fixture-testable builders for scan run parsing, portal health streaks (with 14-day retirement for removed boards, `sinceFloor` detection, and self-retiring `untrustedThrough` note overrides), `https://`-only URL sanitization on job board links, and SQLite lane counts (`Career Track`, `Off-Target`, `Not Sorted`) from active `job_leads` postings.
+  - Descriptor-verified confined file reads (`realpath`, symlink checks on every path segment before and after open, `O_NOFOLLOW | O_NONBLOCK`, `fstat` identity checks, and strict byte caps with header-preserving tail reads for oversized append-only TSV ledgers) for `data/scan-runs.tsv`, `data/portal-health.tsv`, `data/scheduled-scan.log` (tail read up to 600 KB), `data/source-health-notes.json`, `portals.yml`, and optional `data/handoff.json` schedule metadata.
+  - Pure, fixture-testable builders for scan run parsing (strict row-width parity with the engine), portal health streaks (with `asOf`-relative 14-day retirement for removed boards, separate failing and partial streaks, `empty` treated as healthy with zero postings, `sinceFloor` detection, and self-retiring `untrustedThrough` note overrides), `https://`-only URL sanitization on job board links, and SQLite lane counts (`Career Track`, `Off-Target`, `Not Sorted`) from active `job_leads` postings.
 - **HTTP route** (`arsenal/src/server/scans-routes.ts`, wired in `arsenal/src/server/routes.ts` and `arsenal/scripts/serve.ts`):
   - `GET /api/scans` with `Cache-Control: no-store`, strict query-parameter rejection (`400`), closed-database guard (`503`), and Zod validation on the outgoing response.
 - **Scans UI** (`arsenal/public/js/scans-model.js`, `arsenal/public/js/pages/scans.js`, `arsenal/public/css/scans.css`):
   - Built strictly with DOM APIs and `textContent` (zero `innerHTML`, zero inline styles, strict CSP).
   - Includes a 4-tile KPI strip (`Last Scan`, `New Postings`, `Postings Checked`, `Boards Answering`), the `Recent Runs` table (up to 14 newest runs), the `Source Health` panel with filter pills (`Needs a Look`, `Failing`, `Partly Read`, `All`), search box, pagination, and optional notes, the `Job Boards` panel with filter pills (`Turned On`, `Need Attention`, `Web Search Only`, `Turned Off`, `All`), search box, and pagination, plus the two-column `Latest Scan Log` and `AI Sort of Job Leads` panels.
-  - Automatically clears stale error banners on recovery and preserves filter/search state across live SSE refreshes.
+  - Automatically clears stale error banners on recovery, aligns the bottom two-column cards to equal height on desktop, and preserves filter/search state and keyboard focus across live SSE refreshes.
 
 ### How it is tested
 

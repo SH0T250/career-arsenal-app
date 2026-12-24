@@ -38,7 +38,7 @@ export const sourceHealthBoardSchema = z
     lastGood: z.string().max(64).nullable(),
     lastGoodApprox: z.boolean(),
     lastError: z.string().max(300),
-    since: z.string().max(32).nullable(),
+    since: z.string().max(64).nullable(),
     runsInARow: z.number().int().min(0),
     basis: z.enum(SOURCE_HEALTH_BASES),
     source: z.string().max(160),

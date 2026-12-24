@@ -424,6 +424,10 @@
   gap: 6px;
 }
 
+.sc-notes li {
+  overflow-wrap: anywhere;
+}
+
 .sc-notes small {
   color: var(--faint);
   font-size: 12px;
@@ -434,7 +438,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.sc-two-col > .sc-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 
 .sc-log {
@@ -448,6 +458,7 @@
   overflow-x: auto;
   max-height: 300px;
   white-space: pre;
+  flex: 1 1 auto;
 }
 
 .sc-kv {
