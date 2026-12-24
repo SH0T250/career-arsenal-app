@@ -216,6 +216,12 @@ export async function acquireLauncherLock(
       };
     } catch (error: unknown) {
       if (errorCode(error) !== "EEXIST") throw error;
+      if (now() >= deadline) {
+        throw new Error(
+          "Timed out waiting for another Career Arsenal launcher operation to finish.",
+          { cause: error },
+        );
+      }
       if (isLockStale(lockFile, staleMs, now(), aliveCheck)) {
         tryReclaimStaleLock(lockFile);
         continue;

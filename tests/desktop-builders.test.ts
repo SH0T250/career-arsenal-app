@@ -183,7 +183,7 @@ describe("desktop opener command builders", () => {
     if (linuxOk.supported) {
       expect(linuxOk.command).toBe("xdg-open");
       expect(linuxOk.args).toEqual(["/tmp/packet"]);
-      expect(linuxOk.detached).toBe(false);
+      expect(linuxOk.detached).toBe(true);
     }
 
     const linuxMissing = buildOpenCommand("/tmp/packet", "folder", "linux", {

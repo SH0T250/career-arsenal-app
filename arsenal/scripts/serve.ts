@@ -40,6 +40,8 @@ const envInstanceId = instanceIdSchema.safeParse(process.env.CAREER_ARSENAL_INST
 const instanceId = envInstanceId.success ? envInstanceId.data : randomUUID();
 const envShutdownToken = shutdownTokenSchema.safeParse(process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN);
 const shutdownToken = envShutdownToken.success ? envShutdownToken.data : undefined;
+delete process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN;
+delete process.env.CAREER_ARSENAL_INSTANCE_ID;
 
 let config;
 try {

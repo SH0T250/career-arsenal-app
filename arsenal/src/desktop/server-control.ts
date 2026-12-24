@@ -248,7 +248,7 @@ export async function startManagedServer(
   try {
     const initial = await probe(paths.port);
     if (initial.kind === "ours") {
-      if (initial.health.workspaceId && initial.health.workspaceId !== paths.workspaceId) {
+      if (initial.health.workspaceId !== paths.workspaceId) {
         throw new WorkspaceMismatchError(paths.port);
       }
       return {
@@ -305,8 +305,20 @@ export async function startManagedServer(
         try {
           writeLauncherState(paths.stateFile, state);
         } catch (writeError) {
-          // Do not leave a newly spawned server unmanaged if writing its state file fails.
-          await requestGracefulShutdown(paths.port, expectedInstanceId, shutdownToken, fetchImpl);
+          // Shut down the newly spawned server and wait briefly for exit so it is not left unmanaged.
+          const rb = await requestGracefulShutdown(
+            paths.port,
+            expectedInstanceId,
+            shutdownToken,
+            fetchImpl,
+          );
+          if (rb.ok) {
+            const rbDeadline = now() + 3_000;
+            while (now() < rbDeadline) {
+              if (!aliveCheck(handle.pid)) break;
+              await sleep(100);
+            }
+          }
           throw writeError;
         }
         return {

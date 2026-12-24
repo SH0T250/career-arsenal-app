@@ -120,7 +120,7 @@ export function buildOpenCommand(
       supported: true,
       command: "xdg-open",
       args: [targetPath],
-      detached: false,
+      detached: true,
       acceptExitCodeOne: false,
     };
   }
@@ -141,10 +141,26 @@ export async function executeOpenCommand(spec: OpenCommandSpec): Promise<void> {
         windowsHide: false,
         ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
       });
-      child.once("error", rejectLaunch);
-      child.once("spawn", () => {
-        child.unref();
-        resolveLaunch();
+      let settled = false;
+      const done = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(graceTimer);
+        if (err) rejectLaunch(err);
+        else {
+          child.unref();
+          resolveLaunch();
+        }
+      };
+      const graceTimer = setTimeout(() => done(), 250);
+      graceTimer.unref?.();
+      child.once("error", (err) => done(err));
+      child.once("exit", (code) => {
+        if (code === 0 || (spec.acceptExitCodeOne && code === 1)) {
+          done();
+        } else {
+          done(new Error(`${spec.command} exited with code ${String(code)}.`));
+        }
       });
     });
     return;

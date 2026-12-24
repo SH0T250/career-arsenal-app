@@ -50,7 +50,10 @@ async function probeOnce(
     let body: unknown;
     try {
       body = await res.json();
-    } catch {
+    } catch (jsonError: unknown) {
+      if (jsonError instanceof Error && jsonError.name === "AbortError") {
+        return { kind: "timeout" };
+      }
       return { kind: "foreign", reason: "non-JSON health response" };
     }
     const parsed = healthResponseSchema.safeParse(body);
