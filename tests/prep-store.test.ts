@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import {
   buildPrepMarkdown,
@@ -657,5 +658,137 @@ describe("createPrepStore", () => {
     expect(once).toContain("Bring a printed copy.");
     expect(once).toContain("## 9. Day-of logistics");
     expect(once).toBe(twice);
+  });
+
+  it("keeps sections 4 to 7 when a source excerpt repeats the notes or checklist heading", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    db.prepare("UPDATE applications SET report_text = ? WHERE id = ?").run(
+      "## Fit summary\n- Strong match\n## 7. Prep checklist\n- Bring references\n## 8. Personal prep notes\n- Call the recruiter",
+      "42",
+    );
+    const built = await store.buildPack({ applicationId: "42" });
+    expect(built.markdown).toContain("## 4. Job description snapshot");
+    const file = join(dataRoot, built.fileRel);
+    const toggled = built.checklist.map((item, idx) =>
+      idx === 0 ? { ...item, done: true } : item,
+    );
+    const patched = await store.patchPack({
+      applicationId: "42",
+      expectedVersion: built.version,
+      checklist: toggled,
+    });
+    const saved = readFileSync(file, "utf8");
+    for (const heading of [
+      "## 4. Job description snapshot",
+      "## 5. Story bank and saved answers",
+      "## 6. Likely questions and questions to ask",
+      "## 7. Prep checklist",
+    ]) {
+      expect(saved).toContain(heading);
+    }
+    expect(saved).toContain("- Bring references");
+    expect(saved).toContain("- [x] Review job description and core requirements");
+    expect(saved.match(/^## 8\. Personal prep notes$/gm)?.length).toBe(2);
+    expect(patched.markdown).toBe(saved);
+    const again = await store.patchPack({
+      applicationId: "42",
+      expectedVersion: patched.version,
+      customNotes: "Ask about on-call.",
+    });
+    expect(again.markdown).toContain("## 4. Job description snapshot");
+    expect(again.markdown).toContain("Ask about on-call.");
+    expect(syncChecklistAndNotesInMarkdown(again.markdown, toggled, "Ask about on-call.")).toBe(
+      again.markdown,
+    );
+  });
+
+  it("does not claim an ambiguous hand-written pack when the prep directory cannot be listed", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    db.prepare(
+      `INSERT INTO applications (
+         id, alias, num, line_no, date, company, via, role, location, url,
+         score_text, score, status_raw, status_id, pdf_ready, report_numbers,
+         report_file, report_link, report_target, report_text, notes,
+         applied_date, applied_date_approx, duplicate_num, search_doc_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "43",
+      "43~def",
+      43,
+      6,
+      "2026-12-20",
+      "Northstar Systems",
+      "Direct",
+      "Principal Systems Engineer",
+      "Remote (US)",
+      "https://example.com/jobs/43",
+      "4.2/5",
+      4.2,
+      "Interview",
+      "interview",
+      1,
+      '["43"]',
+      "043-northstar-systems-principal-systems-engineer.md",
+      null,
+      null,
+      "## Fit summary\n- Second application to the same team",
+      "",
+      "2026-12-21",
+      0,
+      0,
+      43,
+    );
+    const slug = "northstar-systems-principal-systems-engineer";
+    const prepDir = join(dataRoot, "interview-prep");
+    const handwritten = "# Hand-written prep\n\nKeep this text.\n";
+    writeFileSync(join(prepDir, `${slug}.md`), handwritten, "utf8");
+    chmodSync(prepDir, 0o311);
+    let listingDenied = false;
+    try {
+      readdirSync(prepDir);
+    } catch {
+      listingDenied = true;
+    }
+    try {
+      if (!listingDenied) return;
+      const built = await store.buildPack({ applicationId: "42" });
+      expect(built.slug).not.toBe(slug);
+      expect(readFileSync(join(prepDir, `${slug}.md`), "utf8")).toBe(handwritten);
+    } finally {
+      chmodSync(prepDir, 0o755);
+    }
+  });
+
+  it("keeps a UTF-8 byte order mark when a failed commit restores the previous file", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    const built = await store.buildPack({ applicationId: "42" });
+    const file = join(dataRoot, built.fileRel);
+    const withBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), readFileSync(file)]);
+    writeFileSync(file, withBom);
+    const original = db.exec.bind(db);
+    const spy = vi.spyOn(db, "exec").mockImplementation((sql: string) => {
+      if (sql === "COMMIT") throw new Error("injected commit failure");
+      return original(sql);
+    });
+    try {
+      await expect(
+        store.patchPack({
+          applicationId: "42",
+          expectedVersion: built.version,
+          markdown: `${built.markdown}\n## Extra section\n\nAdded text.\n`,
+        }),
+      ).rejects.toThrow("injected commit failure");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readFileSync(file).equals(withBom)).toBe(true);
+    expect(store.getPack("42")?.version).toBe(built.version);
+    const backups = readdirSync(join(dataRoot, "data", "prep-backups"));
+    expect(backups.length).toBeGreaterThan(0);
+    const backup = readFileSync(join(dataRoot, "data", "prep-backups", backups[0] ?? ""));
+    expect(backup.equals(withBom)).toBe(true);
   });
 });

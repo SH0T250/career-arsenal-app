@@ -207,7 +207,7 @@ function hasNonEmptyConfinedFile(root: string, relPath: string): boolean {
   }
 }
 
-function readConfinedUtf8(root: string, relPath: string, maxBytes: number): string | null {
+function readConfinedBytes(root: string, relPath: string, maxBytes: number): Buffer | null {
   const abs = assertNoSymlinkSegments(root, relPath);
   let fd: number;
   try {
@@ -235,11 +235,10 @@ function readConfinedUtf8(root: string, relPath: string, maxBytes: number): stri
       if (n <= 0) break;
       offset += n;
     }
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    return decoder.decode(buf.subarray(0, offset)).replace(/^\uFEFF/, "");
+    return buf.subarray(0, offset);
   } catch (error) {
     if (error instanceof PrepStoreError) throw error;
-    throw new PrepStoreError(400, "invalid_utf8", "File is not valid UTF-8 text.");
+    throw new PrepStoreError(500, "read_failed", "Unable to read workspace file.");
   } finally {
     try {
       closeSync(fd);
@@ -278,6 +277,21 @@ function ensureConfinedDir(root: string, relDir: string, engineDir?: string): st
   return realDir;
 }
 
+/** Decodes strict UTF-8 text for display and sync, dropping a leading byte order mark. */
+function decodeUtf8Strict(bytes: Buffer): string {
+  try {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    return decoder.decode(bytes).replace(/^\uFEFF/, "");
+  } catch {
+    throw new PrepStoreError(400, "invalid_utf8", "File is not valid UTF-8 text.");
+  }
+}
+
+function readConfinedUtf8(root: string, relPath: string, maxBytes: number): string | null {
+  const bytes = readConfinedBytes(root, relPath, maxBytes);
+  return bytes === null ? null : decodeUtf8Strict(bytes);
+}
+
 /** Synchronous pause so a rename retry never yields the event loop inside a SQLite transaction. */
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -303,10 +317,10 @@ function renameWithRetry(src: string, dest: string): void {
 function atomicWriteConfined(
   root: string,
   relPath: string,
-  content: string,
+  content: string | Buffer,
   engineDir?: string,
 ): void {
-  const bytes = Buffer.from(content, "utf8");
+  const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
   if (bytes.byteLength > MAX_PREP_MARKDOWN_BYTES) {
     throw new PrepStoreError(
       413,
@@ -357,14 +371,34 @@ function atomicWriteConfined(
   }
 }
 
-function safeListDir(root: string, relDir: string): string[] {
+/** Lists a confined directory. Returns null when the directory exists but cannot be listed. */
+function tryListDir(root: string, relDir: string): string[] | null {
   try {
     const abs = assertNoSymlinkSegments(root, relDir);
     const st = lstatSync(abs);
-    if (!st.isDirectory() || st.isSymbolicLink()) return [];
+    if (st.isSymbolicLink()) return [];
+    if (!st.isDirectory()) return null;
     return readdirSync(abs);
-  } catch {
-    return [];
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+}
+
+function safeListDir(root: string, relDir: string): string[] {
+  return tryListDir(root, relDir) ?? [];
+}
+
+/**
+ * True when interview-prep/<slug>.md exists, checked by path so a directory that cannot be
+ * listed never hides an existing hand-written pack. Only ENOENT counts as absent.
+ */
+function prepFileExists(root: string, slug: string): boolean {
+  try {
+    const abs = assertNoSymlinkSegments(root, `${PREP_REL_DIR}/${slug}.md`);
+    lstatSync(abs);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 
@@ -506,7 +540,8 @@ function chooseUniqueSlug(
   db: Database,
   app: ApplicationRow,
   existingRow: PrepPackRow | undefined,
-  diskFiles: ReadonlySet<string>,
+  root: string,
+  diskFiles: ReadonlySet<string> | null,
 ): string {
   if (existingRow && PREP_SLUG_RE.test(existingRow.slug) && !RESERVED_SLUGS.has(existingRow.slug)) {
     return existingRow.slug;
@@ -520,7 +555,11 @@ function chooseUniqueSlug(
     if (taken && taken.application_id !== app.id) return false;
     if (taken) return true;
     // A hand-written file on disk may only be adopted when this application is its one clear owner.
-    const onDisk = [...diskFiles].some((name) => name.toLowerCase() === `${candidate}.md`);
+    // When the directory cannot be listed, probe the candidate path directly instead.
+    const onDisk =
+      diskFiles === null
+        ? prepFileExists(root, candidate)
+        : [...diskFiles].some((name) => name.toLowerCase() === `${candidate}.md`);
     if (onDisk && !isSoleDiskOwner(db, app, candidate)) return false;
     return true;
   };
@@ -582,6 +621,13 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
 
   function readExistingMarkdownStrict(root: string, slug: string): string | null {
     return readConfinedUtf8(root, `${PREP_REL_DIR}/${slug}.md`, MAX_PREP_MARKDOWN_BYTES);
+  }
+
+  /** Raw file bytes, validated as strict UTF-8, so backups and rollbacks keep a byte order mark. */
+  function readExistingBytesStrict(root: string, slug: string): Buffer | null {
+    const bytes = readConfinedBytes(root, `${PREP_REL_DIR}/${slug}.md`, MAX_PREP_MARKDOWN_BYTES);
+    if (bytes !== null) decodeUtf8Strict(bytes);
+    return bytes;
   }
 
   function toSummary(row: PrepPackRow, root: string): PrepPackSummary {
@@ -766,7 +812,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
   /** Writes a backup copy of the current file, if any. Pruning happens only after a successful commit. */
   function backupIfExists(root: string, slug: string, stamp: string): boolean {
     // Only ENOENT means absent; refuse overwrite if the existing file is unreadable/corrupt/oversized.
-    const existing = readExistingMarkdownStrict(root, slug);
+    const existing = readExistingBytesStrict(root, slug);
     if (existing === null) return false;
     const safeStamp = stamp.replace(/[^0-9A-Za-z]/g, "").slice(0, 16);
     const backupRel = `${PREP_BACKUPS_REL_DIR}/${slug}-${safeStamp}-${randomBytes(3).toString("hex")}.md`;
@@ -778,7 +824,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
    * Restores the file state from before a failed save: puts the previous bytes back,
    * or removes a file that this save created for the first time.
    */
-  function restorePreviousFile(root: string, fileRel: string, previous: string | null): void {
+  function restorePreviousFile(root: string, fileRel: string, previous: Buffer | null): void {
     try {
       if (previous === null) {
         const dest = assertNoSymlinkSegments(root, fileRel);
@@ -821,8 +867,9 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         );
       }
 
-      const diskFiles = new Set(safeListDir(root, PREP_REL_DIR));
-      const slug = chooseUniqueSlug(db, app, existingRow, diskFiles);
+      const listed = tryListDir(root, PREP_REL_DIR);
+      const diskFiles = listed === null ? null : new Set(listed);
+      const slug = chooseUniqueSlug(db, app, existingRow, root, diskFiles);
       const fileRel = `${PREP_REL_DIR}/${slug}.md`;
       const preserveNotes = body.preserveNotes !== false;
       const customNotes = preserveNotes && existingRow ? existingRow.custom_notes : "";
@@ -906,7 +953,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
 
       const nextVersion = currentVersion + 1;
       // Back up before touching the database so an unreadable existing file aborts with no version change.
-      const previousFile = readExistingMarkdownStrict(root, slug);
+      const previousFile = readExistingBytesStrict(root, slug);
       const backedUp = backupIfExists(root, slug, nowIso);
       // Every step between BEGIN and COMMIT is synchronous, so no other request can join this transaction.
       let began = false;
@@ -1046,7 +1093,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
 
       // Back up a direct markdown edit before touching the database.
       const previousFile =
-        nextMarkdown !== null ? readExistingMarkdownStrict(root, existing.slug) : null;
+        nextMarkdown !== null ? readExistingBytesStrict(root, existing.slug) : null;
       const backedUp =
         nextMarkdown !== null && needsBackup ? backupIfExists(root, existing.slug, nowIso) : false;
       // Every step between BEGIN and COMMIT is synchronous, so no other request can join this transaction.

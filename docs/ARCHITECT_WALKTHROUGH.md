@@ -1357,6 +1357,9 @@ Adds local-first Interview prep packs so the user can compile a structured prepa
 - A hand-written `interview-prep/<slug>.md` file is adopted only when exactly one application maps to it.
 - The reader no longer shows an empty banner box on first load.
 - Source excerpts and notes that end inside an unclosed code fence get a closing fence, restored sections are appended after closing an open fence, and notes cannot contain the notes end marker line, so repeated saves never duplicate sections or drop content below the notes. A hand-written pack stays unclaimed while more than one application could match it, even after one of them gets its own pack. The Applications Build button sends the version of a tracked pack whose file is missing.
+- When a linked evaluation report or another source excerpt repeats the `## 8. Personal prep notes` or `## 7. Prep checklist` heading, checklist and notes saves find the managed notes by the last notes heading above the notes end marker, and the managed checklist by the last checklist heading above those notes, so sections 4 to 7 are no longer deleted. The checklist section also always stops at the notes end marker, even when an open code fence hides the notes heading.
+- If `interview-prep/` exists but cannot be listed, slug allocation checks each candidate file by path and treats only a missing file as free, so an ambiguous hand-written pack is never overwritten.
+- Backups and rollback after a failed commit keep the raw file bytes, including a UTF-8 byte order mark.
 
 ## PR 22. Desktop integration
 

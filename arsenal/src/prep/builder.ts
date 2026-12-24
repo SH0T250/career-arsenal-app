@@ -135,14 +135,15 @@ function makeFenceTracker(): FenceTracker {
   };
 }
 
-function findHeadingOutsideFences(lines: readonly string[], headingRe: RegExp): number {
+function findHeadingsOutsideFences(lines: readonly string[], headingRe: RegExp): number[] {
+  const found: number[] = [];
   const fences = makeFenceTracker();
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
     if (fences.step(line)) continue;
-    if (!fences.inside() && headingRe.test(line)) return i;
+    if (!fences.inside() && headingRe.test(line)) found.push(i);
   }
-  return -1;
+  return found;
 }
 
 function trimBlankEdges(lines: readonly string[]): string[] {
@@ -250,20 +251,37 @@ export function syncChecklistAndNotesInMarkdown(
   const checklistLines = checklistSection.split("\n");
   const notesLines = notesSection.split("\n");
 
-  const start7 = findHeadingOutsideFences(lines, CHECKLIST_HEADING_RE);
-  const start8 = findHeadingOutsideFences(lines, NOTES_HEADING_RE);
+  const notesHeadings = findHeadingsOutsideFences(lines, NOTES_HEADING_RE);
+  const checklistHeadings = findHeadingsOutsideFences(lines, CHECKLIST_HEADING_RE);
+
+  // The generated notes section is the one closed by the notes end marker. Source excerpts
+  // copied into earlier sections (for example a linked report) can repeat the notes heading,
+  // so when a marker exists the managed notes start at the last notes heading above it.
+  let marker = -1;
+  for (let i = (notesHeadings[0] ?? -1) + 1; i < lines.length; i += 1) {
+    if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
+      marker = i;
+      break;
+    }
+  }
+  let start8 = notesHeadings[0] ?? -1;
+  if (marker !== -1) {
+    const above = notesHeadings.filter((i) => i < marker);
+    if (above.length > 0) start8 = above[above.length - 1] ?? start8;
+  }
+  // Likewise, the managed checklist is the last checklist heading above the managed notes,
+  // or the first one below the notes in older packs whose notes sit above the checklist.
+  let start7 = checklistHeadings[0] ?? -1;
+  if (start8 !== -1 && checklistHeadings.length > 0) {
+    const above = checklistHeadings.filter((i) => i < start8);
+    start7 =
+      above.length > 0 ? (above[above.length - 1] ?? start7) : (checklistHeadings[0] ?? start7);
+  }
 
   let end8 = lines.length;
   if (start8 !== -1) {
     // The marker is matched even inside a fence, so a fence left open above it can never
     // hide the boundary and cause content below the notes to be replaced.
-    let marker = -1;
-    for (let i = start8 + 1; i < lines.length; i += 1) {
-      if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
-        marker = i;
-        break;
-      }
-    }
     if (marker !== -1) {
       end8 = marker + 1;
     } else if (start7 > start8) {
