@@ -211,6 +211,16 @@ describe("tools pure mappers", () => {
     expect(sanitizeDiagnostic('Authorization: "abc123token"')).not.toContain("abc123token");
     expect(sanitizeDiagnostic("Authorization: 'abc123token'")).not.toContain("abc123token");
     expect(sanitizeDiagnostic("Bearer abc")).toBe("Bearer [redacted]");
+    expect(sanitizeDiagnostic('{"Authorization":"Basic dXNlcjpwYXNzd29yZA=="}')).not.toContain(
+      "dXNlcjpwYXNzd29yZA",
+    );
+    expect(sanitizeDiagnostic('{"password":"hunter22"}')).not.toContain("hunter22");
+    expect(sanitizeDiagnostic('Authorization: "Basic dXNlcjpw YXNz d29yZA=="')).not.toContain(
+      "YXNz",
+    );
+    expect(
+      sanitizeDiagnostic('Authorization: Digest username="bob", response="abc123hash"'),
+    ).not.toContain("abc123hash");
     const items = readConnectorItems({
       items: [{ name: "Gmail", status: "red", reason: "Authorization: Bearer abcdef123456" }],
     });
@@ -221,6 +231,14 @@ describe("tools pure mappers", () => {
     expect(hasTrackerTable("| just one line |\n")).toBe(false);
     expect(hasTrackerTable("| # | Date | Company |\n")).toBe(false);
     expect(hasTrackerTable("| Fruit | Count |\n|---|---|\n| Apple | 3 |\n")).toBe(false);
+    expect(hasTrackerTable("| # | Date | Company | Role | Score | Status |\n|---|---|\n")).toBe(
+      false,
+    );
+    expect(
+      hasTrackerTable(
+        "    | # | Date | Company | Role | Score | Status |\n    |---|---|---|---|---|---|\n",
+      ),
+    ).toBe(false);
     expect(
       hasTrackerTable(
         "```\n| # | Date | Company | Role | Score | Status |\n|---|---|---|---|---|---|\n```\n",
@@ -244,6 +262,12 @@ describe("tools pure mappers", () => {
       mapTargetingStatus({ kind: "ok", text: "!!timestamp 2026-12-23\n", mtimeMs: nowMs }, nowIso)
         .status,
     ).toBe("yellow");
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "a: 1\n---\nb: [\n", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("red");
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "a: 1\n---\nb: 2\n", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("red");
     expect(
       mapTargetingStatus({ kind: "ok", text: "portals:\n  - name: Acme\n", mtimeMs: nowMs }, nowIso)
         .status,

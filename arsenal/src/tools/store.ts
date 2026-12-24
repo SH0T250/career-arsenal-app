@@ -12,7 +12,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isMap, parseDocument } from "yaml";
+import { isMap, parseAllDocuments } from "yaml";
 import {
   extractTrackerTableRows,
   readConfinedRegularFileDetails,
@@ -58,11 +58,19 @@ const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REPLACE_RE = /[\u0000-\u001f\u007f]/g;
-const AUTH_SCHEME_RE =
-  /\b(authorization|proxy-authorization)(\s*[:=]\s*)["']?(?:(?:bearer|basic|digest|token)\s+)?[^\s,;"']+["']?/gi;
+// Matches plain headers and JSON-style keys, and consumes the whole value:
+// a quoted value (with spaces), a Digest parameter list, or one bare token.
+const AUTH_VALUE = String.raw`(?:(?:"(?:\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`[^\`]*\`)|(?:(?:bearer|basic|token)\s+)?(?:"(?:\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|digest\s.*|[^\s,;}"']+))`;
+const AUTH_SCHEME_RE = new RegExp(
+  String.raw`(["']?\b(?:authorization|proxy-authorization)\b["']?\s*[:=]\s*)` + AUTH_VALUE,
+  "gi",
+);
 const BEARER_RE = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
 const SECRET_LIKE_RE =
-  /\b(?:(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}|(?:api[_-]?key|token|secret|password|passwd|pwd)\s*[:=]\s*[^\s,;]{4,})/gi;
+  /\b(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}/gi;
+const SECRET_FIELD_RE =
+  /(["']?\b(?:api[_-]?key|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|[^\s,;}"']{4,})/gi;
+
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 
@@ -215,8 +223,9 @@ function cap(value: unknown, max = 220): string {
 export function sanitizeDiagnostic(value: unknown, max = 220): string {
   return cap(value, max * 2)
     .replace(/https?:\/\/[^@\s/]+@/gi, "https://[redacted]@")
-    .replace(AUTH_SCHEME_RE, "$1$2[redacted]")
+    .replace(AUTH_SCHEME_RE, "$1[redacted]")
     .replace(BEARER_RE, "$1 [redacted]")
+    .replace(SECRET_FIELD_RE, "$1[redacted]")
     .replace(SECRET_LIKE_RE, "[redacted]")
     .replace(JWT_RE, "[redacted]")
     .replace(AWS_KEY_RE, "[redacted]")
@@ -437,14 +446,35 @@ async function writeConfinedJsonAtomic(
   let fd: number | null = null;
   let committed = false;
   let tmpCreated = false;
-  let tmpIdentity: { dev: bigint; ino: bigint } | null = null;
+  type FileIdentity = {
+    dev: bigint;
+    ino: bigint;
+    birthtimeNs: bigint;
+    size: bigint;
+  };
+  const identityOf = (st: {
+    dev: bigint;
+    ino: bigint;
+    birthtimeNs: bigint;
+    size: bigint;
+  }): FileIdentity => ({
+    dev: st.dev,
+    ino: st.ino,
+    birthtimeNs: st.birthtimeNs,
+    size: st.size,
+  });
+  const sameIdentity = (a: FileIdentity, b: FileIdentity): boolean => {
+    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
+    // Some filesystems report inode 0; fall back to creation time and size.
+    return a.dev === b.dev && a.birthtimeNs === b.birthtimeNs && a.size === b.size;
+  };
+  let tmpIdentity: FileIdentity | null = null;
   const tmpStillOwned = (): boolean => {
     if (!tmpCreated || tmpIdentity === null) return false;
     try {
       const st = lstatSync(tmpPath, { bigint: true });
       if (st.isSymbolicLink() || !st.isFile()) return false;
-      if (tmpIdentity.ino === 0n || st.ino === 0n) return true;
-      return st.dev === tmpIdentity.dev && st.ino === tmpIdentity.ino;
+      return sameIdentity(tmpIdentity, identityOf(st));
     } catch {
       return false;
     }
@@ -455,11 +485,7 @@ async function writeConfinedJsonAtomic(
       if (st.isSymbolicLink() || !st.isDirectory() || hasSymlinkSegment(realRoot, dir)) {
         return false;
       }
-      if (
-        dirStatBefore.ino !== 0n &&
-        st.ino !== 0n &&
-        (dirStatBefore.dev !== st.dev || dirStatBefore.ino !== st.ino)
-      ) {
+      if (!sameIdentity(identityOf(dirStatBefore), identityOf(st))) {
         return false;
       }
       const realNow = realpathSync.native(dir);
@@ -476,7 +502,7 @@ async function writeConfinedJsonAtomic(
     );
     tmpCreated = true;
     const tmpStat = fstatSync(fd, { bigint: true });
-    tmpIdentity = { dev: tmpStat.dev, ino: tmpStat.ino };
+    tmpIdentity = identityOf(tmpStat);
     if (!tmpStat.isFile()) {
       throw new ToolsStoreError(500, "write_failed", "Temporary file is not a regular file.");
     }
@@ -731,10 +757,18 @@ export function hasTrackerTable(text: string): boolean {
   const separatorRe = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/;
   for (let i = 1; i < lines.length; i += 1) {
     if (!outside[i] || !outside[i - 1]) continue;
-    const line = (lines[i] ?? "").trim();
+    const rawLine = lines[i] ?? "";
+    const rawPrev = lines[i - 1] ?? "";
+    // Indented code blocks (4+ spaces or a tab) are examples, not tables.
+    if (/^(?: {4,}|\t)/.test(rawLine) || /^(?: {4,}|\t)/.test(rawPrev)) continue;
+    const line = rawLine.trim();
     if (!separatorRe.test(line) && !engineTracker.isSeparatorRow(line)) continue;
-    const prev = (lines[i - 1] ?? "").trim();
+    const prev = rawPrev.trim();
     if (!prev.includes("|")) continue;
+    // The separator must have the same number of columns as the header.
+    const columnCount = (row: string): number =>
+      row.replace(/^\|/, "").replace(/\|$/, "").split("|").length;
+    if (columnCount(line) !== columnCount(prev)) continue;
     const logical = "| " + prev.replace(/^\|/, "").replace(/\|$/, "") + " |";
     if (engineTracker.isHeaderRow(prev) || engineTracker.isHeaderRow(logical)) return true;
   }
@@ -781,9 +815,16 @@ export function mapTargetingStatus(
   if (!readResult.text.trim()) {
     return makeResult("yellow", "portals.yml is empty.", checkedIso);
   }
-  // parseDocument with silent logging keeps YAML warnings (which quote source
-  // lines) off stderr.
-  const doc = parseDocument(readResult.text, { logLevel: "silent" });
+  // Silent parsing keeps YAML warnings (which quote source lines) off stderr.
+  // Parse the whole stream and require exactly one document.
+  const docs = parseAllDocuments(readResult.text, { logLevel: "silent" });
+  if (docs.some((d) => d.errors.length > 0)) {
+    return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
+  }
+  if (docs.length !== 1) {
+    return makeResult("red", "portals.yml must contain exactly one YAML document.", checkedIso);
+  }
+  const doc = docs[0]!;
   if (doc.errors.length > 0) {
     return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
   }

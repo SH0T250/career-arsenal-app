@@ -199,7 +199,7 @@ export function mountTools(doc) {
     doc,
     "p",
     "tl-howto",
-    "Green: set up and a live check passed. Yellow: works but stale, partial, or needs attention. Red: missing or broken. Gray: not checked yet. Checks never show secret values. External connectors read status from data/connector-status.json.",
+    "Green: set up and a live check passed. Yellow: works but stale, partial, or needs attention. Red: missing or broken. Gray: not checked yet. Checks never show secret values. External connectors write their status to data/connector-status.json.",
   );
 
   panel.append(panelHead, tableWrap, emptyState, howto);
@@ -421,6 +421,7 @@ export function mountTools(doc) {
     if (!currentData) {
       recheckAllBtn.disabled = pending.size > 0;
       recheckAllBtn.textContent = recheckAllBtn.disabled ? "Checking..." : "Recheck all";
+      if (explicitFocusKey) restoreFocusKey(section, explicitFocusKey);
       return;
     }
 
@@ -504,6 +505,7 @@ export function mountTools(doc) {
     const focusBefore = doc.activeElement;
     // Record containment before the redraw, which detaches the old button node.
     const focusBeforeInPage = focusBefore instanceof HTMLElement && section.contains(focusBefore);
+    const focusBeforeKey = focusBeforeInPage ? captureFocusKey(doc, section) : null;
     mutationSeq += 1;
     pending.add(id);
     userActedDuringCheck = false;
@@ -552,7 +554,7 @@ export function mountTools(doc) {
       mutationSeq += 1;
       if (!destroyed) {
         const needsLoad = currentData === null;
-        render(focusKeyAfterRecheck(initiatingKey));
+        render(focusKeyAfterRecheck(focusBeforeKey ?? initiatingKey));
         // The first load may have been discarded because this recheck started
         // first; if the recheck failed, load the status now instead of waiting.
         if (needsLoad) void loadTools();
