@@ -1017,3 +1017,15 @@ export function readLatestScanTimestamp(dataRoot: string): string | null {
   }
   return bestTs;
 }
+
+/**
+ * Latest scan run (timestamp and status) from data/scan-runs.tsv, read through
+ * the same confined, size-bounded reader the Scans page uses. Returns null when
+ * the log is missing or has no valid runs.
+ */
+export function readLatestScanRun(dataRoot: string): { timestamp: string; status: string } | null {
+  const runsText = readConfinedTsv(dataRoot, ["data", "scan-runs.tsv"], MAX_SCAN_RUNS_BYTES, true);
+  const runs = parseScanRuns(runsText);
+  const last = runs.at(-1);
+  return last ? { timestamp: last.timestamp, status: last.status } : null;
+}

@@ -280,7 +280,7 @@ export function attentionReasonTone(reasonCode) {
  * @property {{ state: OverviewLightState, at: string | null, ageHours: number | null, openActions: number }} mail
  * @property {{ state: OverviewLightState, pending: number, approved: number, total: number }} ready
  * @property {{ state: OverviewLightState, upcoming: number, nextSevenDays: number, soon: number, soonToday: number, soonTomorrow: number, followUpsDue: number, followUpsOverdue: number, next: { company: string, date: string, time: string | null } | null }} interviews
- * @property {{ newCount: number, unreadMessages: number }} leads
+ * @property {{ unreadMessages: number }} leads
  * @property {{ days: string[], active: number[], interviews: number[], recent: number[], scored: number[] }} sparks
  */
 
@@ -395,12 +395,7 @@ export function isValidOverviewPulse(value) {
     return false;
   }
   const leads = p.leads;
-  if (
-    typeof leads !== "object" ||
-    leads === null ||
-    !isNonNegInt(leads.newCount) ||
-    !isNonNegInt(leads.unreadMessages)
-  ) {
+  if (typeof leads !== "object" || leads === null || !isNonNegInt(leads.unreadMessages)) {
     return false;
   }
   const sparks = p.sparks;
@@ -440,6 +435,7 @@ export function formatAge(hours) {
   if (hours === null || !Number.isFinite(hours)) return "";
   if (hours < 1) {
     const minutes = Math.round(hours * 60);
+    if (minutes >= 60) return "1 hr ago";
     return minutes <= 1 ? "Just now" : `${minutes} min ago`;
   }
   if (hours < 48) return `${Math.round(hours)} hr ago`;
@@ -540,7 +536,10 @@ export function buildWelcomeLine(pulse) {
   if (iv.followUpsOverdue > 0) {
     parts.push(`${pluralize(iv.followUpsOverdue, "interview follow-up")} overdue.`);
   }
-  if (parts.length === 1 && pulse.ready.total === 0 && iv.upcoming === 0) {
+  if (iv.followUpsDue > 0) {
+    parts.push(`${pluralize(iv.followUpsDue, "interview follow-up")} due today.`);
+  }
+  if (buildAlertChips(pulse).length === 0 && parts.length === 1) {
     parts.push("Nothing is waiting on you right now.");
   }
   return parts.join(" ");
@@ -555,15 +554,21 @@ export function buildStatusLights(pulse) {
   let scanDetail = "No scan logged yet";
   if (scan.at !== null) {
     const age = formatAge(scan.ageHours);
-    if (scan.state === "warn") scanDetail = `Last run did not finish${age ? `, ${age}` : ""}`;
+    if (scan.ageHours === null) scanDetail = "Check the scan time";
+    else if (scan.state === "warn") scanDetail = `Last run did not finish${age ? `, ${age}` : ""}`;
     else scanDetail = age || `Last run ${formatShortDay(scan.at)}`;
+    if (scan.state === "stale") scanDetail = `Out of date, ${scanDetail}`;
   }
 
   const mail = pulse.mail;
   let mailDetail = "No sweep logged yet";
   if (mail.at !== null) {
     const age = formatAge(mail.ageHours);
-    mailDetail = age || `Last sweep ${formatShortDay(mail.at)}`;
+    mailDetail =
+      mail.ageHours === null
+        ? "Check the sweep time"
+        : age || `Last sweep ${formatShortDay(mail.at)}`;
+    if (mail.state === "stale") mailDetail = `Out of date, ${mailDetail}`;
     if (mail.openActions > 0) {
       mailDetail += `, ${pluralize(mail.openActions, "open action")}`;
     }
@@ -578,8 +583,10 @@ export function buildStatusLights(pulse) {
   let ivDetail = "None scheduled";
   if (iv.followUpsOverdue > 0) {
     ivDetail = `${pluralize(iv.followUpsOverdue, "follow-up")} overdue`;
+  } else if (iv.followUpsDue > 0) {
+    ivDetail = `${pluralize(iv.followUpsDue, "follow-up")} due today`;
   } else if (iv.next) {
-    ivDetail = `Next ${relativeDay(pulse.today, iv.next.date)}`;
+    ivDetail = `Next interview ${relativeDay(pulse.today, iv.next.date)}`;
   } else if (iv.upcoming > 0) {
     ivDetail = `${pluralize(iv.upcoming, "interview")} upcoming`;
   }
@@ -591,7 +598,12 @@ export function buildStatusLights(pulse) {
       label: "Daily Scan",
       detail: scanDetail,
       state: scan.state,
-      stateLabel: scan.state === "warn" ? "Did not finish" : lightStateLabel(scan.state),
+      stateLabel:
+        scan.state === "warn"
+          ? scan.ageHours === null
+            ? "Check the scan time"
+            : "Did not finish"
+          : lightStateLabel(scan.state),
       href: "#scans",
     },
     {
@@ -654,7 +666,8 @@ export function buildAlertChips(pulse) {
       href: "#interviews",
       level: "now",
     });
-  } else if (iv.followUpsDue > 0) {
+  }
+  if (iv.followUpsDue > 0) {
     chips.push({
       key: "followups-due",
       label: `${pluralize(iv.followUpsDue, "follow-up")} due today`,
@@ -665,7 +678,7 @@ export function buildAlertChips(pulse) {
   if (pulse.ready.pending > 0) {
     chips.push({
       key: "ready-pending",
-      label: `${pluralize(pulse.ready.pending, "packet")} ready to send`,
+      label: `${pluralize(pulse.ready.pending, "packet")} waiting for review`,
       href: "#ready",
       level: "soon",
     });
@@ -689,15 +702,16 @@ export function buildAlertChips(pulse) {
   if (pulse.scan.state === "stale" || pulse.scan.state === "warn") {
     chips.push({
       key: "scan-stale",
-      label: pulse.scan.state === "warn" ? "Last scan did not finish" : "Daily scan is out of date",
+      label: pulse.scan.state === "warn" ? "Last Scan did not finish" : "Daily Scan is out of date",
       href: "#scans",
       level: "info",
     });
   }
-  if (pulse.mail.state === "stale") {
+  if (pulse.mail.state === "stale" || (pulse.mail.state === "warn" && pulse.mail.at !== null)) {
     chips.push({
       key: "mail-stale",
-      label: "Email sweep is out of date",
+      label:
+        pulse.mail.state === "warn" ? "Check the Email Sweep time" : "Email Sweep is out of date",
       href: "#mail",
       level: "info",
     });
@@ -721,6 +735,7 @@ export function sparklineBars(series, options = {}) {
   const n = values.length;
   const barWidth = Math.max(1, (width - gap * (n - 1)) / n);
   const max = values.reduce((m, v) => (v > m ? v : m), 0);
+  const min = values.reduce((m, v) => (v < m ? v : m), max);
   const minBar = 2;
   const bars = values.map((value, i) => {
     const h = max === 0 ? minBar : Math.max(minBar, Math.round((value / max) * height));
@@ -732,7 +747,7 @@ export function sparklineBars(series, options = {}) {
       value,
     };
   });
-  return { width, height, flat: max === 0, max, bars };
+  return { width, height, flat: max === min, max, bars };
 }
 
 /**

@@ -14,7 +14,7 @@ import {
   sparklineSummary,
 } from "../arsenal/public/js/overview-model.js";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
-import { samplePulse } from "./overview-ui.test.ts";
+import { sampleOverview, samplePulse } from "./overview-ui.test.ts";
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -44,18 +44,9 @@ describe("overview pulse validation", () => {
         sparks: { ...samplePulse().sparks, recent: Array(14).fill(-1) },
       }),
     ).toBe(false);
-    const { pulse: _drop, ...withoutPulse } = {
-      ok: true,
-      trackerFound: true,
-      syncedAt: null,
-      issues: 0,
-      total: 0,
-      kpis: {},
-      breakdown: [],
-      attention: [],
-      activity: [],
-      pulse: samplePulse(),
-    };
+    const full = sampleOverview();
+    expect(isValidOverviewResponse(full)).toBe(true);
+    const { pulse: _drop, ...withoutPulse } = full;
     void _drop;
     expect(isValidOverviewResponse(withoutPulse)).toBe(false);
   });
@@ -114,7 +105,7 @@ describe("system status lights", () => {
     expect(lights[1]?.detail).toBe("No sweep logged yet");
     expect(lights[1]?.stateLabel).toBe("Not run yet");
     expect(lights[2]?.detail).toBe("2 packets waiting");
-    expect(lights[3]?.detail).toBe("Next on Dec 29");
+    expect(lights[3]?.detail).toBe("Next interview on Dec 29");
   });
 
   it("describes stale, failed, and empty states in plain English", () => {
@@ -131,7 +122,7 @@ describe("system status lights", () => {
     );
     expect(lights[0]?.detail).toBe("Last run did not finish, 3 hr ago");
     expect(lights[0]?.stateLabel).toBe("Did not finish");
-    expect(lights[1]?.detail).toBe("14 days ago, 2 open actions");
+    expect(lights[1]?.detail).toBe("Out of date, 14 days ago, 2 open actions");
     expect(lights[2]?.detail).toBe("No packets yet");
     expect(lights[3]?.detail).toBe("2 follow-ups overdue");
   });
@@ -177,17 +168,17 @@ describe("needs you now chips", () => {
           status: "completed",
           ageHours: 500,
         },
-        leads: { newCount: 3, unreadMessages: 1 },
+        leads: { unreadMessages: 1 },
       }),
     );
     expect(chips.map((c) => c.label)).toEqual([
       "1 interview tomorrow",
       "2 follow-ups overdue",
-      "2 packets ready to send",
+      "2 packets waiting for review",
       "1 email action open",
       "1 unread message",
-      "Daily scan is out of date",
-      "Email sweep is out of date",
+      "Daily Scan is out of date",
+      "Email Sweep is out of date",
     ]);
     expect(chips.map((c) => c.href)).toEqual([
       "#interviews",

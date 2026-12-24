@@ -147,7 +147,13 @@ describe("overview pulse: system status lights", () => {
 
     const outside = tempDir("arsenal-pulse-outside-");
     writeScanRuns(outside, [["2026-12-24T06:00:00-06:00", "completed"]]);
-    symlinkSync(join(outside, "data", "scan-runs.tsv"), join(dir, "data", "scan-runs.tsv"));
+    try {
+      symlinkSync(join(outside, "data", "scan-runs.tsv"), join(dir, "data", "scan-runs.tsv"));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") return;
+      throw error;
+    }
     expect(buildOverviewPulse(db, [], { now, dataRoot: dir }).scan.state).toBe("idle");
   });
 

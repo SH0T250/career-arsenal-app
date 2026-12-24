@@ -1,11 +1,9 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { addCalendarDays, formatLocalDate, listInterviews } from "../interviews/store.ts";
 import { getMailMeta } from "../mail/store.ts";
 import { getReadyPayload } from "../ready/store.ts";
-import { parseScanRuns, parseZonedIsoTimestamp } from "../scans/store.ts";
+import { parseZonedIsoTimestamp, readLatestScanRun } from "../scans/store.ts";
 
 /**
  * Overview parity Part 1 data: system status lights, "Needs you now" signals,
@@ -18,8 +16,8 @@ export const SPARK_DAYS = 14;
 export const SCAN_FRESH_HOURS = 36;
 export const MAIL_FRESH_HOURS = 72;
 const SOON_DAYS = 2;
-const MAX_SCAN_RUNS_BYTES = 4 * 1024 * 1024;
 const HOUR_MS = 3_600_000;
+const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
 
 export const lightStateSchema = z.enum(["ok", "warn", "stale", "idle"]);
 export type LightState = z.infer<typeof lightStateSchema>;
@@ -77,7 +75,6 @@ export const overviewPulseSchema = z
       .strict(),
     leads: z
       .object({
-        newCount: count,
         unreadMessages: count,
       })
       .strict(),
@@ -108,54 +105,41 @@ export interface SparkAppInput {
   scored: boolean;
 }
 
-function isMissingTableError(error: unknown): boolean {
-  return error instanceof Error && /no such table/i.test(error.message);
-}
-
+/**
+ * Optional sections never take down the Overview page: any read error in one
+ * section (missing table, bad row, store failure) falls back to a neutral value.
+ */
 function safe<T>(fn: () => T, fallback: T): T {
   try {
     return fn();
-  } catch (error) {
-    if (isMissingTableError(error)) return fallback;
-    throw error;
+  } catch {
+    return fallback;
   }
 }
 
 /**
- * Reads data/scan-runs.tsv so the latest run's status is known too
- * (readLatestScanTimestamp only returns the timestamp). The resolved file must
- * sit exactly at <dataRoot>/data/scan-runs.tsv, so a symlink cannot point away.
+ * Parses a stored timestamp. Date-only values are anchored at 00:00:00Z, the
+ * same rule the Action Queue uses, so both agree on the 72 hour sweep window.
  */
-function readScanRunsText(dataRoot: string): string {
-  return readConfined(dataRoot);
-}
-
-function readConfined(dataRoot: string): string {
-  try {
-    const root = realpathSync(dataRoot);
-    const file = realpathSync(join(root, "data", "scan-runs.tsv"));
-    if (file !== join(root, "data", "scan-runs.tsv")) return "";
-    const stat = statSync(file);
-    if (!stat.isFile() || stat.size > MAX_SCAN_RUNS_BYTES) return "";
-    return readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-}
-
 function parseStamp(value: string | null): number | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (trimmed === "") return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const [y, m, d] = trimmed.split("-").map((p) => Number.parseInt(p, 10));
-    const local = new Date(y ?? 0, (m ?? 1) - 1, d ?? 1, 23, 59, 59);
-    return local.getTime();
+    const ms = Date.parse(trimmed + "T00:00:00Z");
+    return Number.isNaN(ms) ? null : ms;
   }
   const zoned = parseZonedIsoTimestamp(trimmed);
   if (Number.isFinite(zoned)) return zoned;
   const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? null : parsed;
+}
+
+/** Age in hours, or null when the timestamp is missing, invalid, or in the future. */
+function ageHoursOf(ms: number | null, nowMs: number): number | null {
+  if (ms === null) return null;
+  if (ms - nowMs > FUTURE_TOLERANCE_MS) return null;
+  return Math.max(0, (nowMs - ms) / HOUR_MS);
 }
 
 function dayOf(value: string | null | undefined): string | null {
@@ -177,22 +161,18 @@ export function buildOverviewPulse(
   let scanAt: string | null = null;
   let scanStatus: string | null = null;
   if (options.dataRoot) {
-    try {
-      const runs = parseScanRuns(readScanRunsText(options.dataRoot));
-      const last = runs.at(-1);
-      if (last) {
-        scanAt = last.timestamp;
-        scanStatus = last.status;
-      }
-    } catch {
-      scanAt = null;
+    const dataRoot = options.dataRoot;
+    const last = safe(() => readLatestScanRun(dataRoot), null);
+    if (last) {
+      scanAt = last.timestamp;
+      scanStatus = last.status;
     }
   }
-  const scanMs = parseStamp(scanAt);
-  const scanAge = scanMs === null ? null : Math.max(0, (nowMs - scanMs) / HOUR_MS);
+  const scanAge = ageHoursOf(parseStamp(scanAt), nowMs);
   let scanState: LightState = "idle";
   if (scanAt !== null) {
-    if (scanAge !== null && scanAge > SCAN_FRESH_HOURS) scanState = "stale";
+    if (scanAge === null) scanState = "warn";
+    else if (scanAge > SCAN_FRESH_HOURS) scanState = "stale";
     else if (scanStatus !== null && scanStatus !== "completed") scanState = "warn";
     else scanState = "ok";
   }
@@ -200,11 +180,11 @@ export function buildOverviewPulse(
   // Email sweep.
   const mailMeta = safe(() => getMailMeta(db, () => now), null);
   const mailAt = mailMeta?.scannedAt ?? null;
-  const mailMs = parseStamp(mailAt);
-  const mailAge = mailMs === null ? null : Math.max(0, (nowMs - mailMs) / HOUR_MS);
+  const mailAge = ageHoursOf(parseStamp(mailAt), nowMs);
   let mailState: LightState = "idle";
   if (mailAt !== null) {
-    mailState = mailAge !== null && mailAge > MAIL_FRESH_HOURS ? "stale" : "ok";
+    if (mailAge === null) mailState = "warn";
+    else mailState = mailAge > MAIL_FRESH_HOURS ? "stale" : "ok";
   }
   const openActions = safe(() => {
     const row = db
@@ -237,25 +217,26 @@ export function buildOverviewPulse(
   const soonList = upcomingList.filter((i) => i.interviewDate <= soonEnd);
   const followUps = interviews?.followUps ?? [];
   const followUpsOverdue = followUps.filter((f) => f.overdue).length;
-  const followUpsDue = followUps.filter((f) => f.dueDate <= today).length;
+  const followUpsDueToday = followUps.filter((f) => !f.overdue && f.dueDate <= today).length;
   const nextInterview = interviews?.summary.nextInterview ?? null;
   const interviewState: LightState =
-    followUpsOverdue > 0 || soonList.length > 0 ? "warn" : upcomingList.length > 0 ? "ok" : "idle";
+    followUpsOverdue > 0 || followUpsDueToday > 0 || soonList.length > 0
+      ? "warn"
+      : upcomingList.length > 0
+        ? "ok"
+        : "idle";
 
-  // Job leads.
+  // Job leads: unread messages that were not dismissed.
   const leads = safe(
     () => {
       const row = db
         .prepare(
-          `SELECT
-             SUM(CASE WHEN status = 'new' AND kind <> 'linkedin_message' THEN 1 ELSE 0 END) AS new_count,
-             SUM(CASE WHEN kind = 'linkedin_message' AND unread = 1 THEN 1 ELSE 0 END) AS unread
-           FROM main.job_leads`,
+          "SELECT COUNT(*) AS n FROM main.job_leads WHERE kind = 'linkedin_message' AND unread = 1 AND status <> 'dismissed'",
         )
-        .get() as { new_count: number | null; unread: number | null } | undefined;
-      return { newCount: row?.new_count ?? 0, unreadMessages: row?.unread ?? 0 };
+        .get() as { n: number } | undefined;
+      return { unreadMessages: row?.n ?? 0 };
     },
-    { newCount: 0, unreadMessages: 0 },
+    { unreadMessages: 0 },
   );
 
   // Sparkline series: 14 local days ending today.
@@ -305,7 +286,7 @@ export function buildOverviewPulse(
       soon: soonList.length,
       soonToday: soonList.filter((i) => i.interviewDate === today).length,
       soonTomorrow: soonList.filter((i) => i.interviewDate === tomorrow).length,
-      followUpsDue,
+      followUpsDue: followUpsDueToday,
       followUpsOverdue,
       next: nextInterview
         ? {

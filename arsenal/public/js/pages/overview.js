@@ -133,9 +133,12 @@ function restoreFocusKey(container, key, fallback) {
  * @returns {HTMLElement}
  */
 function buildStatusLightRow(doc, pulse) {
-  const nav = el(doc, "nav", "ov-lights");
-  nav.setAttribute("aria-label", "System status");
+  const nav = el(doc, "section", "ov-lights");
+  nav.setAttribute("aria-labelledby", "ov-lights-heading");
   nav.setAttribute("data-testid", "overview-lights");
+  const lightsHeading = el(doc, "h2", "ov-sr-only", "System status");
+  lightsHeading.id = "ov-lights-heading";
+  nav.append(lightsHeading);
   const list = el(doc, "ul", "ov-lights-list");
   for (const light of buildStatusLights(pulse)) {
     const li = el(doc, "li", "ov-light-item");
@@ -162,7 +165,7 @@ function buildStatusLightRow(doc, pulse) {
 }
 
 /**
- * OV3 "Needs You Now" alert chips, or a calm quiet state.
+ * OV3 "Needs you now" alert chips, or a calm quiet state.
  *
  * @param {Document} doc
  * @param {OverviewPulse} pulse
@@ -174,7 +177,7 @@ function buildNeedsYou(doc, pulse) {
   box.setAttribute("aria-labelledby", "ov-needs-heading");
   box.setAttribute("data-testid", "overview-needs");
   const head = el(doc, "div", "ov-needs-head");
-  const title = el(doc, "h2", "ov-needs-title", "Needs You Now");
+  const title = el(doc, "h2", "ov-needs-title", "Needs you now");
   title.id = "ov-needs-heading";
   head.append(title);
   if (chips.length > 0) {
@@ -299,7 +302,13 @@ function buildKpiGrid(doc, data) {
       `of ${kpis.total} total`,
       "kpi-active",
       "accent",
-      buildSparkline(doc, sparks.active, "Active roles by date", windowText, "kpi-active-spark"),
+      buildSparkline(
+        doc,
+        sparks.active,
+        "Currently active roles by their date",
+        windowText,
+        "kpi-active-spark",
+      ),
     ),
     buildKpiCard(
       doc,
@@ -311,7 +320,7 @@ function buildKpiGrid(doc, data) {
       buildSparkline(
         doc,
         sparks.interviews,
-        "Interviews by date",
+        "Scheduled interviews by interview date",
         windowText,
         "kpi-interviews-spark",
       ),
@@ -323,7 +332,7 @@ function buildKpiGrid(doc, data) {
       recentSub,
       "kpi-recent",
       "neutral",
-      buildSparkline(doc, sparks.recent, "Roles by date", windowText, "kpi-recent-spark"),
+      buildSparkline(doc, sparks.recent, "Roles by their date", windowText, "kpi-recent-spark"),
     ),
     buildKpiCard(
       doc,
@@ -332,7 +341,13 @@ function buildKpiGrid(doc, data) {
       scoreSub,
       "kpi-score",
       "gold",
-      buildSparkline(doc, sparks.scored, "Scored roles by date", windowText, "kpi-score-spark"),
+      buildSparkline(
+        doc,
+        sparks.scored,
+        "Scored roles by their date",
+        windowText,
+        "kpi-score-spark",
+      ),
     ),
   );
   return grid;
@@ -809,6 +824,19 @@ export function mountOverview(doc, options = {}) {
   };
   window.addEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
 
+  // Ages and due dates move while a tab stays open, so reload when the tab
+  // becomes visible again and every 5 minutes while it is visible.
+  const onVisibility = () => {
+    if (doc.visibilityState === "visible") void loadOverview();
+  };
+  doc.addEventListener("visibilitychange", onVisibility);
+  const ageTimer = setInterval(
+    () => {
+      if (!destroyed && doc.visibilityState === "visible") void loadOverview();
+    },
+    5 * 60 * 1000,
+  );
+
   void loadOverview();
 
   return {
@@ -819,6 +847,8 @@ export function mountOverview(doc, options = {}) {
     destroy: () => {
       destroyed = true;
       window.removeEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
+      doc.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(ageTimer);
       if (loadingAnnounceTimer !== null) {
         clearTimeout(loadingAnnounceTimer);
         loadingAnnounceTimer = null;

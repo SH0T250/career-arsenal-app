@@ -6,7 +6,7 @@ import {
   isValidOverviewResponse,
 } from "../arsenal/public/js/overview-model.js";
 
-function sampleOverview() {
+export function sampleOverview() {
   return {
     ok: true,
     trackerFound: true,
@@ -91,7 +91,7 @@ export function samplePulse() {
       followUpsOverdue: 0,
       next: { company: "Paper Lantern Studio", date: "2026-12-29", time: "10:00" },
     },
-    leads: { newCount: 0, unreadMessages: 0 },
+    leads: { unreadMessages: 0 },
     sparks: {
       days,
       active: [0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0],

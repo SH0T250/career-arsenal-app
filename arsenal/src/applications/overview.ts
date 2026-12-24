@@ -20,24 +20,28 @@ const MAX_ACTIVITY_ITEMS = 10;
 const FOLLOWUP_DAYS = 14;
 const RECENT_DAYS = 7;
 
-export const overviewKpisSchema = z.object({
-  total: z.number().int().nonnegative(),
-  active: z.number().int().nonnegative(),
-  interviewing: z.number().int().nonnegative(),
-  offers: z.number().int().nonnegative(),
-  recent7d: z.number().int().nonnegative(),
-  scoredCount: z.number().int().nonnegative(),
-  averageScore: z.number().nullable(),
-  topScore: z.number().nullable(),
-});
+export const overviewKpisSchema = z
+  .object({
+    total: z.number().int().nonnegative(),
+    active: z.number().int().nonnegative(),
+    interviewing: z.number().int().nonnegative(),
+    offers: z.number().int().nonnegative(),
+    recent7d: z.number().int().nonnegative(),
+    scoredCount: z.number().int().nonnegative(),
+    averageScore: z.number().nullable(),
+    topScore: z.number().nullable(),
+  })
+  .strict();
 
-export const overviewStatusBucketSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  terminal: z.boolean(),
-  count: z.number().int().nonnegative(),
-  share: z.number().int().min(0).max(100),
-});
+export const overviewStatusBucketSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    terminal: z.boolean(),
+    count: z.number().int().nonnegative(),
+    share: z.number().int().min(0).max(100),
+  })
+  .strict();
 
 export const overviewAttentionReasonSchema = z.enum([
   "offer",
@@ -49,39 +53,43 @@ export const overviewAttentionReasonSchema = z.enum([
   "active",
 ]);
 
-export const overviewAttentionItemSchema = z.object({
-  id: z.string().min(1),
-  num: z.number().int().positive(),
-  company: z.string(),
-  role: z.string(),
-  date: z.string(),
-  appliedDate: z.string().nullable(),
-  appliedDateApprox: z.boolean(),
-  score: z.number().nullable(),
-  scoreText: z.string(),
-  statusId: z.string().nullable(),
-  statusLabel: z.string(),
-  terminal: z.boolean(),
-  reasonCode: overviewAttentionReasonSchema,
-  reasonLabel: z.string(),
-});
+export const overviewAttentionItemSchema = z
+  .object({
+    id: z.string().min(1),
+    num: z.number().int().positive(),
+    company: z.string(),
+    role: z.string(),
+    date: z.string(),
+    appliedDate: z.string().nullable(),
+    appliedDateApprox: z.boolean(),
+    score: z.number().nullable(),
+    scoreText: z.string(),
+    statusId: z.string().nullable(),
+    statusLabel: z.string(),
+    terminal: z.boolean(),
+    reasonCode: overviewAttentionReasonSchema,
+    reasonLabel: z.string(),
+  })
+  .strict();
 
-export const overviewActivityItemSchema = z.object({
-  key: z.string().min(1),
-  kind: z.enum(["status_event", "application"]),
-  applicationId: z.string().nullable(),
-  num: z.number().int().nonnegative(),
-  company: z.string().nullable(),
-  role: z.string().nullable(),
-  date: z.string(),
-  from: z.string().nullable(),
-  to: z.string(),
-  statusId: z.string().nullable(),
-  terminal: z.boolean(),
-  source: z.string(),
-  note: z.string(),
-  ambiguous: z.boolean(),
-});
+export const overviewActivityItemSchema = z
+  .object({
+    key: z.string().min(1),
+    kind: z.enum(["status_event", "application"]),
+    applicationId: z.string().nullable(),
+    num: z.number().int().nonnegative(),
+    company: z.string().nullable(),
+    role: z.string().nullable(),
+    date: z.string(),
+    from: z.string().nullable(),
+    to: z.string(),
+    statusId: z.string().nullable(),
+    terminal: z.boolean(),
+    source: z.string(),
+    note: z.string(),
+    ambiguous: z.boolean(),
+  })
+  .strict();
 
 export const overviewResponseSchema = z
   .object({
@@ -524,7 +532,7 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
           active: app.status_id !== null && !terminalIds.has(app.status_id),
           scored: app.score !== null && Number.isFinite(app.score),
         })),
-        options,
+        { ...options, now: () => now },
       ),
     });
   });

@@ -410,7 +410,7 @@ test.describe("Overview parity Part 1", () => {
     { width: 320, height: 640 },
   ];
 
-  test("shows the welcome header, status lights, Needs You Now, and KPI sparklines", async ({
+  test("shows the welcome header, status lights, Needs you now, and KPI sparklines", async ({
     page,
   }) => {
     const srv = await startWorkspaceServer({ withDemo: true });
@@ -435,12 +435,18 @@ test.describe("Overview parity Part 1", () => {
         const state = await page.getByTestId("overview-light-" + key).getAttribute("data-state");
         expect(["ok", "warn", "stale", "idle"]).toContain(state);
       }
-      // The demo scan log is from Dec 2, so the scan light must read stale, not ok.
-      await expect(page.getByTestId("overview-light-scan")).toHaveAttribute("data-state", "stale");
+      // Compare the rendered scan light with the server pulse, so the assertion
+      // does not depend on the wall clock or the demo log date.
+      const pulseRes = await page.request.get(srv.url.replace(/\/$/, "") + "/api/overview");
+      const pulseBody = (await pulseRes.json()) as { pulse: { scan: { state: string } } };
+      await expect(page.getByTestId("overview-light-scan")).toHaveAttribute(
+        "data-state",
+        pulseBody.pulse.scan.state,
+      );
       await expect(page.getByTestId("overview-light-mail")).toHaveAttribute("data-state", "idle");
       await expect(page.getByTestId("overview-light-mail")).toContainText("No sweep logged yet");
 
-      await expect(page.getByRole("heading", { level: 2, name: "Needs You Now" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: "Needs you now" })).toBeVisible();
       await expect(page.getByTestId("overview-chip-scan-stale")).toHaveAttribute("href", "#scans");
 
       for (const id of ["active", "interviews", "recent", "score"]) {
