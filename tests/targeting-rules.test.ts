@@ -42,7 +42,10 @@ describe("briefRules", () => {
 
     const sections = briefRules(md);
     expect(sections.map((s) => s.title)).toEqual(["Target Archetypes", "Comp Strategy", "Hard DQ"]);
-    expect(sections[0]?.lines).toEqual(["1: Platform Engineer", "Distributed systems ownership"]);
+    expect(sections[0]?.lines).toEqual([
+      "1: Platform Engineer: Cloud reliability",
+      "Distributed systems ownership",
+    ]);
     expect(sections[1]?.lines).toEqual(["Target $150k+ base"]);
     expect(sections[2]?.lines).toEqual(["On-site 5 days/week outside metro"]);
   });
@@ -221,5 +224,43 @@ describe("grading rules display cleanup from review round 13", () => {
       core: { title_keywords: [{ x: 1 }, null, "word:", "platform"] },
     });
     expect(profiles[0]?.title_keywords).toEqual(["platform"]);
+  });
+});
+
+describe("grading rules display from review round 14", () => {
+  it("keeps bare file names friendly and never doubles words", () => {
+    const lines =
+      briefRules(
+        "## Hard DQ\n- Use _profile.md and _brief.md.\n- See the modes/_profile.md file.\n- See config/profile.yml -> pipeline.triage_threshold for details.",
+      )[0]?.lines ?? [];
+    expect(lines).toEqual([
+      "Use the Profile file and the Triage Brief.",
+      "See the Profile file.",
+      "See the triage threshold for details.",
+    ]);
+  });
+
+  it("starts a new rule after nested headings and keeps ordinary stack headings", () => {
+    const nested = briefRules(
+      "## Hard DQ\n- No travel\n### Compensation\nMinimum base applies.\n### Location\nRemote only.",
+    );
+    expect(nested[0]?.lines).toEqual(["No travel", "Minimum base applies.", "Remote only."]);
+    const stack = briefRules("## Hard DQ\n- No travel\n### Stack requirements\n- Python required");
+    expect(stack[0]?.lines).toEqual(["No travel", "Python required"]);
+  });
+
+  it("keeps every table column", () => {
+    const sections = briefRules(
+      "## Target Archetypes\n| 1 | Platform Engineer | Cloud reliability |",
+    );
+    expect(sections[0]?.lines).toEqual(["1: Platform Engineer: Cloud reliability"]);
+  });
+
+  it("uses the Job Leads lane vocabulary in Title Case", () => {
+    expect(aiSortLanes().map((lane) => lane.label)).toEqual([
+      "Career Track",
+      "Off-Target",
+      "Not Sorted",
+    ]);
   });
 });

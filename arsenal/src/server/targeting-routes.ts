@@ -60,7 +60,7 @@ function isJsonContentType(header: string | undefined): boolean {
 function rethrowAsHttp(error: unknown): never {
   if (error instanceof HttpError) throw error;
   if (error instanceof TargetingError) {
-    throw new HttpError(error.status, error.code, error.message);
+    throw new HttpError(error.status, error.code, error.message, error.snapshotRevision);
   }
   throw error;
 }

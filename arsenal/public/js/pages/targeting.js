@@ -175,7 +175,7 @@ function friendlyServerMessage(message) {
  * Extracts a safe error message and code from a JSON error response.
  * @param {Response} response
  * @param {string} fallback
- * @returns {Promise<{ code: string | null, message: string }>}
+ * @returns {Promise<{ code: string | null, message: string, snapshotRevision: string | null }>}
  */
 async function readErrorInfo(response, fallback) {
   try {
@@ -183,18 +183,23 @@ async function readErrorInfo(response, fallback) {
       await response.json()
     );
     if (body && typeof body.error === "object" && body.error !== null) {
-      const errObj = /** @type {{ code?: unknown, message?: unknown }} */ (body.error);
+      const errObj =
+        /** @type {{ code?: unknown, message?: unknown, snapshotRevision?: unknown }} */ (
+          body.error
+        );
       const code = typeof errObj.code === "string" ? errObj.code : null;
+      const snapshotRevision =
+        typeof errObj.snapshotRevision === "string" ? errObj.snapshotRevision : null;
       const msg =
         typeof errObj.message === "string" && errObj.message.trim()
           ? errObj.message.trim()
           : fallback;
-      return { code, message: friendlyServerMessage(msg) };
+      return { code, message: friendlyServerMessage(msg), snapshotRevision };
     }
   } catch {
     // Ignore malformed error body.
   }
-  return { code: null, message: fallback };
+  return { code: null, message: fallback, snapshotRevision: null };
 }
 
 /**
@@ -246,7 +251,7 @@ export function mountTargeting(doc) {
     doc,
     "p",
     "tg-page-sub",
-    "Choose which roles to search for and how AI evaluates them. Switching a preset changes the rules, and new jobs appear after the next scan.",
+    "Choose which roles to search for and how AI evaluates them. Switching presets changes the rules, and new jobs appear after the next scan.",
   );
   header.append(title, subtitle);
 
@@ -560,7 +565,7 @@ export function mountTargeting(doc) {
         editorStateBadge.textContent = "Load Failed";
         editorStateBadge.className = "tg-chip tg-chip-danger";
       } else if (overCap) {
-        editorStateBadge.textContent = "Over 500 KB Limit";
+        editorStateBadge.textContent = "Exceeds 500 KB";
         editorStateBadge.className = "tg-chip tg-chip-danger";
       } else if (editor.dirty) {
         editorStateBadge.textContent = "Unsaved Edits";
@@ -614,6 +619,8 @@ export function mountTargeting(doc) {
       return;
     }
     selectedFile = name;
+    // A successful load of this file (or a switch to another file) makes an earlier save error obsolete.
+    editorError = null;
     if (options.syncReviewedRevision) {
       const baseline = editor.baseline;
       reviewedLiveRevision =
@@ -633,7 +640,7 @@ export function mountTargeting(doc) {
     if (!target || !editorTextarea || editorSaving || busy) return false;
     const content = editorTextarea.value;
     if (utf8ByteLength(content) > MAX_PARAM_FILE_BYTES) {
-      editorError = "File is over the 500 KB limit.";
+      editorError = "This file exceeds the 500 KB limit.";
       showToast(editorError, false);
       syncEditorError();
       return false;
@@ -722,13 +729,13 @@ export function mountTargeting(doc) {
       );
       if (!saveFirst) return;
       const savedOk = await saveCurrentFile();
-      if (!savedOk) return;
+      if (!savedOk || destroyed) return;
       // This tab's own file save changed the live files; follow it while keeping the
       // active preset captured before the save.
       expectedLiveRevision = shownLiveRevision() ?? expectedLiveRevision;
     }
     // Bind an overwrite confirmation to the destination snapshot shown when the collision appears.
-    const expectedSnapshotRevision = shownSnapshotRevision(trimmed);
+    let expectedSnapshotRevision = shownSnapshotRevision(trimmed);
     busy = true;
     syncEditorChrome();
     renderSummary();
@@ -752,14 +759,21 @@ export function mountTargeting(doc) {
         });
 
       let res = await submitSave(false);
+      if (destroyed) return;
       if (res.status === 409) {
         const conflict = await readErrorInfo(res, "Could not save the preset.");
+        if (destroyed) return;
         // Only a name collision offers overwrite; other conflicts show their real reason.
         if (conflict.code !== "preset_exists") {
+          presetError = conflict.message;
           showToast(conflict.message, false);
           await loadSummaryAndRules();
           return;
         }
+        // Bind the confirmation to the destination revision the server saw when it reported
+        // the collision, including snapshot folders that are not in the preset list.
+        if (conflict.snapshotRevision !== null)
+          expectedSnapshotRevision = conflict.snapshotRevision;
         const collisionSlug = slugifyPresetNameClient(trimmed);
         const existing =
           presetsData && presetsData.ok === true
@@ -771,16 +785,19 @@ export function mountTargeting(doc) {
             ? 'Saved files for a preset named "' + trimmed + '" already exist. Replace them?'
             : existingName === trimmed
               ? 'A preset named "' + existingName + '" already exists. Replace it?'
-              : 'A preset named "' +
+              : '"' +
+                trimmed +
+                '" conflicts with the existing preset "' +
                 existingName +
-                '" already uses this name. Replace "' +
+                '". Replace "' +
                 existingName +
                 '" with "' +
                 trimmed +
                 '"?',
         );
-        if (!proceed) return;
+        if (!proceed || destroyed) return;
         res = await submitSave(true);
+        if (destroyed) return;
       }
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not save the preset.");
@@ -826,7 +843,19 @@ export function mountTargeting(doc) {
       showToast("Reload the Targeting page before switching presets.", false);
       return;
     }
-    if (editor.dirty && !win.confirm("Discard your unsaved edits and switch presets?")) return;
+    const switchNote =
+      'Switching to "' +
+      displayName +
+      '" first saves your current files to the active preset, then loads the selected preset. Use Reset Live Files to Active Preset first if you want to discard the current files.';
+    if (
+      !win.confirm(
+        editor.dirty
+          ? switchNote + " Your unsaved edits in the editor will be discarded."
+          : switchNote,
+      )
+    )
+      return;
+    if (destroyed) return;
     busy = true;
     syncEditorChrome();
     renderSummary();
@@ -842,6 +871,7 @@ export function mountTargeting(doc) {
         await loadSummaryAndRules();
         return;
       }
+      presetError = null;
       showToast('Switched to preset "' + displayName + '".', true);
       // Run mandatory editor reload independently of cancellable summary refreshes.
       await Promise.all([
@@ -886,7 +916,8 @@ export function mountTargeting(doc) {
         await loadSummaryAndRules();
         return;
       }
-      showToast("Reset live files to the active preset.", true);
+      presetError = null;
+      showToast("Restored the active preset's files.", true);
       await Promise.all([
         loadSummaryAndRules(),
         openFileInEditor(selectedFile, { force: true, syncReviewedRevision: true }),
@@ -944,6 +975,8 @@ export function mountTargeting(doc) {
     const params = data.params;
     const activePreset = data.presets.find((item) => item.slug === data.active) ?? null;
     const locked = isLocked();
+    // Without a reviewed live revision, preset save, switch, and reset cannot succeed.
+    const presetActionsBlocked = locked || reviewedLiveRevision === null;
 
     const twoCol = el(doc, "div", "tg-two-col");
 
@@ -965,6 +998,14 @@ export function mountTargeting(doc) {
 
     const kv = el(doc, "dl", "tg-kv");
     if (!params) kv.hidden = true;
+    leftPanel.append(
+      el(
+        doc,
+        "p",
+        "tg-hint tg-workspace-note",
+        "Compensation, location, search queries, company boards, and target roles come from your workspace settings and apply across all presets.",
+      ),
+    );
     /** @type {[string, string][]} */
     const rows = [
       ["Comp Target", params?.comp ?? "Not set"],
@@ -1022,8 +1063,9 @@ export function mountTargeting(doc) {
         } else {
           const switchBtn = el(doc, "button", "tg-btn tg-btn-sm", "Switch to This");
           switchBtn.type = "button";
-          switchBtn.setAttribute("aria-label", 'Switch to "' + item.name + '"');
-          switchBtn.disabled = locked;
+          // The accessible name starts with the visible label so speech control can activate it.
+          switchBtn.setAttribute("aria-label", "Switch to This: " + item.name);
+          switchBtn.disabled = presetActionsBlocked;
           switchBtn.dataset.presetSwitch = item.slug;
           switchBtn.dataset.focusKey = "preset-switch:" + item.slug;
           switchBtn.addEventListener("click", () => {
@@ -1035,14 +1077,7 @@ export function mountTargeting(doc) {
       }
       rightPanel.append(list);
     } else {
-      rightPanel.append(
-        el(
-          doc,
-          "p",
-          "tg-empty-inline",
-          "No presets saved yet. Enter a name to save your first preset.",
-        ),
-      );
+      rightPanel.append(el(doc, "p", "tg-empty-inline", "Enter a name to save your first preset."));
     }
 
     const form = el(doc, "form", "tg-inline-form");
@@ -1060,11 +1095,16 @@ export function mountTargeting(doc) {
     nameInput.value = presetNameDraft;
     nameInput.addEventListener("input", () => {
       presetNameDraft = nameInput.value;
+      if (presetError !== null) {
+        presetError = null;
+        const stale = rightPanel.querySelector(".tg-preset-error");
+        if (stale) stale.remove();
+      }
     });
 
     const savePresetBtn = el(doc, "button", "tg-btn tg-btn-primary", "Save Current as Preset");
     savePresetBtn.type = "submit";
-    savePresetBtn.disabled = locked;
+    savePresetBtn.disabled = presetActionsBlocked;
     savePresetBtn.dataset.focusKey = "preset-save-btn";
     form.append(nameInput, savePresetBtn);
     form.addEventListener("submit", (event) => {
@@ -1079,7 +1119,7 @@ export function mountTargeting(doc) {
     const resetBtn = el(doc, "button", "tg-linkish", "Reset Live Files to Active Preset");
     resetBtn.type = "button";
     resetBtn.id = "tg-reset-btn";
-    resetBtn.disabled = locked || !data.active;
+    resetBtn.disabled = presetActionsBlocked || !data.active;
     resetBtn.dataset.focusKey = "preset-reset";
     resetBtn.addEventListener("click", () => {
       void handleResetPreset();
@@ -1130,7 +1170,7 @@ export function mountTargeting(doc) {
           doc,
           "span",
           "tg-chip tg-chip-ghost",
-          q.name && q.name !== q.query ? formatChipLabel(q.name) : q.query,
+          q.name ? formatChipLabel(q.name.replace(/[\u2013\u2014]/g, "-")) : q.query,
         );
         chip.title = q.query;
         queryChips.append(chip);
@@ -1249,7 +1289,9 @@ export function mountTargeting(doc) {
             doc,
             "h3",
             "",
-            pf.label === pf.id || /_/.test(pf.label) ? formatProfileIdLabel(pf.label) : pf.label,
+            pf.label === pf.id || /_/.test(pf.label)
+              ? formatProfileIdLabel(pf.label) || pf.label
+              : pf.label,
           ),
         );
         if (pf.description) sec.append(el(doc, "p", "", pf.description));
@@ -1292,7 +1334,7 @@ export function mountTargeting(doc) {
           doc,
           "p",
           "tg-empty-inline",
-          "No search profiles yet. Add them in your workspace settings.",
+          "No search profiles yet. Add profiles to the Search Profiles file in your workspace folder.",
         ),
       );
     }
@@ -1305,11 +1347,11 @@ export function mountTargeting(doc) {
     briefPanel.append(el(doc, "div", "tg-sel-sub", "Current Triage Brief"));
     if (data.brief.length > 0) {
       const grid = el(doc, "div", "tg-rules-grid");
-      for (const section of data.brief) {
+      data.brief.forEach((section, sectionIndex) => {
         const sec = el(doc, "div", "tg-rule-sec");
         sec.append(el(doc, "h3", "", section.title));
         const ul = el(doc, "ul");
-        const lineKey = "brief:" + section.title;
+        const lineKey = "brief:" + String(sectionIndex) + ":" + section.title;
         const lineExpanded = expandedKeys.has(lineKey);
         const shownLines = lineExpanded ? section.lines : section.lines.slice(0, 16);
         for (const line of shownLines) {
@@ -1320,7 +1362,7 @@ export function mountTargeting(doc) {
           sec.append(showMoreButton(lineKey, lineExpanded, section.lines.length - 16));
         }
         grid.append(sec);
-      }
+      });
       briefPanel.append(grid);
     } else {
       briefPanel.append(

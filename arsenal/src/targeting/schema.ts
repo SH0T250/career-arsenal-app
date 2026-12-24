@@ -86,7 +86,9 @@ export const paramFileWriteBodySchema = z
         "Content must be a string under 500 KB.",
       ),
     expectedActive: z.string().max(40).nullable(),
-    expectedRevision: z.string().regex(/^[0-9a-f]{32}$/, "expectedRevision is invalid."),
+    expectedRevision: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/, "The file revision is invalid. Reload the file and try again."),
     expectedGeneration: z.number().int().nonnegative(),
   })
   .strict();
@@ -106,7 +108,7 @@ export const paramFileWriteResponseSchema = z
 const expectedActiveSchema = z.string().max(40).nullable();
 const expectedLiveRevisionSchema = z
   .string()
-  .regex(/^[0-9a-f]{32}$/, "expectedLiveRevision is invalid.");
+  .regex(/^[0-9a-f]{32}$/, "The workspace revision is invalid. Reload the page and try again.");
 
 export const savePresetBodySchema = z
   .object({

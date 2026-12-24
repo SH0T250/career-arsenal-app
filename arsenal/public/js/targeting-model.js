@@ -165,12 +165,19 @@ export function formatShortDate(iso) {
   const raw = String(iso).trim();
   const bare = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (bare) {
-    const label = MONTHS[Number(bare[2]) - 1];
+    const year = Number(bare[1]);
+    const month = Number(bare[2]);
     const day = Number(bare[3]);
-    if (!label || !Number.isInteger(day)) return raw;
+    const label = MONTHS[month - 1];
+    if (!label || day < 1 || day > daysInMonth(year, month)) return raw;
     return label + " " + String(day);
   }
-  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(raw)) {
+  const stamped = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ]/);
+  if (stamped) {
+    const year = Number(stamped[1]);
+    const month = Number(stamped[2]);
+    const day = Number(stamped[3]);
+    if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return raw;
     const date = new Date(raw);
     if (!Number.isNaN(date.getTime())) {
       const label = MONTHS[date.getMonth()];
@@ -178,6 +185,16 @@ export function formatShortDate(iso) {
     }
   }
   return raw;
+}
+
+/** Number of days in a calendar month, used to reject impossible dates. */
+/**
+ * @param {number} year
+ * @param {number} month
+ * @returns {number}
+ */
+function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 /**
@@ -284,8 +301,44 @@ const CHIP_CASING = new Map(
     json: "JSON",
     rest: "REST",
     sass: "Sass",
+    qc: "QC",
+    ot: "OT",
+    sde: "SDE",
+    swe: "SWE",
+    tpm: "TPM",
+    qe: "QE",
+    us: "US",
+    ii: "II",
+    iii: "III",
+    iv: "IV",
+    vi: "VI",
+    vii: "VII",
+    viii: "VIII",
+    ix: "IX",
+    macos: "macOS",
+    devsecops: "DevSecOps",
+    finops: "FinOps",
+    wordpress: "WordPress",
+    linkedin: "LinkedIn",
+    pytorch: "PyTorch",
+    tensorflow: "TensorFlow",
+    openai: "OpenAI",
+    chatgpt: "ChatGPT",
+    fp: "FP",
+    stem: "STEM",
   }),
 );
+
+/**
+ * Short capitalized connecting words that are lowercased inside a phrase when they were
+ * typed in Title Case ("Head Of Sales" reads "Head of Sales"). All-caps forms are kept.
+ */
+/** @param {string} word */
+function minorWordKey(word) {
+  if (word === word.toLowerCase()) return word;
+  if (/^\p{Lu}\p{Ll}+$/u.test(word)) return word.toLowerCase();
+  return "";
+}
 
 /** Small connecting words that stay lowercase inside a multi-word chip unless first or last. */
 const CHIP_MINOR_WORDS = new Set([
@@ -362,6 +415,8 @@ const PRONOUN_IT_PREVIOUS_WORDS = new Set([
  */
 function capitalizeChipWord(word) {
   if (!word || word !== word.toLowerCase()) return word;
+  // "rest" is an ordinary word ("Rest of World"); only rest joined with api reads REST.
+  if (word === "rest") return "Rest";
   const known = CHIP_CASING.get(word);
   if (known) return known;
   const first = word.search(/\p{L}/u);
@@ -379,14 +434,20 @@ function capitalizeChipWord(word) {
  */
 function capitalizeChipCore(core, isFirstWord, isLastWord) {
   const known = core === core.toLowerCase() ? CHIP_CASING.get(core) : undefined;
-  if (known) return known;
-  if (/[/&]/.test(core)) {
-    const parts = core.split(/([/&])/);
-    const words = parts.filter((p) => p !== "/" && p !== "&");
+  if (known && core !== "rest") return known;
+  if (/[/&+]/.test(core)) {
+    const parts = core.split(/([/&+])/);
+    const isSep = (/** @type {string} */ p) => p === "/" || p === "&" || p === "+";
+    const words = parts.filter((p) => !isSep(p) && p !== "");
     return parts
       .map((part, i) => {
-        if (part === "/" || part === "&" || !part) return part;
-        const wordIndex = parts.slice(0, i).filter((p) => p !== "/" && p !== "&").length;
+        if (isSep(part) || !part) return part;
+        const wordIndex = parts.slice(0, i).filter((p) => !isSep(p) && p !== "").length;
+        const bare = part.toLowerCase();
+        if (part === part.toLowerCase() && bare === "it" && words.length > 1) {
+          return "IT";
+        }
+        if (bare === "rest" && words.some((w) => w.toLowerCase() === "api")) return "REST";
         return capitalizeChipCore(
           part,
           isFirstWord && wordIndex === 0,
@@ -425,14 +486,18 @@ function capitalizeChipCore(core, isFirstWord, isLastWord) {
  * @returns {string}
  */
 function capitalizeChipToken(token, isFirstWord, isLastWord) {
-  if (token.includes(",") && !/^,+$/.test(token)) {
+  if (token.includes(",") && !/^,+$/.test(token) && !/\d,\d/.test(token)) {
     const parts = token.split(",");
     return parts
-      .map((part, i) =>
-        part
-          ? capitalizeChipToken(part, isFirstWord && i === 0, isLastWord && i === parts.length - 1)
-          : part,
-      )
+      .map((part, i) => {
+        if (!part) return part;
+        if (part === "it") return "IT";
+        return capitalizeChipToken(
+          part,
+          isFirstWord && i === 0,
+          isLastWord && i === parts.length - 1,
+        );
+      })
       .join(",")
       .replace(/(?<!\d),(?=\S)|,(?!\d)(?=\S)/g, ", ");
   }
@@ -490,8 +555,14 @@ function isItAcronym(bare, previousWord, isFirst, isLast) {
  * @returns {string}
  */
 export function formatChipLabel(keyword) {
-  const cleaned = cleanKeyword(keyword).trim().replace(/_+/g, " ").replace(/\s+/g, " ");
-  if (!cleaned) return "";
+  const cleaned = cleanKeyword(keyword)
+    .trim()
+    // Other matching prefixes such as "STEM:" are stripped for display too.
+    .replace(/^[\p{L}][\p{L}\p{N}]*:(?!\/\/)/u, "")
+    .replace(/_+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return "";
   // "it" alone is the IT acronym; inside a phrase it may be an ordinary word.
   if (cleaned === "it") return "IT";
   const pieces = cleaned.split(/(\s+)/);
@@ -513,6 +584,11 @@ export function formatChipLabel(keyword) {
       const isLast = i === tokenCount - 1;
       let result;
       const slashHasIt = bare.includes("/") && bare.split("/").includes("it");
+      // Slash parts without surrounding punctuation, for connecting-word checks.
+      const slashParts = piece
+        .split("/")
+        .map((part) => part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+        .filter((part) => part !== "");
       if (
         piece === piece.toLowerCase() &&
         (bare === "it" || slashHasIt) &&
@@ -525,12 +601,14 @@ export function formatChipLabel(keyword) {
       } else if (
         !isFirst &&
         !isLast &&
-        piece === piece.toLowerCase() &&
         bare !== "" &&
-        bare.split("/").every((part) => CHIP_MINOR_WORDS.has(part))
+        slashParts.every((part) =>
+          CHIP_MINOR_WORDS.has(minorWordKey(part) || part.toLowerCase()),
+        ) &&
+        slashParts.every((part) => minorWordKey(part) !== "")
       ) {
-        // Small connecting words, including "(and" and "and/or", stay lowercase inside a phrase.
-        result = piece;
+        // Small connecting words, including "(and", "and/or" and Title Case "Of", stay lowercase inside a phrase.
+        result = piece.toLowerCase();
       } else {
         result = capitalizeChipToken(piece, isFirst, isLast);
       }
@@ -547,11 +625,14 @@ export function formatChipLabel(keyword) {
  * @returns {string}
  */
 export function formatProfileIdLabel(id) {
-  // Dots stay, so dotted technology names such as node.js_engineers read "Node.js Engineers".
+  // Dots inside known technology names such as node.js stay; other dots separate words,
+  // so platform.ops reads "Platform Ops".
   const words = String(id ?? "")
     .replace(/[_-]+/g, " ")
+    .replace(/\.(?!js\b)/gi, " ")
+    .replace(/\s+/g, " ")
     .trim();
-  return words ? formatChipLabel(words) : String(id ?? "");
+  return words ? formatChipLabel(words) : "";
 }
 
 /**

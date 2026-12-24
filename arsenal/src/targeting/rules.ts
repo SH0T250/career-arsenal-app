@@ -8,7 +8,7 @@ import {
 } from "./schema.ts";
 
 /**
- * Triage brief sections shown in the read-only "How postings are graded" view.
+ * Triage brief sections shown in the read-only grading rules view.
  * Excludes any omitted scoring section by design.
  */
 export const BRIEF_SECTIONS = [
@@ -22,7 +22,9 @@ export const BRIEF_SECTIONS = [
 ] as const;
 
 const MAX_LINES_PER_SECTION = 200;
-const EXCLUDED_HEADING_TEXT_RE = /^[*_\s]*stack(?:ing|ability)?\b/i;
+// Only the excluded legacy categories are skipped; ordinary headings such as
+// "Stack requirements" stay visible.
+const EXCLUDED_HEADING_TEXT_RE = /^[*_\s]*stack(?:ing|ability)\b/i;
 
 /**
  * Read-only display cleanup for known engine template wording. Turns internal
@@ -30,17 +32,31 @@ const EXCLUDED_HEADING_TEXT_RE = /^[*_\s]*stack(?:ing|ability)?\b/i;
  * hyphens. The brief file itself is never modified.
  */
 const BRIEF_DISPLAY_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\s*\(?\s*`?config\/profile\.yml`?\s*(?:→|->)\s*`?pipeline\.triage_threshold`?\s*,?\s*/gi, ""],
+  // Whole phrases first, so removing an identifier never leaves a dangling sentence.
+  [
+    /relative to\s+`?triage_threshold`?\s*\(\s*`?config\/profile\.yml`?\s*(?:\u2192|->)\s*`?pipeline\.triage_threshold`?\s*,?\s*default\s+(\*{0,2}[\d.]+\*{0,2})\s*(?:,?\s*which is\s+`?TRIAGE_PASS_MIN`?\s+in\s+`?lib\/score-action\.mjs`?\s*)?\)/gi,
+    "relative to the triage threshold (default $1)",
+  ],
+  [/`?\bmodes\/_brief\.md`?\s+file\b/gi, "Triage Brief file"],
+  [/`?\bmodes\/_profile\.md`?\s+file\b/gi, "Profile file"],
+  [/`?\b_brief\.md`?\s+file\b/gi, "Triage Brief file"],
+  [/`?\b_profile\.md`?\s+file\b/gi, "Profile file"],
+  [/`?\bmodes\/_brief\.md`?/gi, "the Triage Brief"],
+  [/`?\bmodes\/_profile\.md`?/gi, "the Profile file"],
+  [/`?\b_brief\.md`?/gi, "the Triage Brief"],
+  [/`?\b_profile\.md`?/gi, "the Profile file"],
+  [
+    /\s*\(?\s*`?config\/profile\.yml`?\s*(?:\u2192|->)\s*`?pipeline\.triage_threshold`?\s*,?\s*/gi,
+    " the triage threshold ",
+  ],
   [/,?\s*which is\s+`?TRIAGE_PASS_MIN`?\s+in\s+`?lib\/score-action\.mjs`?\)?/gi, ""],
   [/`?\bpipeline\.triage_threshold`?/gi, "triage threshold"],
   [/`?\btriage_threshold`?/gi, "triage threshold"],
   [/`?\bTRIAGE_PASS_MIN`?/g, "the triage pass minimum"],
   [/triage threshold default/gi, "triage threshold, default"],
   [/`?\bmodes\/triage\.md`?/gi, "the triage guide"],
-  [/`?\bmodes\/_brief\.md`?/gi, "the Triage Brief"],
-  [/`?\bmodes\/_profile\.md`?/gi, "the Profile file"],
   [/`?\bconfig\/profile\.yml`?/gi, "the workspace profile settings"],
-  [/`?\bconfig\/search-profiles\.yml`?/gi, "the Search Profiles settings"],
+  [/`?\bconfig\/search-profiles\.yml`?/gi, "the Search Profiles file"],
   [/`?\bportals\.yml`?/gi, "the Portals file"],
   [/\s+[\u2013\u2014]\s+/g, " - "],
   [/(\S)[\u2013\u2014](\S)/g, "$1-$2"],
@@ -54,8 +70,11 @@ function displayBriefText(value: string): string {
   }
   return out
     .replace(/\(\s*\)/g, "")
+    .replace(/\b(the|The)\s+(the|The)\s+/g, "$1 ")
+    .replace(/\b(file|File)\s+file\b/g, "$1")
     .replace(/\s{2,}/g, " ")
     .replace(/\s+([,.;:)])/g, "$1")
+    .replace(/\(\s+/g, "(")
     .trim();
 }
 
@@ -78,7 +97,7 @@ const TABLE_HEADER_CELL_RE =
 
 /**
  * Parses the triage brief's scoring sections into { title, lines[] }.
- * Markdown tables become "cell: cell" lines; capped at 16 lines per section.
+ * Markdown tables become "cell: cell" lines with every column kept; capped at 200 lines per section.
  * Skips nested excluded subsections inside allowed headings.
  */
 export function briefRules(md: string | null | undefined): BriefRuleSection[] {
@@ -88,6 +107,8 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   let excludedDepth: number | null = null;
   // Kind of the last line added, so wrapped paragraph lines join the line above.
   let lastKind: "bullet" | "paragraph" | "table" | null = null;
+  // True when the last entry was dropped by the line cap, so its wrapped lines are dropped too.
+  let lastDropped = false;
   const appendContinuation = (text: string): boolean => {
     if (!current || lastKind === null || lastKind === "table") return false;
     const prev = current.lines[current.lines.length - 1];
@@ -111,12 +132,16 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       lastKind = null;
       excludedDepth = null;
       if (current) out.push(current);
+      lastDropped = false;
       continue;
     }
     if (!current) continue;
 
     const subheading = heading && (heading[1] ?? "").length >= 3 ? heading : null;
     if (subheading) {
+      // A nested heading ends the paragraph or bullet above it.
+      lastKind = null;
+      lastDropped = false;
       const level = (subheading[1] ?? "").length;
       if (excludedDepth !== null && level > excludedDepth) continue;
       excludedDepth = EXCLUDED_HEADING_TEXT_RE.test(headingForExclusionCheck(subheading[2] ?? ""))
@@ -124,11 +149,16 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
         : null;
       continue;
     }
-    if (excludedDepth !== null) continue;
+    if (excludedDepth !== null) {
+      lastKind = null;
+      lastDropped = false;
+      continue;
+    }
 
     const line = raw.trim();
     if (!line) {
       lastKind = null;
+      lastDropped = false;
       continue;
     }
     if (/^<!--/.test(line) || /^\|\s*:?-{2,}/.test(line)) continue;
@@ -141,25 +171,36 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       if (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell))) {
         continue;
       }
-      const joined = displayBriefText(cells.filter(Boolean).slice(0, 2).join(": "));
+      const joined = cells.filter(Boolean).join(": ");
       if (joined && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(joined);
       lastKind = "table";
+      lastDropped = false;
     } else if (/^[-*]\s+/.test(line)) {
-      const text = displayBriefText(plainMarkdown(line.replace(/^[-*]\s+/, "")));
-      if (text && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(text);
+      const text = plainMarkdown(line.replace(/^[-*]\s+/, ""));
+      if (text) {
+        lastDropped = current.lines.length >= MAX_LINES_PER_SECTION;
+        if (!lastDropped) current.lines.push(text);
+      }
       lastKind = "bullet";
     } else if (/^\d+[.)]\s+/.test(line)) {
-      const text = displayBriefText(plainMarkdown(line));
-      if (text && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(text);
+      const text = plainMarkdown(line);
+      if (text) {
+        lastDropped = current.lines.length >= MAX_LINES_PER_SECTION;
+        if (!lastDropped) current.lines.push(text);
+      }
       lastKind = "bullet";
     } else if (!/^#/.test(line)) {
-      const text = displayBriefText(plainMarkdown(line));
-      if (text && !appendContinuation(text) && current.lines.length < MAX_LINES_PER_SECTION) {
-        current.lines.push(text);
+      const text = plainMarkdown(line);
+      if (text && lastDropped && lastKind !== null && lastKind !== "table") {
+        // Continuation of an entry the cap dropped; do not attach it to the entry above.
+      } else if (text && !appendContinuation(text)) {
+        lastDropped = current.lines.length >= MAX_LINES_PER_SECTION;
+        if (!lastDropped) current.lines.push(text);
       }
       if (lastKind !== "bullet") lastKind = "paragraph";
     } else {
       lastKind = null;
+      lastDropped = false;
     }
   }
 
@@ -231,12 +272,12 @@ export function aiSortLanes(): AiSortLane[] {
     },
     {
       id: "off_target",
-      label: "Off Target",
-      description: "Roles that fall outside your target criteria or meet a deal breaker.",
+      label: "Off-Target",
+      description: "Roles that fall outside your target criteria or meet a deal-breaker.",
     },
     {
       id: "unsorted",
-      label: "Unsorted",
+      label: "Not Sorted",
       description:
         "Freshly scanned postings waiting for AI sort or manual triage under the active preset.",
     },

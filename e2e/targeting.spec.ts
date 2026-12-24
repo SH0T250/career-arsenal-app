@@ -177,6 +177,7 @@ test.describe("Targeting page", () => {
       await expect(page.locator(".tg-big")).toHaveText("Data Track");
 
       // Switch back to Platform Track and verify A's original _profile.md is restored.
+      page.once("dialog", (dialog) => dialog.accept());
       await page.click('button[data-preset-switch="platform-track"]');
       await expect(page.locator(".tg-big")).toHaveText("Platform Track");
       await expect(editor).toHaveValue(/Platform Track Profile/);

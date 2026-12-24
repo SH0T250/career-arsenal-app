@@ -904,3 +904,79 @@ describe("targeting Round 6 hardening", () => {
     expect(saved.liveRevision).not.toBe(saved.previousLiveRevision);
   });
 });
+
+describe("overwrite binding from review round 14", () => {
+  it("returns the destination revision with a name collision and binds the confirmation to it", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    writeFileSync(join(root, "modes", "_profile.md"), "B-profile", "utf8");
+    await savePreset(root, "Preset B");
+    await switchPreset(root, "preset-a");
+    const shown = (await listPresetsLocked(root)).presets.find((p) => p.slug === "preset-b");
+    let reported: string | undefined;
+    try {
+      await savePreset(root, "Preset B", { expectedActive: "preset-a" });
+    } catch (error) {
+      reported = (error as { snapshotRevision?: string }).snapshotRevision;
+      expect(error).toMatchObject({ status: 409, code: "preset_exists" });
+    }
+    expect(reported).toBe(shown?.revision);
+  });
+
+  it("binds an unlisted snapshot folder overwrite to the folder revision reported at the collision", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    const folder = join(root, "data", "presets", "hand-copied");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "_profile.md"), "Hand copied", "utf8");
+
+    let reported: string | undefined;
+    try {
+      await savePreset(root, "Hand Copied", { expectedActive: "preset-a" });
+    } catch (error) {
+      reported = (error as { snapshotRevision?: string }).snapshotRevision;
+      expect(error).toMatchObject({ status: 409, code: "preset_exists" });
+    }
+    expect(reported).toMatch(/^[0-9a-f]{32}$/);
+
+    // A null confirmation no longer replaces an unlisted folder.
+    await expect(
+      savePreset(root, "Hand Copied", {
+        overwrite: true,
+        expectedActive: "preset-a",
+        expectedSnapshotRevision: null,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+
+    // Files added to the folder after the collision are not overwritten by the old confirmation.
+    writeFileSync(join(folder, "_brief.md"), "Added later", "utf8");
+    await expect(
+      savePreset(root, "Hand Copied", {
+        overwrite: true,
+        expectedActive: "preset-a",
+        expectedSnapshotRevision: reported ?? null,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "preset_changed" });
+    expect(readFileSync(join(folder, "_brief.md"), "utf8")).toBe("Added later");
+  });
+
+  it("refuses a preset list that is not valid UTF-8 instead of rewriting damaged names", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    const manifestFile = join(root, "data", "presets", "presets.json");
+    const text = readFileSync(manifestFile);
+    const at = text.indexOf(Buffer.from("Preset A", "utf8"));
+    expect(at).toBeGreaterThan(0);
+    const damaged = Buffer.concat([
+      text.subarray(0, at),
+      Buffer.from([0xff]),
+      text.subarray(at + 1),
+    ]);
+    writeFileSync(manifestFile, damaged);
+    await expect(savePreset(root, "Preset B")).rejects.toMatchObject({ code: "manifest_corrupt" });
+    expect(readFileSync(manifestFile).equals(damaged)).toBe(true);
+  });
+});

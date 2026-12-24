@@ -41,8 +41,8 @@
 }
 
 .tg-toast-err {
-  border-color: color-mix(in srgb, #ff6b81 55%, var(--line));
-  color: #ff6b81;
+  border-color: color-mix(in srgb, #ff8a8a 55%, var(--line));
+  color: #ff8a8a;
 }
 
 .tg-summary-host,
@@ -187,16 +187,16 @@
 }
 
 .tg-chip-warn {
-  background: rgba(255, 181, 71, 0.12);
-  border-color: rgba(255, 181, 71, 0.38);
-  color: #ffb547;
+  background: rgba(255, 224, 138, 0.12);
+  border-color: rgba(255, 224, 138, 0.38);
+  color: #ffe08a;
 }
 
 .tg-chip-danger,
 .tg-chip-no {
-  background: rgba(255, 120, 120, 0.1);
-  border-color: rgba(255, 120, 120, 0.35);
-  color: #ff6b81;
+  background: rgba(255, 138, 138, 0.1);
+  border-color: rgba(255, 138, 138, 0.35);
+  color: #ff8a8a;
 }
 
 .tg-chip-muted {
@@ -354,7 +354,7 @@
 
 .tg-history small {
   flex: none;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
 }
 
@@ -366,7 +366,7 @@
 }
 
 .tg-hint-err {
-  color: #ff6b81;
+  color: #ff8a8a;
 }
 
 .tg-loading,
@@ -589,6 +589,18 @@
 .tg-show-more {
   display: inline-block;
   margin-top: 6px;
-  padding-top: 0;
+  padding: 6px 4px;
+  min-height: 32px;
   font-size: 12.5px;
+}
+
+.tg-editor-error,
+.tg-preset-error,
+.tg-loading,
+.tg-hint-err {
+  overflow-wrap: anywhere;
+}
+
+.tg-workspace-note {
+  margin-top: 8px;
 }

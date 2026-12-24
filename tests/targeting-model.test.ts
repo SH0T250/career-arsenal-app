@@ -211,3 +211,37 @@ describe("targeting chip edge cases from review round 13", () => {
     expect(formatProfileIdLabel("platform_ops")).toBe("Platform Ops");
   });
 });
+
+describe("targeting chip and date edge cases from review round 14", () => {
+  it("lowercases Title Case connecting words and cases separated acronyms", () => {
+    expect(formatChipLabel("Head Of Sales")).toBe("Head of Sales");
+    expect(formatChipLabel("Sales And Marketing")).toBe("Sales and Marketing");
+    expect(formatChipLabel("director,it")).toBe("Director, IT");
+    expect(formatChipLabel("it&ops")).toBe("IT&Ops");
+    expect(formatChipLabel("ai+ml")).toBe("AI+ML");
+    expect(formatChipLabel("us/uk")).toBe("US/UK");
+    expect(formatChipLabel("ios/macos")).toBe("iOS/macOS");
+    expect(formatChipLabel("openai/chatgpt")).toBe("OpenAI/ChatGPT");
+    expect(formatChipLabel("design (and)/(or) research")).toBe("Design (and)/(or) Research");
+    expect(formatChipLabel("engineer ii")).toBe("Engineer II");
+    expect(formatChipLabel("qa/qc")).toBe("QA/QC");
+    expect(formatChipLabel("fp&a")).toBe("FP&A");
+    expect(formatChipLabel("Rest of World")).toBe("Rest of World");
+    expect(formatChipLabel("ship it")).toBe("Ship It");
+  });
+
+  it("strips matching prefixes and drops chips without letters or digits", () => {
+    expect(formatChipLabel("STEM:devops")).toBe("DevOps");
+    expect(formatChipLabel("word:___")).toBe("");
+    expect(formatProfileIdLabel("___")).toBe("");
+    expect(formatProfileIdLabel("platform.ops")).toBe("Platform Ops");
+    expect(formatProfileIdLabel("node.js_engineers")).toBe("Node.js Engineers");
+  });
+
+  it("shows impossible dates as written", () => {
+    expect(formatShortDate("2026-12-00")).toBe("2026-12-00");
+    expect(formatShortDate("2026-01-42")).toBe("2026-01-42");
+    expect(formatShortDate("2026-02-31")).toBe("2026-02-31");
+    expect(formatShortDate("2026-02-28")).toBe("Feb 28");
+  });
+});

@@ -46,11 +46,15 @@ export class TargetingError extends Error {
   readonly status: number;
   readonly code: string;
 
-  constructor(status: number, code: string, message: string) {
+  /** Snapshot revision of the colliding destination, sent with preset_exists conflicts. */
+  readonly snapshotRevision?: string;
+
+  constructor(status: number, code: string, message: string, snapshotRevision?: string) {
     super(message);
     this.name = "TargetingError";
     this.status = status;
     this.code = code;
+    if (snapshotRevision !== undefined) this.snapshotRevision = snapshotRevision;
   }
 }
 
@@ -189,7 +193,7 @@ export async function assertTargetingWritable(
     throw new TargetingError(
       500,
       "workspace_error",
-      "Could not verify the protected engine directory; refusing to write.",
+      "Could not verify the protected engine directory, so nothing was written.",
     );
   }
   let realRoot: string;
@@ -286,7 +290,11 @@ export async function assertSafeTargetPath(
       }
       const realCurrent = await realpath(current);
       if (!(await isInsideByIdentity(realRoot, realCurrent))) {
-        throw new TargetingError(403, "path_outside_root", "Path escapes the workspace folder.");
+        throw new TargetingError(
+          403,
+          "path_outside_root",
+          "This path is outside the workspace folder.",
+        );
       }
     } catch (error) {
       if (error instanceof TargetingError) throw error;
@@ -327,7 +335,7 @@ export async function readConfinedBufferBounded(
   try {
     const st = await handle.stat();
     if (!st.isFile()) {
-      throw new TargetingError(400, "not_a_file", "Targeting path must be a regular file.");
+      throw new TargetingError(400, "not_a_file", "This targeting path is not a regular file.");
     }
     if (st.size > maxBytes) {
       throw new TargetingError(
@@ -404,7 +412,9 @@ function corruptManifest(detail: string): TargetingError {
   return new TargetingError(
     500,
     "manifest_corrupt",
-    "The saved preset list " + detail + " Fix or move it before modifying presets.",
+    "The saved preset list " +
+      detail +
+      " Fix or move data/presets/presets.json before changing presets.",
   );
 }
 
@@ -414,11 +424,11 @@ function corruptManifest(detail: string): TargetingError {
  */
 function parsePresetFilesList(raw: unknown): PresetFileName[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) throw corruptManifest("has an invalid preset files list.");
+  if (!Array.isArray(raw)) throw corruptManifest("lists saved files in an unexpected format.");
   const out: PresetFileName[] = [];
   for (const item of raw) {
     if (typeof item !== "string" || !PRESET_FILE_SET.has(item)) {
-      throw corruptManifest("has an invalid preset files list.");
+      throw corruptManifest("lists saved files in an unexpected format.");
     }
     if (out.includes(item as PresetFileName)) {
       throw corruptManifest("lists the same preset file twice.");
@@ -435,18 +445,28 @@ function parsePresetFilesList(raw: unknown): PresetFileName[] | undefined {
  * reference, or history), so a later save never silently drops or overwrites presets.
  */
 async function readManifest(dataRoot: string): Promise<PresetManifest> {
+  return (await readManifestWithBytes(dataRoot)).manifest;
+}
+
+/** Reads presets.json once and returns both the parsed manifest and the exact bytes read. */
+async function readManifestWithBytes(
+  dataRoot: string,
+): Promise<{ manifest: PresetManifest; bytes: Buffer | null }> {
   const buf = await readConfinedBufferBounded(
     dataRoot,
     ["data", "presets", "presets.json"],
     MAX_MANIFEST_BYTES,
   );
   if (buf === null) {
-    return { active: null, presets: {}, history: [], generation: 0 };
+    return {
+      manifest: { active: null, presets: {}, history: [], generation: 0 },
+      bytes: null,
+    };
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(buf.toString("utf8"));
+    parsed = JSON.parse(strictUtf8.decode(buf));
   } catch {
     throw corruptManifest("is corrupt.");
   }
@@ -471,7 +491,8 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
   if (obj.presets) {
     for (const [rawSlug, entry] of Object.entries(obj.presets as Record<string, unknown>)) {
       const slug = slugifyPresetName(rawSlug);
-      if (!slug || slug !== rawSlug) throw corruptManifest("has an invalid preset id.");
+      if (!slug || slug !== rawSlug)
+        throw corruptManifest("contains a preset with an invalid internal name.");
       if (WINDOWS_RESERVED_NAMES.has(slug)) {
         throw corruptManifest('uses the reserved Windows name "' + rawSlug + '" as a preset id.');
       }
@@ -532,16 +553,19 @@ async function readManifest(dataRoot: string): Promise<PresetManifest> {
       !Number.isSafeInteger(obj.generation) ||
       obj.generation < 0
     ) {
-      throw corruptManifest("has an invalid generation counter.");
+      throw corruptManifest("has an invalid change counter.");
     }
     generation = obj.generation;
   }
 
   return {
-    active,
-    presets: { ...presets },
-    history: history.slice(-MAX_HISTORY_ON_DISK),
-    generation,
+    manifest: {
+      active,
+      presets: { ...presets },
+      history: history.slice(-MAX_HISTORY_ON_DISK),
+      generation,
+    },
+    bytes: buf,
   };
 }
 
@@ -989,12 +1013,17 @@ async function planRestoreChanges(
   slug: string,
   expectedFiles: readonly PresetFileName[] | undefined,
   baseline: LiveBaseline,
+  displayName: string = slug,
 ): Promise<PlannedFileChange[]> {
   const expectedSet = expectedFiles ? new Set<PresetFileName>(expectedFiles) : null;
   const incomplete = (detail: string): TargetingError =>
-    new TargetingError(500, "preset_incomplete", 'The saved preset "' + slug + '" ' + detail);
+    new TargetingError(
+      500,
+      "preset_incomplete",
+      'The saved preset "' + displayName + '" ' + detail,
+    );
   if (expectedSet === null && !(await snapshotFolderExists(dataRoot, slug))) {
-    throw incomplete("has no snapshot folder, so it cannot be restored safely.");
+    throw incomplete("has no saved files, so it cannot be restored safely.");
   }
   const changes: PlannedFileChange[] = [];
   for (const rel of PRESET_FILES) {
@@ -1013,7 +1042,7 @@ async function planRestoreChanges(
           throw incomplete(
             "contains an unexpected " +
               presetFileLabel(rel) +
-              " file that is not listed in its saved preset list.",
+              " file that is not part of its saved files.",
           );
         }
         changes.push({ targetPath: livePath, nextBytes: null, prevBytes: prevLive });
@@ -1051,22 +1080,38 @@ async function planManifestChange(
 }
 
 /** Revision of a preset's stored snapshot and manifest entry, used to bind overwrite confirmations. */
+async function readSnapshotBuffers(dataRoot: string, slug: string): Promise<(Buffer | null)[]> {
+  const out: (Buffer | null)[] = [];
+  for (const rel of PRESET_FILES) {
+    out.push(
+      await readConfinedBufferBounded(
+        dataRoot,
+        ["data", "presets", slug, basename(rel)],
+        MAX_PARAM_FILE_BYTES,
+      ),
+    );
+  }
+  return out;
+}
+
+function snapshotRevisionFromBuffers(
+  entry: PresetManifestEntry | undefined,
+  buffers: readonly (Buffer | null)[],
+): string {
+  const hash = createHash("sha256");
+  hash.update(entry ? JSON.stringify([entry.name, entry.saved, entry.files ?? null]) : "no-entry");
+  for (const [index, rel] of PRESET_FILES.entries()) {
+    hash.update("\0" + rel + "\0" + contentRevision(buffers[index] ?? null));
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
 async function snapshotRevision(
   dataRoot: string,
   slug: string,
   entry: PresetManifestEntry | undefined,
 ): Promise<string> {
-  const hash = createHash("sha256");
-  hash.update(entry ? JSON.stringify([entry.name, entry.saved, entry.files ?? null]) : "no-entry");
-  for (const rel of PRESET_FILES) {
-    const buf = await readConfinedBufferBounded(
-      dataRoot,
-      ["data", "presets", slug, basename(rel)],
-      MAX_PARAM_FILE_BYTES,
-    );
-    hash.update("\0" + rel + "\0" + contentRevision(buf));
-  }
-  return hash.digest("hex").slice(0, 32);
+  return snapshotRevisionFromBuffers(entry, await readSnapshotBuffers(dataRoot, slug));
 }
 
 export async function listPresets(dataRoot: string): Promise<PresetListResult> {
@@ -1129,7 +1174,7 @@ export async function savePreset(
         );
       }
       // Validate manifest BEFORE copying any snapshot files.
-      const manifest = await readManifest(dataRoot);
+      const { manifest, bytes: reviewedManifestBytes } = await readManifestWithBytes(dataRoot);
       // Every save is bound to the preset that was active when the page showed it, so a
       // stale tab cannot snapshot another preset's live files under a new or existing name.
       if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
@@ -1144,16 +1189,15 @@ export async function savePreset(
       // cannot be overwritten by a stale confirmation. null means it was not listed.
       // Reviewed destination snapshot bytes, captured when the overwrite check passes, so
       // planning cannot adopt a later outside edit as the expected previous state.
+      // Capture the destination snapshot bytes once; the revision check and the write plan
+      // both use these same bytes, so an outside edit made afterwards is detected.
+      const reviewedSnapshot = await readSnapshotBuffers(dataRoot, slug);
       if (overwrite && options.expectedSnapshotRevision !== undefined) {
         const listed = Object.hasOwn(manifest.presets, slug) ? manifest.presets[slug] : undefined;
-        const folderExists = await snapshotFolderExists(dataRoot, slug);
+        const folderExists = reviewedSnapshot.some((buf) => buf !== null);
         const currentRevision =
-          listed || folderExists ? await snapshotRevision(dataRoot, slug, listed) : null;
-        // An unlisted snapshot folder has no revision the page could show, so a null
-        // expectation (not listed) is accepted for it; the transaction still refuses to
-        // replace bytes that change after this check.
-        const unlistedFolderConfirmed = options.expectedSnapshotRevision === null && !listed;
-        if (currentRevision !== options.expectedSnapshotRevision && !unlistedFolderConfirmed) {
+          listed || folderExists ? snapshotRevisionFromBuffers(listed, reviewedSnapshot) : null;
+        if (currentRevision !== options.expectedSnapshotRevision) {
           throw new TargetingError(
             409,
             "preset_changed",
@@ -1168,6 +1212,7 @@ export async function savePreset(
           'A preset with the name "' +
             (manifest.presets[slug]?.name || trimmed) +
             '" already exists. Confirm overwrite to replace it.',
+          snapshotRevisionFromBuffers(manifest.presets[slug], reviewedSnapshot),
         );
       }
 
@@ -1188,25 +1233,10 @@ export async function savePreset(
             'Saved files for a preset named "' +
               trimmed +
               '" already exist. Confirm overwrite to replace them.',
+            snapshotRevisionFromBuffers(undefined, reviewedSnapshot),
           );
         }
       }
-
-      const reviewedSnapshot: (Buffer | null)[] = [];
-      for (const rel of PRESET_FILES) {
-        reviewedSnapshot.push(
-          await readConfinedBufferBounded(
-            dataRoot,
-            ["data", "presets", slug, basename(rel)],
-            MAX_PARAM_FILE_BYTES,
-          ),
-        );
-      }
-      const reviewedManifestBytes = await readConfinedBufferBounded(
-        dataRoot,
-        ["data", "presets", "presets.json"],
-        MAX_MANIFEST_BYTES,
-      );
 
       const presetFolder = await assertSafeTargetPath(dataRoot, ["data", "presets", slug]);
       let folderExisted = true;
@@ -1290,7 +1320,9 @@ export async function switchPreset(
       // Switch targets are canonical slugs; never normalize or trim, so "__proto__" cannot
       // become "proto" and a padded id cannot resolve to an existing preset.
       const slug = rawSlug;
-      const manifest = await readManifest(dataRoot);
+      // Parse the manifest and keep the exact bytes it was parsed from, so the transaction
+      // refuses to overwrite a manifest edited outside the app after this read.
+      const { manifest, bytes: reviewedManifestBytes } = await readManifestWithBytes(dataRoot);
       const targetEntry =
         slug && slugifyPresetName(slug) === slug && Object.hasOwn(manifest.presets, slug)
           ? manifest.presets[slug]
@@ -1299,7 +1331,7 @@ export async function switchPreset(
         throw new TargetingError(
           404,
           "preset_not_found",
-          'No preset named "' + (slug || rawSlug) + '".',
+          'No preset named "' + (slug || rawSlug) + '" was found.',
         );
       }
       if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
@@ -1347,7 +1379,13 @@ export async function switchPreset(
         nextPresets[activeSlug] = { ...activeEntry, saved: iso, files: presentFiles };
       }
 
-      const restoreChanges = await planRestoreChanges(dataRoot, slug, targetEntry.files, baseline);
+      const restoreChanges = await planRestoreChanges(
+        dataRoot,
+        slug,
+        targetEntry.files,
+        baseline,
+        targetEntry.name,
+      );
       allChanges.push(...restoreChanges);
 
       const nextManifest: PresetManifest = {
@@ -1356,7 +1394,7 @@ export async function switchPreset(
         history: [...manifest.history, { slug, at: iso }].slice(-MAX_HISTORY_ON_DISK),
         generation: manifest.generation + 1,
       };
-      allChanges.push(await planManifestChange(dataRoot, nextManifest));
+      allChanges.push(await planManifestChange(dataRoot, nextManifest, reviewedManifestBytes));
 
       await assertLiveBaselineUnchanged(dataRoot, baseline);
       await applyTransactionalChanges(dataRoot, allChanges, ops);
@@ -1381,7 +1419,7 @@ export async function resetPreset(
     dataRoot,
     async () => {
       await assertTargetingWritable(dataRoot, options.engineDir);
-      const manifest = await readManifest(dataRoot);
+      const { manifest, bytes: reviewedManifestBytes } = await readManifestWithBytes(dataRoot);
       if (options.expectedActive !== undefined && options.expectedActive !== manifest.active) {
         throw new TargetingError(
           409,
@@ -1411,12 +1449,17 @@ export async function resetPreset(
         activeSlug,
         activeEntry.files,
         baseline,
+        activeEntry.name,
       );
       if (!sameBaseline(baseline, await readLiveFiles(dataRoot))) throw liveFilesChangedError();
-      const manifestChange = await planManifestChange(dataRoot, {
-        ...manifest,
-        generation: manifest.generation + 1,
-      });
+      const manifestChange = await planManifestChange(
+        dataRoot,
+        {
+          ...manifest,
+          generation: manifest.generation + 1,
+        },
+        reviewedManifestBytes,
+      );
       await applyTransactionalChanges(dataRoot, [...restoreChanges, manifestChange], ops);
       return { ok: true, slug: activeSlug };
     },
@@ -1530,7 +1573,11 @@ export async function writeParamFile(
 }> {
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > MAX_PARAM_FILE_BYTES) {
-    throw new TargetingError(400, "content_too_large", "Content must be a string under 500 KB.");
+    throw new TargetingError(
+      400,
+      "content_too_large",
+      "The file contents must be text under 500 KB.",
+    );
   }
   return withWorkspaceLock(
     dataRoot,
@@ -1599,6 +1646,22 @@ export async function writeParamFile(
       const fileIndex = PRESET_FILES.indexOf(name);
       if (fileIndex >= 0) afterLive[fileIndex] = bytes;
       const target = await assertSafeTargetPath(dataRoot, splitPresetFile(name));
+      if (expected) {
+        const latest = await readConfinedBufferBounded(
+          dataRoot,
+          splitPresetFile(name),
+          MAX_PARAM_FILE_BYTES,
+        );
+        if (paramFileRevision(latest) !== paramFileRevision(current)) {
+          throw new TargetingError(
+            409,
+            "file_changed",
+            "The " +
+              presetFileLabel(name) +
+              " file changed on disk since it was loaded. Your edits are kept; reload the file to see the current version before saving.",
+          );
+        }
+      }
       await atomicWriteBuffer(target, bytes);
       return {
         name,
