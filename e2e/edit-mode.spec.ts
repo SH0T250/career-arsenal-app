@@ -240,6 +240,31 @@ test.describe("Edit mode drawer (PR 20)", () => {
       expect(after.item.notes).toContain("Saved in other tab");
       expect(after.item.notes).not.toContain("Stale drawer draft");
 
+      // Saving another form redraws the row and restores the draft; the draft must
+      // keep its original revision so a second save is still refused.
+      const fuForm = page.locator('form[data-ed-followup="' + firstVal + '"]');
+      await fuForm.locator('input[name="date"]').fill("2026-12-31");
+      await fuForm.getByRole("button", { name: "Save date" }).click();
+      await expect(page.getByTestId("edit-notice")).toContainText("2026-12-31");
+      const restoredNotes = page.locator(
+        'form[data-ed-app-save="' + firstVal + '"] textarea[name="notes"]',
+      );
+      await expect(restoredNotes).toHaveValue("Stale drawer draft");
+      await expect(page.locator('form[data-ed-app-save="' + firstVal + '"]')).toHaveAttribute(
+        "data-ed-base-rev",
+        renderedRev!,
+      );
+      await page
+        .locator('form[data-ed-app-save="' + firstVal + '"]')
+        .getByRole("button", { name: "Save status and notes" })
+        .click();
+      await expect(page.getByTestId("edit-notice")).toContainText("Not saved");
+      const afterSecond = (await (await page.request.get(detailUrl)).json()) as {
+        item: { notes: string };
+      };
+      expect(afterSecond.item.notes).toContain("Saved in other tab");
+      expect(afterSecond.item.notes).not.toContain("Stale drawer draft");
+
       // After a save, keyboard focus stays inside the drawer so Escape still closes it.
       await page.getByTestId("edit-tab-panels").click();
       const titleForm = page.locator('form[data-ed-ptitle="attention"]');

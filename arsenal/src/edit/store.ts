@@ -920,6 +920,9 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   const nowFn = options.now ?? (() => new Date());
   let seq = 0;
   let queue: Promise<void> = Promise.resolve();
+  // Once a reconcile pass finds no interrupted commit or Undo, later passes skip
+  // the history scan until a marker write fails. null means not checked yet.
+  let historyClean: boolean | null = null;
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = queue.then(task);
@@ -952,6 +955,8 @@ export function createEditStore(options: EditStoreOptions): EditStore {
    *   cannot consume an older Undo entry.
    */
   async function reconcileHistory(): Promise<void> {
+    if (historyClean === true) return;
+    let unresolved = false;
     for (const filename of listHistoryFiles(options.dataRoot)) {
       const raw = readHistoryRecordRaw(filename);
       if (!raw) continue;
@@ -972,6 +977,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
       try {
         current = await readConfinedTextForWrite(options.dataRoot, file, MAX_JSON_BYTES);
       } catch {
+        unresolved = true;
         continue;
       }
       const currentHash = sha256(current.existed ? current.text : null);
@@ -985,7 +991,10 @@ export function createEditStore(options: EditStoreOptions): EditStore {
           : !current.existed;
         if (restoredMatches) next = { ...raw, undone: true, undoing: false };
       }
-      if (!next) continue;
+      if (!next) {
+        unresolved = true;
+        continue;
+      }
       try {
         await writeConfinedAtomicText(
           options.dataRoot,
@@ -995,9 +1004,11 @@ export function createEditStore(options: EditStoreOptions): EditStore {
           MAX_BACKUP_BYTES,
         );
       } catch {
+        unresolved = true;
         // Leave the record as is; reconciliation retries on the next queued write.
       }
     }
+    historyClean = !unresolved;
   }
 
   function readHistoryRecords(
@@ -1170,6 +1181,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
       );
     } catch {
       // The target change is live; reconcileHistory() promotes this record later.
+      historyClean = false;
     }
     await pruneHistory();
 
@@ -1293,11 +1305,11 @@ export function createEditStore(options: EditStoreOptions): EditStore {
               MAX_BACKUP_BYTES,
             );
           } catch {
-            // ignore
+            historyClean = false;
           }
           throw error;
         }
-        // The restore is live; if marking it undone fails, reads mark it undone
+        // The restore is live; if marking it undone fails, the next queued write or Undo marks it undone
         // once the file matches the restored contents.
         const updated: BackupRecord = { ...record, undone: true, undoing: false };
         try {
@@ -1310,6 +1322,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
           );
         } catch {
           // reconcileHistory() marks this record undone later.
+          historyClean = false;
         }
         return { undid: record.label, file: record.file, state: getState() };
       });

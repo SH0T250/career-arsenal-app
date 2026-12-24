@@ -197,7 +197,14 @@ export function mountEditMode(doc, options = {}) {
    */
   const draftFields = new Map();
   /** @type {string | null} */
-  let pendingSubmitFormKey = null;
+  /**
+   * Base attributes (row id, revision, original status and notes) captured when a
+   * Job row draft starts, so a restored draft keeps the revision it was based on.
+   * @type {Map<string, Record<string, string>>}
+   */
+  const draftFormBases = new Map();
+  /** @type {{ key: string | null, values: Map<string, string> } | null} */
+  let pendingSubmit = null;
   let noticeText = "";
   /** @type {"ok" | "error" | "none"} */
   let noticeTone = "none";
@@ -444,7 +451,12 @@ export function mountEditMode(doc, options = {}) {
    * @param {"POST" | "PATCH"} [method]
    */
   async function sendMutation(url, body, method = "POST") {
-    if (busy) return { ok: false, error: "Another edit is already saving." };
+    const submitted = pendingSubmit;
+    pendingSubmit = null;
+    if (busy) {
+      setNotice("Not saved: another edit is still saving. Try again in a moment.", "error");
+      return { ok: false, error: "Another edit is already saving." };
+    }
     busy = true;
     try {
       const res = await fetchFn(url, {
@@ -463,7 +475,16 @@ export function mountEditMode(doc, options = {}) {
           : null;
       const errCode = errObj && typeof errObj.code === "string" ? errObj.code : "";
       if (res.ok || errCode === "sync_failed") {
-        if (pendingSubmitFormKey) clearFormDrafts(pendingSubmitFormKey);
+        if (submitted && submitted.key) {
+          // Clear only draft values that still match what this request saved.
+          for (const [key, value] of submitted.values) {
+            if (draftFields.get(key) === value) draftFields.delete(key);
+          }
+          const prefix = submitted.key + "|";
+          if (!Array.from(draftFields.keys()).some((k) => k.startsWith(prefix))) {
+            draftFormBases.delete(submitted.key);
+          }
+        }
       }
       if (!res.ok && errCode === "sync_failed") {
         // The tracker file was written even though the local index refresh failed.
@@ -1049,11 +1070,33 @@ export function mountEditMode(doc, options = {}) {
     for (const key of Array.from(draftFields.keys())) {
       if (key.startsWith(formKey + "|")) draftFields.delete(key);
     }
+    draftFormBases.delete(formKey);
+  }
+
+  /** Records the Job row form base the first time one of its fields is edited. */
+  /** @param {Element} field */
+  function rememberFormBase(field) {
+    const form = field instanceof HTMLElement ? field.closest("form") : null;
+    if (!(form instanceof HTMLFormElement) || !form.dataset.edAppSave) return;
+    const fk = formKeyOf(form);
+    if (!fk || draftFormBases.has(fk)) return;
+    /** @type {Record<string, string>} */
+    const base = {};
+    for (const attr of Array.from(form.attributes)) {
+      if (attr.name.startsWith("data-ed-base-")) base[attr.name] = attr.value;
+    }
+    draftFormBases.set(fk, base);
   }
 
   /** Puts unsaved drafts back into freshly rendered fields. */
   function restoreDraftFields() {
     if (draftFields.size === 0) return;
+    for (const form of Array.from(drawer.querySelectorAll("form[data-ed-app-save]"))) {
+      const fk = formKeyOf(form);
+      const base = fk ? draftFormBases.get(fk) : undefined;
+      if (!base) continue;
+      for (const [name, value] of Object.entries(base)) form.setAttribute(name, value);
+    }
     for (const field of Array.from(drawer.querySelectorAll("input, textarea, select"))) {
       const key = fieldKeyOf(field);
       if (!key || !draftFields.has(key)) continue;
@@ -1167,6 +1210,7 @@ export function mountEditMode(doc, options = {}) {
     } else {
       dirty = false;
       draftFields.clear();
+      draftFormBases.clear();
       setNotice("", "none");
       if (drawer.contains(doc.activeElement)) {
         toggleBtn.focus({ preventScroll: true });
@@ -1281,6 +1325,7 @@ export function mountEditMode(doc, options = {}) {
 
     const pMove = target.closest("[data-ed-pmove]");
     if (pMove instanceof HTMLButtonElement && !pMove.disabled && pMove.dataset.edPmove) {
+      pendingSubmit = null;
       void sendMutation("/api/edit/layout", {
         op: "panel-move",
         id: pMove.dataset.edPmove,
@@ -1291,6 +1336,7 @@ export function mountEditMode(doc, options = {}) {
 
     const pHide = target.closest("[data-ed-phide]");
     if (pHide instanceof HTMLButtonElement && pHide.dataset.edPhide) {
+      pendingSubmit = null;
       void sendMutation("/api/edit/layout", {
         op: "panel-hidden",
         id: pHide.dataset.edPhide,
@@ -1300,12 +1346,14 @@ export function mountEditMode(doc, options = {}) {
     }
 
     if (target.closest("[data-ed-reset-layout]")) {
+      pendingSubmit = null;
       void sendMutation("/api/edit/layout", { op: "reset-layout" });
       return;
     }
 
     const toolVis = target.closest("[data-ed-tool-vis]");
     if (toolVis instanceof HTMLButtonElement && toolVis.dataset.edToolVis) {
+      pendingSubmit = null;
       void sendMutation("/api/edit/tool", {
         op: toolVis.dataset.op,
         id: toolVis.dataset.edToolVis,
@@ -1315,6 +1363,7 @@ export function mountEditMode(doc, options = {}) {
 
     const fuClear = target.closest("[data-ed-fu-clear]");
     if (fuClear instanceof HTMLButtonElement && fuClear.dataset.edFuClear) {
+      pendingSubmit = null;
       void sendMutation("/api/edit/followup", {
         id: fuClear.dataset.edFuClear,
         date: null,
@@ -1325,6 +1374,7 @@ export function mountEditMode(doc, options = {}) {
     const undoBtn = target.closest("[data-ed-undo]");
     if (undoBtn instanceof HTMLButtonElement && !undoBtn.disabled) {
       const expectedId = undoBtn.dataset.edUndo || undefined;
+      pendingSubmit = null;
       void sendMutation("/api/edit/undo", expectedId ? { id: expectedId } : {});
     }
   }
@@ -1334,7 +1384,23 @@ export function mountEditMode(doc, options = {}) {
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !drawer.contains(form)) return;
     e.preventDefault();
-    pendingSubmitFormKey = formKeyOf(form);
+    const submitKey = formKeyOf(form);
+    /** @type {Map<string, string>} */
+    const submitValues = new Map();
+    if (submitKey) {
+      for (const field of Array.from(form.elements)) {
+        const key = fieldKeyOf(field);
+        if (
+          key &&
+          (field instanceof HTMLInputElement ||
+            field instanceof HTMLTextAreaElement ||
+            field instanceof HTMLSelectElement)
+        ) {
+          submitValues.set(key, field.value);
+        }
+      }
+    }
+    pendingSubmit = { key: submitKey, values: submitValues };
 
     if (form.dataset.edPtitle) {
       const input = form.elements.namedItem("title");
@@ -1377,6 +1443,7 @@ export function mountEditMode(doc, options = {}) {
         renderDrawer(true);
         return;
       }
+      clearFormDrafts("data-ed-app-save=" + id);
       void loadApplicationDetail(id).then(() => renderDrawer(true));
       return;
     }
@@ -1417,7 +1484,15 @@ export function mountEditMode(doc, options = {}) {
 
     if (form.dataset.edFollowup) {
       const dateEl = form.elements.namedItem("date");
+      if (dateEl instanceof HTMLInputElement && dateEl.validity.badInput) {
+        setNotice("Not saved: enter a complete follow-up date, or use Clear date.", "error");
+        return;
+      }
       const raw = dateEl instanceof HTMLInputElement ? dateEl.value : "";
+      if (!raw.trim()) {
+        setNotice("Not saved: choose a follow-up date, or use Clear date.", "error");
+        return;
+      }
       const check = validateIsoDate(raw);
       if (!check.ok) {
         setNotice(`Not saved: ${check.error}`, "error");
@@ -1435,6 +1510,7 @@ export function mountEditMode(doc, options = {}) {
     if (e.target instanceof Element && drawer.contains(e.target)) {
       dirty = true;
       const key = fieldKeyOf(e.target);
+      rememberFormBase(e.target);
       if (
         key &&
         (e.target instanceof HTMLInputElement ||

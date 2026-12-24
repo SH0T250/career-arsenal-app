@@ -301,10 +301,12 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     const rec = JSON.parse(readFileSync(join(dir, name!), "utf8")) as Record<string, unknown>;
     rec.committed = false;
     writeFileSync(join(dir, name!), JSON.stringify(rec), "utf8");
+    // A fresh store models the next server start after an interrupted commit.
+    const restarted = createEditStore({ dataRoot: root });
 
     // Reads stay read-only; Undo reconciles inside the write queue first.
-    expect(store.getState().history.length).toBe(0);
-    const undone = await store.undoLast();
+    expect(restarted.getState().history.length).toBe(0);
+    const undone = await restarted.undoLast();
     expect(undone.file).toBe(TOOLS_PREFS_REL_PATH);
     expect(existsSync(join(root, TOOLS_PREFS_REL_PATH))).toBe(false);
   });
@@ -345,13 +347,14 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     rec.committed = false;
     const raw = JSON.stringify(rec);
     writeFileSync(path, raw, "utf8");
+    const restarted = createEditStore({ dataRoot: root });
 
-    store.getState();
-    store.listHistory();
+    restarted.getState();
+    restarted.listHistory();
     expect(readFileSync(path, "utf8")).toBe(raw);
 
     // The next queued write promotes the record because the target holds the edit.
-    await store.editFollowup({ id: "3", date: "2026-12-30" });
+    await restarted.editFollowup({ id: "3", date: "2026-12-30" });
     expect((JSON.parse(readFileSync(path, "utf8")) as { committed: boolean }).committed).toBe(true);
   });
 
