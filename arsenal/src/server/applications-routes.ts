@@ -33,6 +33,8 @@ export interface ApplicationsWorkspaceWriteOptions {
 export interface ApplicationsRoutesOptions {
   db: Database;
   now?: () => Date;
+  /** Workspace folder, used to read the scan run log for the Overview status lights. */
+  dataRoot?: string | undefined;
   workspace?: ApplicationsWorkspaceWriteOptions;
 }
 
@@ -153,7 +155,12 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
       throw new HttpError(400, "bad_query", "This endpoint takes no query parameters.");
     }
     ensureOpen(options.db);
-    const payload = queryOverview(options.db, options.now ? { now: options.now } : {});
+    const payload = queryOverview(options.db, {
+      ...(options.now ? { now: options.now } : {}),
+      ...((options.dataRoot ?? options.workspace?.dataRoot)
+        ? { dataRoot: options.dataRoot ?? options.workspace?.dataRoot }
+        : {}),
+    });
     sendJson(res, 200, payload);
   };
 

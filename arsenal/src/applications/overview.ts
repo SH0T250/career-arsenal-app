@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  buildOverviewPulse,
+  overviewPulseSchema,
+  type OverviewPulseOptions,
+} from "../overview/pulse.ts";
 import type { Database } from "../db/database.ts";
 import { withReadSnapshot } from "./query.ts";
 import {
@@ -78,17 +83,20 @@ export const overviewActivityItemSchema = z.object({
   ambiguous: z.boolean(),
 });
 
-export const overviewResponseSchema = z.object({
-  ok: z.literal(true),
-  trackerFound: z.boolean(),
-  syncedAt: z.string().nullable(),
-  issues: z.number().int().nonnegative(),
-  total: z.number().int().nonnegative(),
-  kpis: overviewKpisSchema,
-  breakdown: z.array(overviewStatusBucketSchema),
-  attention: z.array(overviewAttentionItemSchema),
-  activity: z.array(overviewActivityItemSchema),
-});
+export const overviewResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    trackerFound: z.boolean(),
+    syncedAt: z.string().nullable(),
+    issues: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    kpis: overviewKpisSchema,
+    breakdown: z.array(overviewStatusBucketSchema),
+    attention: z.array(overviewAttentionItemSchema),
+    activity: z.array(overviewActivityItemSchema),
+    pulse: overviewPulseSchema,
+  })
+  .strict();
 
 export type OverviewKpis = z.infer<typeof overviewKpisSchema>;
 export type OverviewStatusBucket = z.infer<typeof overviewStatusBucketSchema>;
@@ -252,7 +260,7 @@ function compareIsoDesc(a: string | null, b: string | null): number {
  * snapshot, so KPIs, status breakdown, next-action queue, and recent activity
  * never mix two workspace syncs.
  */
-export function queryOverview(db: Database, options: { now?: () => Date } = {}): OverviewResponse {
+export function queryOverview(db: Database, options: OverviewPulseOptions = {}): OverviewResponse {
   return withReadSnapshot(db, () => {
     const now = options.now ? options.now() : new Date();
     const todayIso = cutoffIsoDate(now, 0);
@@ -507,6 +515,17 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       breakdown,
       attention,
       activity,
+      pulse: buildOverviewPulse(
+        db,
+        apps.map((app) => ({
+          id: app.id,
+          num: app.num,
+          effectiveDate: effectiveIsoDate(app),
+          active: app.status_id !== null && !terminalIds.has(app.status_id),
+          scored: app.score !== null && Number.isFinite(app.score),
+        })),
+        options,
+      ),
     });
   });
 }

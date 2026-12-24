@@ -1409,6 +1409,42 @@ Previously, the War Room top bar held only the brand mark, the live status chip,
 - `tests/topbar-routes.test.ts`: integration tests for `GET /api/topbar` and `GET /api/search` covering FTS5 application search, interview/lead search, FTS5 and `LIKE` metacharacter safety, strict query parameter validation, and closed-database `503` handling.
 - `e2e/topbar.spec.ts`: real Chromium tests verifying all top bar controls, zero CSP violations, profile-scoped search filtering, delayed-search cancellation on Escape, profile persistence and arrow-key navigation, 6-accent popover and Settings sync, global search `/` shortcut, keyboard navigation, XSS safety, header link routing, and zero horizontal overflow across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
+## Parity 2. Overview Part 1
+
+### Why this pull request exists
+
+The War Room Overview page already showed summary cards, a Needs attention queue, a pipeline breakdown, and recent activity. This pull request adds the first half of Overview parity with the live dashboard: a welcome header with a reminder line, a row of system status lights, a "Needs You Now" strip of alert chips, and small sparklines on the KPI cards. It also fixes the top bar search placeholder, which was cut off mid-word on wide desktop screens.
+
+### What changed
+
+- **Welcome header (OV1).** The page title now reads "Welcome back to the War Room", with a smaller lead-in line above "War Room", matching the live dashboard. Under it, a reminder line sums up today's real state: interviews in the next 2 or 7 days (with the next company, day, and time), packets waiting in Ready to Send, and overdue interview follow-ups. When nothing is scheduled or waiting, it says so calmly. No personal name is used.
+- **System status lights (OV2).** Four compact lights: Daily Scan, Email Sweep, Ready to Send, and Interviews. Each shows a colored dot, a short label, and a plain-English detail such as "9 hr ago", "No sweep logged yet", or "2 packets waiting". Each light links to the page that inspects or fixes it (`#scans`, `#mail`, `#ready`, `#interviews`). States are `ok`, `warn`, `stale`, and `idle`, and the state is also written as text for screen readers. A feed that has never run reads `idle` instead of pretending to be healthy. The daily scan turns stale after 36 hours, and the email sweep after 72 hours, the same thresholds the live dashboard uses.
+- **Needs You Now (OV3).** A single calm row of chips built only from real local state: interviews today or tomorrow, overdue or due follow-ups, packets waiting in Ready to Send, open email actions, unread job lead messages, and a stale or unfinished scan or sweep. Each chip links to its page. When nothing needs action, the row shows "All clear. Nothing needs you right now." There is no flashing and no dismiss state to manage.
+- **KPI sparklines (OV4).** Each of the four KPI cards gets a 14-day bar sparkline in the top right corner. The server buckets real dates from SQLite: active roles, all roles, and scored roles by their effective date, and interviews by interview date (cancelled interviews are left out). The bars are SVG rectangles created with `document.createElementNS` and styled with CSS classes, so the strict Content Security Policy stays intact. A flat or empty series draws a quiet baseline, and each sparkline has a screen-reader summary.
+- **Search placeholder fix.** On single-row desktop widths (1201px and up) the search box was only about 144 to 186px wide, so the long placeholder was cut off mid-word. The placeholder is now "Search", and the desktop search box is widened to 190px so it always fits, including at 320px with 200% text.
+
+### Architecture
+
+- `arsenal/src/overview/pulse.ts` builds the new `pulse` object: status light states, counts for the reminder line and chips, and the four sparkline series. It reads SQLite tables (email sweep, ready packets, interviews, job leads) and the workspace `data/scan-runs.tsv` through a confined read that refuses symlinks pointing outside the workspace.
+- `GET /api/overview` now returns `pulse` inside the existing response. The response schema is strict (`.strict()`), the route still rejects query parameters, still sends `Cache-Control: no-store`, and still returns `503` when the index is closed. The route passes the workspace folder from the applications workspace settings, so no new endpoint was needed.
+- The browser checks the `pulse` shape before rendering (`arsenal/public/js/overview-model.js`) and builds every element with the DOM API and `textContent`.
+
+### Intentional deviations from the live dashboard
+
+- The live dashboard keeps its system status lights in the left sidebar, where they shrink to dots until the sidebar is hovered. Here they are a readable row on the Overview page, so the state and age are visible without hovering.
+- The live "Needs you now" banner is hidden on the Overview page and shown on other pages. Here it is a compact chip row on Overview, and the existing Action Queue strip stays as it is.
+- The live reminder line mentions stack slots. Stack content is excluded from this app, so the line uses interviews, Ready to Send packets, and follow-ups instead.
+- The live sparklines use inline `style` heights, which the strict CSP forbids. Here they are SVG bars with attributes and CSS classes.
+- The live KPI cards are Applied, To review, Interviews, and In inbox. This app keeps its existing four cards (Active Roles, Interviews, Last 7 Days, Average Score) and adds sparklines to them.
+- The search placeholder is "Search" instead of "Search roles, companies, or notes", because the long text cannot fit the desktop search box. The input keeps its accessible name "Global workspace search".
+- Below 1100px the KPI cards switch to two columns, so the "Average Score" label no longer wraps beside its sparkline.
+
+### Verification
+
+- `tests/overview-pulse.test.ts`: server tests for idle, ok, warn, and stale lights, missing and symlinked scan logs, email sweep freshness, ready packets, interviews today and tomorrow, overdue follow-ups, cancelled interviews, sparkline buckets, strict schema checks, and closed-database `503`.
+- `tests/overview-part1-model.test.ts`: browser model tests for pulse validation, reminder line copy, light labels, chip order and links, sparkline geometry for flat, zero, and single-point series, and static CSP checks.
+- `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+
 ## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.

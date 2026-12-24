@@ -835,3 +835,12 @@
     padding: 0 10px;
   }
 }
+
+/* Single-row desktop widths: give search room so its placeholder never clips. */
+@media (min-width: 1201px) {
+  .global-search,
+  .topbar .global-search {
+    flex-basis: 190px;
+    min-width: 150px;
+  }
+}
