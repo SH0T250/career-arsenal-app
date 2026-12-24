@@ -107,7 +107,7 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
     // Open Add dialog, verify Escape closes and returns focus to opener.
     const headerAdd = page.getByRole("button", { name: "Add interview" }).first();
     await headerAdd.click();
-    const dialog = page.locator("dialog.iv-dialog");
+    const dialog = page.locator('dialog.iv-dialog[aria-labelledby="iv-dialog-title"]');
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
@@ -137,10 +137,10 @@ test("navigates to Interviews, adds, links, edits, and deletes an interview with
     await page
       .getByLabel("Meeting link (https only, optional)")
       .fill("https://meet.example.com/nw");
-    await page
+    await dialog
       .getByLabel("Calendar link (https only, optional)")
       .fill("https://calendar.example.com/nw");
-    await page.getByLabel("Notes (optional)").fill("Walk through delivery metrics.");
+    await dialog.getByLabel("Notes (optional)").fill("Walk through delivery metrics.");
     await dialog.getByRole("button", { name: "Add interview" }).click();
     await expect(dialog).toBeHidden();
 
@@ -225,6 +225,96 @@ test("renders populated long-text cards at mobile 390x844 with zero horizontal o
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  } finally {
+    await isolated.close();
+  }
+});
+
+test("manages recurring study blocks on the two-week calendar with add, edit, pause, resume, and delete", async ({
+  page,
+}) => {
+  const fixedNow = () => new Date(2026, 11, 21, 10, 0, 0); // Mon Dec 21, 2026
+  const isolated = await startIsolatedInterviewsServer({ now: fixedNow });
+  try {
+    const requests: string[] = [];
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("request", (req) => requests.push(req.url()));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`${isolated.url}/#interviews`);
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Recurring study blocks" }),
+    ).toBeVisible();
+    await expect(page.getByText("No recurring study blocks scheduled yet.")).toBeVisible();
+
+    // Add a recurring study block (default Mon/Wed/Fri, 19:00, 90 min).
+    await page
+      .locator(".interviews-header-actions")
+      .getByRole("button", { name: "Add study block" })
+      .click();
+    const studyDialog = page.locator("dialog.iv-dialog[open]");
+    await expect(studyDialog).toBeVisible();
+    await expect(
+      studyDialog.getByRole("heading", { level: 2, name: "Add study block" }),
+    ).toBeVisible();
+
+    await studyDialog.getByLabel("Title *").fill("System design practice");
+    await studyDialog.getByLabel("Notes (optional)").fill("Distributed queues and caching.");
+    await studyDialog.getByRole("button", { name: "Add study block" }).click();
+    await expect(studyDialog).toBeHidden();
+
+    // Study block card appears and populates 6 Mon/Wed/Fri chips across the 14-day schedule (9 hr total).
+    const card = page.locator(".iv-study-card").first();
+    await expect(card).toContainText("System design practice");
+    await expect(card).toContainText("Active");
+    await expect(card).toContainText("Mon, Wed, Fri");
+    await expect(page.locator(".iv-cal-chip-study")).toHaveCount(6);
+    await expect(page.locator(".iv-cal-leg-study")).toContainText("9 hr study");
+
+    // Click a calendar study chip to edit the study block.
+    await page.locator(".iv-cal-chip-study").first().click();
+    await expect(studyDialog).toBeVisible();
+    await expect(
+      studyDialog.getByRole("heading", { level: 2, name: "Edit study block" }),
+    ).toBeVisible();
+    await studyDialog.getByLabel("Title *").fill("Architecture review");
+    await studyDialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(studyDialog).toBeHidden();
+    await expect(page.locator(".iv-study-card").first()).toContainText("Architecture review");
+
+    // Pause removes chips from the two-week calendar; Resume restores them.
+    await page.locator(".iv-study-card").first().getByRole("button", { name: "Pause" }).click();
+    await expect(page.locator(".iv-study-card").first()).toContainText("Paused");
+    await expect(page.locator(".iv-cal-chip-study")).toHaveCount(0);
+    await expect(page.locator(".iv-cal-leg-study")).toContainText("0 hr study");
+
+    await page.locator(".iv-study-card").first().getByRole("button", { name: "Resume" }).click();
+    await expect(page.locator(".iv-study-card").first()).toContainText("Active");
+    await expect(page.locator(".iv-cal-chip-study")).toHaveCount(6);
+
+    // Two-step delete removes the block cleanly.
+    await page.locator(".iv-study-card").first().getByRole("button", { name: "Delete" }).click();
+    await expect(
+      page.locator(".iv-study-card").first().getByRole("button", { name: "Confirm delete" }),
+    ).toBeVisible();
+    await page
+      .locator(".iv-study-card")
+      .first()
+      .getByRole("button", { name: "Confirm delete" })
+      .click();
+    await expect(page.locator(".iv-study-card")).toHaveCount(0);
+    await expect(page.getByText("No recurring study blocks scheduled yet.")).toBeVisible();
+
+    expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    for (const url of requests) {
+      expect(url).toMatch(LOCAL_URL);
+    }
   } finally {
     await isolated.close();
   }
