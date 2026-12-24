@@ -21,7 +21,7 @@ const engineDir = resolve(repoRoot, "engine");
 const demoDir = resolve(repoRoot, "demo");
 const staticDir = resolve(repoRoot, "arsenal", "public");
 
-const NOW = new Date(2026, 11, 24, 12, 0, 0);
+const NOW = new Date("2026-12-24T18:00:00.000Z");
 const now = (): Date => NOW;
 
 const created: string[] = [];
@@ -113,7 +113,7 @@ describe("overview pulse: system status lights", () => {
   it("marks a recent completed scan ok, an old scan stale, and a failed run warn", () => {
     const db = memoryDb();
     const dir = tempDir("arsenal-pulse-scan-");
-    writeScanRuns(dir, [["2026-12-24T06:00:00-06:00", "completed"]]);
+    writeScanRuns(dir, [["2026-12-24T12:00:00.000Z", "completed"]]);
     let pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("ok");
     expect(pulse.scan.ageHours).toBeCloseTo(6, 1);
@@ -122,7 +122,7 @@ describe("overview pulse: system status lights", () => {
     pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("stale");
 
-    writeScanRuns(dir, [["2026-12-24T06:00:00-06:00", "failed"]]);
+    writeScanRuns(dir, [["2026-12-24T12:00:00.000Z", "failed"]]);
     pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("warn");
     expect(pulse.scan.status).toBe("failed");
@@ -132,7 +132,7 @@ describe("overview pulse: system status lights", () => {
     const db = memoryDb();
     const dir = tempDir("arsenal-pulse-order-");
     writeScanRuns(dir, [
-      ["2026-12-24T09:00:00-06:00", "completed"],
+      ["2026-12-24T15:00:00.000Z", "completed"],
       ["2026-12-01T09:00:00-06:00", "completed"],
     ]);
     const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
@@ -146,7 +146,7 @@ describe("overview pulse: system status lights", () => {
     expect(buildOverviewPulse(db, [], { now, dataRoot: dir }).scan.state).toBe("idle");
 
     const outside = tempDir("arsenal-pulse-outside-");
-    writeScanRuns(outside, [["2026-12-24T06:00:00-06:00", "completed"]]);
+    writeScanRuns(outside, [["2026-12-24T12:00:00.000Z", "completed"]]);
     try {
       symlinkSync(join(outside, "data", "scan-runs.tsv"), join(dir, "data", "scan-runs.tsv"));
     } catch (error) {
@@ -200,6 +200,22 @@ describe("overview pulse: system status lights", () => {
     expect(pulse.ready.state).toBe("warn");
     expect(pulse.mail.openActions).toBe(1);
   });
+});
+
+it("treats future and impossible timestamps as warnings, not healthy", () => {
+  const db = memoryDb();
+  const dir = tempDir("arsenal-pulse-future-");
+  writeScanRuns(dir, [["2026-12-25T12:00:00.000Z", "completed"]]);
+  let pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+  expect(pulse.scan.state).toBe("warn");
+  expect(pulse.scan.ageHours).toBeNull();
+
+  db.prepare(
+    "INSERT INTO main.email_sweep_meta (id, version, scanned_at, labels_json, notes, updated_at) VALUES (1, 1, ?, '{}', '', ?)",
+  ).run("2026-02-30", NOW.toISOString());
+  pulse = buildOverviewPulse(db, [], { now });
+  expect(pulse.mail.state).toBe("warn");
+  expect(pulse.mail.ageHours).toBeNull();
 });
 
 describe("overview pulse: interviews and needs-you signals", () => {

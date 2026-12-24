@@ -320,7 +320,7 @@ function buildKpiGrid(doc, data) {
       buildSparkline(
         doc,
         sparks.interviews,
-        "Scheduled interviews by interview date",
+        "Interviews by interview date",
         windowText,
         "kpi-interviews-spark",
       ),

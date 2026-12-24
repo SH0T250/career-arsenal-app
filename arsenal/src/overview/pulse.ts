@@ -17,8 +17,6 @@ export const SCAN_FRESH_HOURS = 36;
 export const MAIL_FRESH_HOURS = 72;
 const SOON_DAYS = 2;
 const HOUR_MS = 3_600_000;
-const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
-
 export const lightStateSchema = z.enum(["ok", "warn", "stale", "idle"]);
 export type LightState = z.infer<typeof lightStateSchema>;
 
@@ -121,10 +119,22 @@ function safe<T>(fn: () => T, fallback: T): T {
  * Parses a stored timestamp. Date-only values are anchored at 00:00:00Z, the
  * same rule the Action Queue uses, so both agree on the 72 hour sweep window.
  */
+function isRealDay(day: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 function parseStamp(value: string | null): number | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (trimmed === "") return null;
+  const day = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed)?.[1];
+  if (day !== undefined && !isRealDay(day)) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const ms = Date.parse(trimmed + "T00:00:00Z");
     return Number.isNaN(ms) ? null : ms;
@@ -138,7 +148,7 @@ function parseStamp(value: string | null): number | null {
 /** Age in hours, or null when the timestamp is missing, invalid, or in the future. */
 function ageHoursOf(ms: number | null, nowMs: number): number | null {
   if (ms === null) return null;
-  if (ms - nowMs > FUTURE_TOLERANCE_MS) return null;
+  if (ms > nowMs) return null;
   return Math.max(0, (nowMs - ms) / HOUR_MS);
 }
 
@@ -195,19 +205,48 @@ export function buildOverviewPulse(
     return row?.n ?? 0;
   }, 0);
 
-  // Ready to Send.
-  const readyCounts = safe(
-    () => {
-      const payload = getReadyPayload(
-        db,
-        options.dataRoot ? { dataRoot: options.dataRoot, now: () => now } : { now: () => now },
-      );
-      return payload.counts;
-    },
-    { ready: 0, approved: 0, pending: 0, approvable: 0, incompletePending: 0, held: 0 },
-  );
-  const readyState: LightState =
-    readyCounts.pending > 0 ? "warn" : readyCounts.ready > 0 ? "ok" : "idle";
+  // Ready to Send. Prefer the Ready page payload. If an unrelated part of that
+  // payload fails, count stored packets so pending work is not hidden.
+  let readyCounts = {
+    ready: 0,
+    approved: 0,
+    pending: 0,
+    approvable: 0,
+    incompletePending: 0,
+    held: 0,
+    incompleteApproved: 0,
+  };
+  try {
+    const payload = getReadyPayload(
+      db,
+      options.dataRoot ? { dataRoot: options.dataRoot, now: () => now } : { now: () => now },
+    );
+    const incompleteApproved = payload.ready.filter(
+      (card) => card.decision === "approve" && card.needsCover,
+    ).length;
+    readyCounts = { ...payload.counts, incompleteApproved };
+  } catch {
+    readyCounts = safe(() => {
+      const rows = db
+        .prepare(
+          "SELECT p.row_num AS rowNum, COALESCE(d.decision, p.default_decision, '') AS decision FROM main.ready_packets p LEFT JOIN main.ready_decisions d ON d.row_num = p.row_num",
+        )
+        .all() as { rowNum: number; decision: string }[];
+      const active = rows.filter((row) => row.decision !== "hold" && row.decision !== "skip");
+      const approved = active.filter((row) => row.decision === "approve").length;
+      return {
+        ready: active.length,
+        approved,
+        pending: active.length - approved,
+        approvable: 0,
+        incompletePending: 0,
+        held: rows.length - active.length,
+        incompleteApproved: 0,
+      };
+    }, readyCounts);
+  }
+  const readyNeedsLook = readyCounts.pending > 0 || readyCounts.incompleteApproved > 0;
+  const readyState: LightState = readyNeedsLook ? "warn" : readyCounts.ready > 0 ? "ok" : "idle";
 
   // Interviews and follow-ups.
   const interviews = safe(() => listInterviews(db, { now: () => now }), null);
@@ -288,13 +327,14 @@ export function buildOverviewPulse(
       soonTomorrow: soonList.filter((i) => i.interviewDate === tomorrow).length,
       followUpsDue: followUpsDueToday,
       followUpsOverdue,
-      next: nextInterview
-        ? {
-            company: nextInterview.company,
-            date: nextInterview.interviewDate,
-            time: nextInterview.interviewTime ?? null,
-          }
-        : null,
+      next:
+        nextInterview && isRealDay(nextInterview.interviewDate)
+          ? {
+              company: nextInterview.company,
+              date: nextInterview.interviewDate,
+              time: nextInterview.interviewTime ?? null,
+            }
+          : null,
     },
     leads,
     sparks: { days, active, interviews: interviewSeries, recent, scored },

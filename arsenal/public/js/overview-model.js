@@ -577,6 +577,7 @@ export function buildStatusLights(pulse) {
   const ready = pulse.ready;
   let readyDetail = "No packets yet";
   if (ready.pending > 0) readyDetail = `${pluralize(ready.pending, "packet")} waiting`;
+  else if (ready.state === "warn") readyDetail = "Needs a cover letter";
   else if (ready.total > 0) readyDetail = `All ${ready.total} reviewed`;
 
   const iv = pulse.interviews;
@@ -631,11 +632,13 @@ export function buildStatusLights(pulse) {
       stateLabel:
         iv.followUpsOverdue > 0
           ? "Follow-up overdue"
-          : iv.soon > 0
-            ? "Coming up soon"
-            : iv.state === "ok"
-              ? "Scheduled"
-              : "None scheduled",
+          : iv.followUpsDue > 0
+            ? "Follow-up due today"
+            : iv.soon > 0
+              ? "Coming up soon"
+              : iv.state === "ok"
+                ? "Scheduled"
+                : "None scheduled",
       href: "#interviews",
     },
   ];
@@ -682,6 +685,13 @@ export function buildAlertChips(pulse) {
       href: "#ready",
       level: "soon",
     });
+  } else if (pulse.ready.state === "warn") {
+    chips.push({
+      key: "ready-cover",
+      label: "Ready to Send needs a cover letter",
+      href: "#ready",
+      level: "soon",
+    });
   }
   if (pulse.mail.openActions > 0) {
     chips.push({
@@ -702,7 +712,12 @@ export function buildAlertChips(pulse) {
   if (pulse.scan.state === "stale" || pulse.scan.state === "warn") {
     chips.push({
       key: "scan-stale",
-      label: pulse.scan.state === "warn" ? "Last Scan did not finish" : "Daily Scan is out of date",
+      label:
+        pulse.scan.state === "warn" && pulse.scan.ageHours === null
+          ? "Check the Daily Scan time"
+          : pulse.scan.state === "warn"
+            ? "Daily Scan did not finish"
+            : "Daily Scan is out of date",
       href: "#scans",
       level: "info",
     });
