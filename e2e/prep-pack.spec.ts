@@ -136,16 +136,17 @@ test.describe("Interview prep pack", () => {
       // 3. Standalone /prep reader
       await page.goto(`${srv.url}/prep?id=${encodeURIComponent(srv.appId)}`);
       await expect(page.getByTestId("prep-pack")).toContainText(srv.company);
-      await expect(page.getByTestId("prep-toc")).toContainText("Role and Logistics Cheat Sheet");
+      await expect(page.getByTestId("prep-toc")).toContainText("Role and logistics cheat sheet");
       await expect(page.getByTestId("prep-checklist-progress")).toHaveText("0/6 prep checks");
 
-      // Toggle first checklist item and verify persistence
-      await page.locator('[data-prep-check="review-jd"]').check();
-      await expect(page.getByTestId("prep-checklist-progress")).toHaveText("1/6 prep checks");
-
-      // Save personal notes with XSS payload and verify literal text rendering
+      // Typing unsaved notes then toggling a checklist item must preserve the unsaved draft
       const xssNote = "<script>window.__prepXss=1</script>Ask about team roadmap.";
       await page.getByTestId("prep-notes-input").fill(xssNote);
+      await page.locator('[data-prep-check="review-jd"]').check();
+      await expect(page.getByTestId("prep-checklist-progress")).toHaveText("1/6 prep checks");
+      await expect(page.getByTestId("prep-notes-input")).toHaveValue(xssNote);
+
+      // Save personal notes with XSS payload and verify literal text rendering
       await page.getByTestId("prep-save-notes").click();
       await expect(page.getByTestId("prep-banner")).toContainText("Personal prep notes saved.");
 

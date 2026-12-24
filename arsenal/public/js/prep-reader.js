@@ -14,6 +14,7 @@ let busy = false;
 let editingMarkdown = false;
 let notesDraft = "";
 let markdownDraft = "";
+let conflictDetected = false;
 
 const crumbEl = document.querySelector('[data-testid="prep-crumb"]');
 const actionsEl = document.querySelector('[data-testid="prep-top-actions"]');
@@ -31,19 +32,56 @@ function announce(msg) {
   if (liveEl) liveEl.textContent = msg;
 }
 
-/** @param {string} msg @param {"info" | "success" | "error"} [tone] */
-function showBanner(msg, tone = "info") {
+/**
+ * @param {string} msg
+ * @param {"info" | "success" | "error"} [tone]
+ * @param {boolean} [showReloadLatest]
+ */
+function showBanner(msg, tone = "info", showReloadLatest = false) {
   if (!(bannerEl instanceof HTMLElement)) return;
   bannerEl.hidden = false;
   bannerEl.className = tone === "info" ? "prep-banner" : `prep-banner ${tone}`;
-  bannerEl.textContent = msg;
+  bannerEl.replaceChildren();
+  const span = document.createElement("span");
+  span.textContent = msg;
+  bannerEl.appendChild(span);
+  if (showReloadLatest) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "prep-btn";
+    btn.textContent = "Load latest";
+    btn.setAttribute("data-testid", "prep-load-latest");
+    btn.addEventListener("click", () => void reloadLatestPreservingDrafts());
+    bannerEl.appendChild(btn);
+  }
   announce(msg);
 }
 
 function clearBanner() {
   if (!(bannerEl instanceof HTMLElement)) return;
   bannerEl.hidden = true;
-  bannerEl.textContent = "";
+  bannerEl.replaceChildren();
+  conflictDetected = false;
+}
+
+/** Captures a stable focus selector before re-rendering controls. */
+function captureFocusSelector() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return null;
+  const checkId = active.getAttribute("data-prep-check");
+  if (checkId) return `[data-prep-check="${CSS.escape(checkId)}"]`;
+  const testId = active.getAttribute("data-testid");
+  if (testId) return `[data-testid="${CSS.escape(testId)}"]`;
+  return null;
+}
+
+/** @param {string | null} selector */
+function restoreFocusSelector(selector) {
+  if (!selector) return;
+  const target = document.querySelector(selector);
+  if (target instanceof HTMLElement && !target.hasAttribute("disabled")) {
+    target.focus({ preventScroll: true });
+  }
 }
 
 /** @param {HTMLElement} parent @param {string} text */
@@ -164,8 +202,8 @@ function renderMarkdown(markdown) {
 
 /** @param {import("./prep-model.js").PrepPackDetail} pack */
 function renderTopBar(pack) {
-  document.title = `${pack.company} - Interview Prep Pack | Career Arsenal`;
-  if (crumbEl) crumbEl.textContent = `${pack.company} - ${pack.role}`;
+  document.title = `${pack.company} | Interview prep pack | Career Arsenal`;
+  if (crumbEl) crumbEl.textContent = `${pack.company} | ${pack.role}`;
   if (!actionsEl) return;
   actionsEl.replaceChildren();
 
@@ -179,20 +217,27 @@ function renderTopBar(pack) {
   const dlLink = document.createElement("a");
   dlLink.className = "prep-btn";
   dlLink.href = prepDownloadUrl(pack.applicationId);
-  dlLink.textContent = "Download Markdown";
+  dlLink.textContent = "Download markdown";
   dlLink.setAttribute("data-testid", "prep-download-link");
   actionsEl.appendChild(dlLink);
 
   const editBtn = document.createElement("button");
   editBtn.type = "button";
   editBtn.className = "prep-btn";
-  editBtn.textContent = editingMarkdown ? "Close editor" : "Edit Markdown";
+  editBtn.textContent = editingMarkdown ? "Close editor" : "Edit markdown";
   editBtn.disabled = busy || pack.version < 1;
   editBtn.setAttribute("data-testid", "prep-toggle-markdown");
   editBtn.addEventListener("click", () => {
     editingMarkdown = !editingMarkdown;
     if (editingMarkdown && currentPack) markdownDraft = currentPack.markdown;
-    if (currentPack) renderAll(currentPack);
+    if (currentPack) {
+      renderAll(
+        currentPack,
+        editingMarkdown
+          ? '[data-testid="prep-markdown-input"]'
+          : '[data-testid="prep-toggle-markdown"]',
+      );
+    }
   });
   actionsEl.appendChild(editBtn);
 
@@ -262,6 +307,7 @@ function renderWorkbench(pack) {
     const bChip = document.createElement("span");
     bChip.className = "prep-chip";
     bChip.textContent = `${pack.backupCount} ${pack.backupCount === 1 ? "backup" : "backups"}`;
+    bChip.title = "Previous copies are saved in data/prep-backups/";
     metaRow.appendChild(bChip);
   }
   for (const src of pack.sources) {
@@ -338,7 +384,7 @@ function renderWorkbench(pack) {
   notesCard.appendChild(notesActs);
   workbenchEl.appendChild(notesCard);
 
-  // Optional direct Markdown editor card
+  // Optional direct markdown editor card
   if (editingMarkdown) {
     const mdCard = document.createElement("div");
     mdCard.className = "prep-card";
@@ -346,7 +392,7 @@ function renderWorkbench(pack) {
     mdHead.className = "prep-card-head";
     const mdTitle = document.createElement("h2");
     mdTitle.className = "prep-card-title";
-    mdTitle.textContent = `Edit Markdown (${pack.fileRel})`;
+    mdTitle.textContent = "Edit pack markdown";
     mdHead.appendChild(mdTitle);
     mdCard.appendChild(mdHead);
 
@@ -354,7 +400,7 @@ function renderWorkbench(pack) {
     mdArea.className = "prep-textarea mono";
     mdArea.value = markdownDraft;
     mdArea.disabled = busy;
-    mdArea.setAttribute("aria-label", "Prep pack Markdown");
+    mdArea.setAttribute("aria-label", "Prep pack markdown");
     mdArea.setAttribute("data-testid", "prep-markdown-input");
     mdArea.addEventListener("input", () => {
       markdownDraft = mdArea.value;
@@ -369,12 +415,12 @@ function renderWorkbench(pack) {
     cancelBtn.textContent = "Cancel";
     cancelBtn.addEventListener("click", () => {
       editingMarkdown = false;
-      if (currentPack) renderAll(currentPack);
+      if (currentPack) renderAll(currentPack, '[data-testid="prep-toggle-markdown"]');
     });
     const saveMdBtn = document.createElement("button");
     saveMdBtn.type = "button";
     saveMdBtn.className = "prep-btn primary";
-    saveMdBtn.textContent = "Save Markdown";
+    saveMdBtn.textContent = "Save markdown";
     saveMdBtn.disabled = busy;
     saveMdBtn.setAttribute("data-testid", "prep-save-markdown");
     saveMdBtn.addEventListener("click", () => {
@@ -387,12 +433,17 @@ function renderWorkbench(pack) {
   }
 }
 
-/** @param {import("./prep-model.js").PrepPackDetail} pack */
-function renderAll(pack) {
+/**
+ * @param {import("./prep-model.js").PrepPackDetail} pack
+ * @param {string | null} [explicitFocus]
+ */
+function renderAll(pack, explicitFocus = null) {
+  const focusSelector = explicitFocus ?? captureFocusSelector();
   renderTopBar(pack);
   renderToc(pack);
   renderWorkbench(pack);
   renderMarkdown(pack.markdown);
+  restoreFocusSelector(focusSelector);
 }
 
 function renderNotBuilt() {
@@ -409,7 +460,7 @@ function renderNotBuilt() {
   const p = document.createElement("p");
   p.className = "prep-muted";
   p.textContent =
-    "Build a local Interview Prep Pack from your tracker row, scheduled interviews, archived job description, evaluation report, story bank, and saved answers.";
+    "Build a local interview prep pack from your tracker row, scheduled interviews, archived job description, evaluation report, story bank, and saved answers.";
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "prep-btn primary";
@@ -423,27 +474,18 @@ function renderNotBuilt() {
   packEl.appendChild(box);
 }
 
-/** @param {boolean} isRebuild */
-async function triggerBuild(isRebuild) {
+async function reloadLatestPreservingDrafts() {
   if (!applicationId || busy) return;
+  const notesDirty = currentPack !== null && notesDraft !== currentPack.customNotes;
+  const mdDirty = currentPack !== null && editingMarkdown && markdownDraft !== currentPack.markdown;
   busy = true;
-  clearBanner();
-  if (currentPack) renderAll(currentPack);
-  else renderNotBuilt();
-
   try {
-    const res = await fetch("/api/prep/build", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Dashboard": "1",
-      },
-      body: JSON.stringify({ applicationId, preserveNotes: true }),
+    const res = await fetch(`/api/prep/pack?applicationId=${encodeURIComponent(applicationId)}`, {
+      cache: "no-store",
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      const msg = data?.error?.message || "Could not build the prep pack.";
-      showBanner(msg, "error");
+      showBanner(data?.error?.message || "Could not reload the latest prep pack.", "error");
       return;
     }
     const parsed = parsePrepDetailResponse(data);
@@ -452,9 +494,61 @@ async function triggerBuild(isRebuild) {
       return;
     }
     currentPack = parsed;
-    notesDraft = parsed.customNotes;
-    markdownDraft = parsed.markdown;
-    editingMarkdown = false;
+    if (!notesDirty) notesDraft = parsed.customNotes;
+    if (!mdDirty) markdownDraft = parsed.markdown;
+    conflictDetected = false;
+    showBanner("Loaded the latest version. Your unsaved draft was preserved.", "success");
+  } catch {
+    showBanner("Network error while loading the latest version.", "error");
+  } finally {
+    busy = false;
+    if (currentPack) renderAll(currentPack);
+  }
+}
+
+/** @param {boolean} isRebuild */
+async function triggerBuild(isRebuild) {
+  if (!applicationId || busy) return;
+  const notesDirty = currentPack !== null && notesDraft !== currentPack.customNotes;
+  const mdDirty = currentPack !== null && editingMarkdown && markdownDraft !== currentPack.markdown;
+  const focusBefore = captureFocusSelector();
+  busy = true;
+  clearBanner();
+  if (currentPack) renderAll(currentPack, focusBefore);
+  else renderNotBuilt();
+
+  try {
+    const body = {
+      applicationId,
+      preserveNotes: true,
+      ...(currentPack !== null ? { expectedVersion: currentPack.version } : {}),
+    };
+    const res = await fetch("/api/prep/build", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Dashboard": "1",
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = data?.error?.message || "Could not build the prep pack.";
+      conflictDetected = res.status === 409;
+      showBanner(msg, "error", conflictDetected);
+      return;
+    }
+    const parsed = parsePrepDetailResponse(data);
+    if (!parsed) {
+      showBanner("Server returned an unexpected prep pack response.", "error");
+      return;
+    }
+    currentPack = parsed;
+    if (!notesDirty) notesDraft = parsed.customNotes;
+    if (!mdDirty) {
+      markdownDraft = parsed.markdown;
+      editingMarkdown = false;
+    }
     showBanner(
       isRebuild ? "Prep pack rebuilt and previous copy backed up." : "Prep pack built.",
       "success",
@@ -463,7 +557,7 @@ async function triggerBuild(isRebuild) {
     showBanner("Network error while building the prep pack.", "error");
   } finally {
     busy = false;
-    if (currentPack) renderAll(currentPack);
+    if (currentPack) renderAll(currentPack, focusBefore);
     else renderNotBuilt();
   }
 }
@@ -474,9 +568,10 @@ async function triggerBuild(isRebuild) {
  */
 async function patchPack(fields, successMessage) {
   if (!currentPack || busy) return;
+  const focusBefore = captureFocusSelector();
   busy = true;
   clearBanner();
-  renderAll(currentPack);
+  renderAll(currentPack, focusBefore);
 
   try {
     const res = await fetch("/api/prep/pack", {
@@ -494,7 +589,8 @@ async function patchPack(fields, successMessage) {
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const msg = data?.error?.message || "Could not save your prep pack changes.";
-      showBanner(msg, "error");
+      conflictDetected = res.status === 409;
+      showBanner(msg, "error", conflictDetected);
       return;
     }
     const parsed = parsePrepDetailResponse(data);
@@ -503,15 +599,22 @@ async function patchPack(fields, successMessage) {
       return;
     }
     currentPack = parsed;
-    notesDraft = parsed.customNotes;
-    markdownDraft = parsed.markdown;
-    if (fields.markdown !== undefined) editingMarkdown = false;
+    // Only reset the draft for the field that was actually submitted so unrelated drafts are preserved.
+    if (fields.customNotes !== undefined) notesDraft = parsed.customNotes;
+    if (fields.markdown !== undefined) {
+      markdownDraft = parsed.markdown;
+      editingMarkdown = false;
+    }
     showBanner(successMessage, "success");
   } catch {
     showBanner("Network error while saving changes.", "error");
   } finally {
     busy = false;
-    if (currentPack) renderAll(currentPack);
+    if (currentPack) {
+      const nextFocus =
+        fields.markdown !== undefined ? '[data-testid="prep-toggle-markdown"]' : focusBefore;
+      renderAll(currentPack, nextFocus);
+    }
   }
 }
 

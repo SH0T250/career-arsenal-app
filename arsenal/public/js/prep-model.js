@@ -263,7 +263,8 @@ export function parseMarkdownBlocks(markdown) {
   const lines = String(markdown).replace(/\r\n/g, "\n").split("\n");
   /** @type {Array<Record<string, unknown>>} */
   const blocks = [];
-  const usedIds = new Map();
+  /** @type {Set<string>} */
+  const emittedIds = new Set();
   /** @type {string[]} */
   let para = [];
   /** @type {{ ordered: boolean, items: Array<{ text: string, checked?: boolean }> } | null} */
@@ -313,9 +314,14 @@ export function parseMarkdownBlocks(markdown) {
       if (level === 2 || level === 3) {
         const cleanForId = text.replace(/\*\*([^*]+)\*\*/g, "$1").trim();
         const base = headingAnchor(cleanForId);
-        const count = usedIds.get(base) ?? 0;
-        usedIds.set(base, count + 1);
-        id = count === 0 ? base : `${base}-${count + 1}`;
+        if (!emittedIds.has(base)) {
+          id = base;
+        } else {
+          let suffix = 2;
+          while (emittedIds.has(`${base}-${suffix}`)) suffix += 1;
+          id = `${base}-${suffix}`;
+        }
+        emittedIds.add(id);
       }
       blocks.push({ type: "heading", level, id, text });
       continue;

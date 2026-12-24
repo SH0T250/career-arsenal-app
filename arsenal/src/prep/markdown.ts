@@ -14,12 +14,30 @@ export function headingSlug(text: string): string {
 }
 
 /**
- * Extracts h2 and h3 table-of-contents entries from markdown with deduplicated anchor ids.
+ * Allocates a unique heading anchor id across all already-emitted ids.
+ */
+export function allocateHeadingId(rawText: string, emitted: Set<string>): string {
+  const base = headingSlug(rawText);
+  if (!emitted.has(base)) {
+    emitted.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (emitted.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  const unique = `${base}-${suffix}`;
+  emitted.add(unique);
+  return unique;
+}
+
+/**
+ * Extracts h2 and h3 table-of-contents entries from markdown with unique anchor ids.
  */
 export function extractToc(markdown: string): PrepTocItem[] {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const toc: PrepTocItem[] = [];
-  const used = new Map<string, number>();
+  const emitted = new Set<string>();
   let inCodeFence = false;
 
   for (const line of lines) {
@@ -33,19 +51,13 @@ export function extractToc(markdown: string): PrepTocItem[] {
     const level = match[1]?.length === 2 ? 2 : 3;
     const rawText = (match[2] ?? "").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
     if (!rawText) continue;
-    const base = headingSlug(rawText);
-    const count = used.get(base) ?? 0;
-    used.set(base, count + 1);
-    const id = count === 0 ? base : `${base}-${count + 1}`;
+    const id = allocateHeadingId(rawText, emitted);
     toc.push({ level, id, text: rawText.slice(0, 200) });
   }
 
   return toc;
 }
 
-/**
- * Validates that a URL is strictly http or https, rejecting javascript:, data:, or malformed URLs.
- */
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -54,6 +66,9 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
+/**
+ * Validates that a URL is strictly http or https, rejecting javascript:, data:, or malformed URLs.
+ */
 export function safeExternalUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || hasControlChars(trimmed)) return null;
@@ -83,9 +98,9 @@ export function makePrepSlug(company: string, role: string, fallbackId: string):
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 72)
+    .slice(0, 64)
     .replace(/-+$/g, "");
-  if (raw.length >= 2) return raw;
+  if (raw.length >= 2 && raw !== "story-bank") return raw;
   const fallback = fallbackId
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")

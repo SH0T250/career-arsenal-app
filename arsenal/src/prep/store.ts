@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "../db/database.ts";
-import { buildPrepMarkdown } from "./builder.ts";
+import { buildPrepMarkdown, syncChecklistAndNotesInMarkdown } from "./builder.ts";
 import { extractToc, makePrepSlug } from "./markdown.ts";
 import {
   DEFAULT_CHECKLIST,
@@ -32,10 +32,12 @@ import {
 
 export const PREP_REL_DIR = "interview-prep";
 export const PREP_BACKUPS_REL_DIR = "data/prep-backups";
+const RESERVED_SLUGS = new Set(["story-bank"]);
 const MAX_LOCAL_SOURCE_BYTES = 256 * 1024;
 const MAX_BACKUPS_PER_SLUG = 10;
 const RETRY_DELAYS_MS = [15, 35, 75, 150] as const;
 const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+// shortcut: O_NOFOLLOW is 0 on Windows; lstat segment checks + realpath confinement narrow the local TOCTOU window.
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const NONBLOCK_FLAG = typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0;
 
@@ -117,7 +119,11 @@ interface PrepPackRow {
 
 function isInside(base: string, candidate: string): boolean {
   const rel = relative(base, candidate);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function resolveRealRoot(dataRoot: string): string {
@@ -172,6 +178,33 @@ function assertNoSymlinkSegments(root: string, relPath: string): string {
     throw new PrepStoreError(403, "path_outside_workspace", "Path escapes the workspace folder.");
   }
   return abs;
+}
+
+function hasNonEmptyConfinedFile(root: string, relPath: string): boolean {
+  let abs: string;
+  try {
+    abs = assertNoSymlinkSegments(root, relPath);
+  } catch {
+    return false;
+  }
+  let fd: number;
+  try {
+    fd = openSync(abs, constants.O_RDONLY | NOFOLLOW_FLAG | NONBLOCK_FLAG);
+  } catch {
+    return false;
+  }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() && st.size > 0 && st.size <= MAX_PREP_MARKDOWN_BYTES;
+  } catch {
+    return false;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function readConfinedUtf8(root: string, relPath: string, maxBytes: number): string | null {
@@ -354,18 +387,19 @@ function parseSources(raw: string): string[] {
   }
 }
 
+function backupFilesForSlug(root: string, slug: string): string[] {
+  const re = new RegExp(`^${escapeRegExp(slug)}-[0-9A-Za-z]{8,16}-[0-9a-f]{6}\\.md$`);
+  return safeListDir(root, PREP_BACKUPS_REL_DIR)
+    .filter((name) => re.test(name))
+    .sort();
+}
+
 function countBackupsForSlug(root: string, slug: string): number {
-  const prefix = `${slug}-`;
-  return safeListDir(root, PREP_BACKUPS_REL_DIR).filter(
-    (name) => name.startsWith(prefix) && name.endsWith(".md"),
-  ).length;
+  return backupFilesForSlug(root, slug).length;
 }
 
 function pruneBackups(root: string, slug: string): void {
-  const prefix = `${slug}-`;
-  const files = safeListDir(root, PREP_BACKUPS_REL_DIR)
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".md"))
-    .sort();
+  const files = backupFilesForSlug(root, slug);
   if (files.length <= MAX_BACKUPS_PER_SLUG) return;
   const toDelete = files.slice(0, files.length - MAX_BACKUPS_PER_SLUG);
   for (const name of toDelete) {
@@ -383,9 +417,8 @@ function extractProfileHighlights(profileYml: string | null): string[] {
   const highlights: string[] = [];
   const lines = profileYml.replace(/\r\n/g, "\n").split("\n");
   for (const line of lines) {
-    const trimmed = line.trim();
-    const match =
-      /^(target_roles|location|compensation_target|work_mode|seniority)\s*:\s*(.+)$/.exec(trimmed);
+    // Top-level keys only (avoid nested personal candidate.* fields)
+    const match = /^(target_roles|compensation_target|work_mode|seniority)\s*:\s*(.+)$/.exec(line);
     if (!match) continue;
     const key = match[1]?.replace(/_/g, " ") ?? "";
     const val = (match[2] ?? "").replace(/^["']|["']$/g, "").trim();
@@ -397,15 +430,24 @@ function extractProfileHighlights(profileYml: string | null): string[] {
   return highlights.slice(0, 6);
 }
 
-function findMatchingJd(root: string, slug: string, reportFile: string | null): string | null {
+function findMatchingJd(
+  root: string,
+  slug: string,
+  reportFile: string | null,
+  num: number,
+): string | null {
   const jdFiles = safeListDir(root, "jds").filter((name) => /\.(md|txt)$/i.test(name));
+  const pad = String(num).padStart(3, "0");
   const reportSlug = reportFile
     ? reportFile
+        .replace(/^.*[/\\]/, "")
         .replace(/^\d+-/, "")
         .replace(/\.(md|txt)$/i, "")
         .toLowerCase()
     : null;
+  const numPrefixed = jdFiles.find((name) => name.startsWith(`${pad}-`));
   const candidates = [
+    ...(numPrefixed ? [numPrefixed] : []),
     `${slug}.md`,
     `${slug}.txt`,
     ...(reportSlug ? [`${reportSlug}.md`, `${reportSlug}.txt`] : []),
@@ -431,25 +473,35 @@ function slugFromReportFile(reportFile: string | null): string | null {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 72);
-  return stem && PREP_SLUG_RE.test(stem) ? stem : null;
+    .slice(0, 64)
+    .replace(/-+$/g, "");
+  return stem && PREP_SLUG_RE.test(stem) && !RESERVED_SLUGS.has(stem) ? stem : null;
 }
 
-function chooseSlug(
+function chooseUniqueSlug(
   db: Database,
   app: ApplicationRow,
   existingRow: PrepPackRow | undefined,
 ): string {
-  if (existingRow && PREP_SLUG_RE.test(existingRow.slug)) {
+  if (existingRow && PREP_SLUG_RE.test(existingRow.slug) && !RESERVED_SLUGS.has(existingRow.slug)) {
     return existingRow.slug;
   }
-  const preferred =
-    slugFromReportFile(app.report_file) ?? makePrepSlug(app.company, app.role, app.id);
-  const taken = db
-    .prepare("SELECT application_id FROM prep_packs WHERE slug = ?")
-    .get(preferred) as { application_id: string } | undefined;
-  if (!taken || taken.application_id === app.id) return preferred;
-  return makePrepSlug(app.company, `${app.role}-row${app.num}`, app.id);
+  const base = slugFromReportFile(app.report_file) ?? makePrepSlug(app.company, app.role, app.id);
+  const isAvailable = (candidate: string): boolean => {
+    if (RESERVED_SLUGS.has(candidate) || !PREP_SLUG_RE.test(candidate)) return false;
+    const taken = db
+      .prepare("SELECT application_id FROM prep_packs WHERE slug = ?")
+      .get(candidate) as { application_id: string } | undefined;
+    return !taken || taken.application_id === app.id;
+  };
+  if (isAvailable(base)) return base;
+  const rowCandidate = `${base.slice(0, 64)}-row${app.num}`;
+  if (isAvailable(rowCandidate)) return rowCandidate;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${base.slice(0, 60)}-${suffix}`;
+    if (isAvailable(candidate)) return candidate;
+  }
+  return `pack-${randomBytes(4).toString("hex")}`;
 }
 
 export function createPrepStore(options: PrepStoreOptions): PrepStore {
@@ -498,24 +550,20 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       .get(applicationId) as PrepPackRow | undefined;
   }
 
-  function readExistingMarkdown(root: string, slug: string): string | null {
-    try {
-      return readConfinedUtf8(root, `${PREP_REL_DIR}/${slug}.md`, MAX_PREP_MARKDOWN_BYTES);
-    } catch {
-      return null;
-    }
+  function readExistingMarkdownStrict(root: string, slug: string): string | null {
+    return readConfinedUtf8(root, `${PREP_REL_DIR}/${slug}.md`, MAX_PREP_MARKDOWN_BYTES);
   }
 
   function toSummary(row: PrepPackRow, root: string): PrepPackSummary {
     const checklist = parseChecklist(row.checklist_json);
-    const md = readExistingMarkdown(root, row.slug);
+    const ready = hasNonEmptyConfinedFile(root, `${PREP_REL_DIR}/${row.slug}.md`);
     return {
       applicationId: row.application_id,
       slug: row.slug,
       company: row.company,
       role: row.role,
       fileRel: row.file_rel,
-      ready: md !== null && md.trim().length > 0,
+      ready,
       builtAt: row.built_at,
       updatedAt: row.updated_at,
       checklistDone: checklist.filter((item) => item.done).length,
@@ -537,14 +585,16 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       )
       .all() as unknown as PrepPackRow[];
     const byAppId = new Map<string, PrepPackSummary>();
+    const ownedSlugs = new Set<string>();
     for (const row of rows) {
+      ownedSlugs.add(row.slug);
       byAppId.set(row.application_id, toSummary(row, root));
     }
 
-    // Also surface any hand-written interview-prep/<slug>.md matching an application
+    // Surface unowned pre-existing interview-prep/<slug>.md matching an application
     const diskFiles = new Set(
       safeListDir(root, PREP_REL_DIR).filter(
-        (name) => name.endsWith(".md") && name !== "story-bank.md",
+        (name) => name.endsWith(".md") && !RESERVED_SLUGS.has(name.slice(0, -3)),
       ),
     );
     if (diskFiles.size > 0) {
@@ -559,16 +609,20 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         const candidates = [
           slugFromReportFile(app.report_file),
           makePrepSlug(app.company, app.role, app.id),
-        ].filter((s): s is string => Boolean(s));
+        ].filter(
+          (s): s is string =>
+            typeof s === "string" && s.length > 0 && !ownedSlugs.has(s) && !RESERVED_SLUGS.has(s),
+        );
         const matched = candidates.find((slug) => diskFiles.has(`${slug}.md`));
         if (!matched) continue;
+        ownedSlugs.add(matched);
         byAppId.set(app.id, {
           applicationId: app.id,
           slug: matched,
           company: app.company,
           role: app.role,
           fileRel: `${PREP_REL_DIR}/${matched}.md`,
-          ready: true,
+          ready: hasNonEmptyConfinedFile(root, `${PREP_REL_DIR}/${matched}.md`),
           builtAt: null,
           updatedAt: null,
           checklistDone: 0,
@@ -590,7 +644,12 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
     const row = loadPackRow(effectiveId);
 
     if (row) {
-      const markdown = readExistingMarkdown(root, row.slug) ?? "";
+      let markdown: string;
+      try {
+        markdown = readExistingMarkdownStrict(root, row.slug) ?? "";
+      } catch {
+        markdown = "";
+      }
       const checklist = parseChecklist(row.checklist_json);
       return {
         applicationId: row.application_id,
@@ -612,12 +671,25 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
     }
 
     if (!app) return null;
+    const ownedSlugs = new Set(
+      (db.prepare("SELECT slug FROM prep_packs").all() as Array<{ slug: string }>).map(
+        (r) => r.slug,
+      ),
+    );
     const candidates = [
       slugFromReportFile(app.report_file),
       makePrepSlug(app.company, app.role, app.id),
-    ].filter((s): s is string => Boolean(s));
+    ].filter(
+      (s): s is string =>
+        typeof s === "string" && s.length > 0 && !ownedSlugs.has(s) && !RESERVED_SLUGS.has(s),
+    );
     for (const slug of candidates) {
-      const markdown = readExistingMarkdown(root, slug);
+      let markdown: string | null;
+      try {
+        markdown = readExistingMarkdownStrict(root, slug);
+      } catch {
+        continue;
+      }
       if (markdown !== null) {
         return {
           applicationId: app.id,
@@ -642,7 +714,8 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
   }
 
   async function backupIfExists(root: string, slug: string, stamp: string): Promise<void> {
-    const existing = readExistingMarkdown(root, slug);
+    // Only ENOENT means absent; refuse overwrite if the existing file is unreadable/corrupt/oversized.
+    const existing = readExistingMarkdownStrict(root, slug);
     if (existing === null) return;
     const safeStamp = stamp.replace(/[^0-9A-Za-z]/g, "").slice(0, 16);
     const backupRel = `${PREP_BACKUPS_REL_DIR}/${slug}-${safeStamp}-${randomBytes(3).toString("hex")}.md`;
@@ -660,7 +733,16 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       }
 
       const existingRow = loadPackRow(app.id);
-      const slug = chooseSlug(db, app, existingRow);
+      const currentVersion = existingRow?.version ?? 0;
+      if (body.expectedVersion !== undefined && body.expectedVersion !== currentVersion) {
+        throw new PrepStoreError(
+          409,
+          "version_conflict",
+          "This prep pack changed in another tab. Load the latest version before rebuilding.",
+        );
+      }
+
+      const slug = chooseUniqueSlug(db, app, existingRow);
       const fileRel = `${PREP_REL_DIR}/${slug}.md`;
       const preserveNotes = body.preserveNotes !== false;
       const customNotes = preserveNotes && existingRow ? existingRow.custom_notes : "";
@@ -688,7 +770,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         )
         .all() as unknown as AnswerRow[];
 
-      const jdText = findMatchingJd(root, slug, app.report_file);
+      const jdText = findMatchingJd(root, slug, app.report_file, app.num);
       let storyBankText: string | null;
       try {
         storyBankText = readConfinedUtf8(
@@ -742,39 +824,73 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         builtAtIso: nowIso,
       });
 
+      const nextVersion = currentVersion + 1;
+      // Persist DB row first so slug/version conflicts abort before mutating workspace files.
+      try {
+        if (existingRow) {
+          const res = db
+            .prepare(
+              `UPDATE prep_packs
+               SET slug = ?, company = ?, role = ?, file_rel = ?, sources_json = ?,
+                   checklist_json = ?, custom_notes = ?, built_at = ?, updated_at = ?, version = ?
+               WHERE application_id = ? AND version = ?`,
+            )
+            .run(
+              slug,
+              app.company,
+              app.role,
+              fileRel,
+              JSON.stringify(built.sources),
+              JSON.stringify(checklist),
+              customNotes,
+              nowIso,
+              nowIso,
+              nextVersion,
+              app.id,
+              existingRow.version,
+            );
+          if (res.changes !== 1) {
+            throw new PrepStoreError(
+              409,
+              "version_conflict",
+              "This prep pack changed in another tab. Load the latest version before rebuilding.",
+            );
+          }
+        } else {
+          db.prepare(
+            `INSERT INTO prep_packs (
+               application_id, slug, company, role, file_rel, sources_json, checklist_json,
+               custom_notes, built_at, updated_at, version
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            app.id,
+            slug,
+            app.company,
+            app.role,
+            fileRel,
+            JSON.stringify(built.sources),
+            JSON.stringify(checklist),
+            customNotes,
+            nowIso,
+            nowIso,
+            nextVersion,
+          );
+        }
+      } catch (error) {
+        if (error instanceof PrepStoreError) throw error;
+        const msg = error instanceof Error ? error.message : "";
+        if (/UNIQUE/i.test(msg)) {
+          throw new PrepStoreError(
+            409,
+            "slug_conflict",
+            "Another prep pack already owns that filename. Try again.",
+          );
+        }
+        throw error;
+      }
+
       await backupIfExists(root, slug, nowIso);
       await atomicWriteConfined(root, fileRel, built.markdown, engineDir);
-
-      const nextVersion = (existingRow?.version ?? 0) + 1;
-      db.prepare(
-        `INSERT INTO prep_packs (
-           application_id, slug, company, role, file_rel, sources_json, checklist_json,
-           custom_notes, built_at, updated_at, version
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(application_id) DO UPDATE SET
-           slug = excluded.slug,
-           company = excluded.company,
-           role = excluded.role,
-           file_rel = excluded.file_rel,
-           sources_json = excluded.sources_json,
-           checklist_json = excluded.checklist_json,
-           custom_notes = excluded.custom_notes,
-           built_at = excluded.built_at,
-           updated_at = excluded.updated_at,
-           version = excluded.version`,
-      ).run(
-        app.id,
-        slug,
-        app.company,
-        app.role,
-        fileRel,
-        JSON.stringify(built.sources),
-        JSON.stringify(checklist),
-        customNotes,
-        nowIso,
-        nowIso,
-        nextVersion,
-      );
 
       const detail = getPack(app.id);
       if (!detail) {
@@ -798,7 +914,7 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         throw new PrepStoreError(
           409,
           "version_conflict",
-          "This prep pack changed in another tab. Reload to get the latest version.",
+          "This prep pack changed in another tab. Load the latest version to review and reapply.",
         );
       }
 
@@ -807,32 +923,58 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       const nextNotes = body.customNotes !== undefined ? body.customNotes : existing.custom_notes;
       const nowIso = now().toISOString();
 
+      let nextMarkdown: string | null = null;
+      let needsBackup = false;
       if (body.markdown !== undefined) {
-        const normalized = body.markdown.replace(/\r\n/g, "\n");
-        if (Buffer.byteLength(normalized, "utf8") > MAX_PREP_MARKDOWN_BYTES) {
+        nextMarkdown = body.markdown.replace(/\r\n/g, "\n");
+        if (Buffer.byteLength(nextMarkdown, "utf8") > MAX_PREP_MARKDOWN_BYTES) {
           throw new PrepStoreError(
             413,
             "markdown_too_large",
             `Prep pack exceeds the ${MAX_PREP_MARKDOWN_BYTES} byte limit.`,
           );
         }
-        await backupIfExists(root, existing.slug, nowIso);
-        await atomicWriteConfined(root, existing.file_rel, normalized, engineDir);
+        needsBackup = true;
+      } else {
+        const currentMd = readExistingMarkdownStrict(root, existing.slug);
+        if (currentMd !== null) {
+          const synced = syncChecklistAndNotesInMarkdown(currentMd, nextChecklist, nextNotes);
+          if (synced !== currentMd) {
+            nextMarkdown = synced;
+          }
+        }
       }
 
+      // Commit version-checked DB update first so a losing writer never overwrites disk.
       const nextVersion = existing.version + 1;
-      db.prepare(
-        `UPDATE prep_packs
-         SET checklist_json = ?, custom_notes = ?, updated_at = ?, version = ?
-         WHERE application_id = ? AND version = ?`,
-      ).run(
-        JSON.stringify(nextChecklist),
-        nextNotes,
-        nowIso,
-        nextVersion,
-        existing.application_id,
-        existing.version,
-      );
+      const res = db
+        .prepare(
+          `UPDATE prep_packs
+           SET checklist_json = ?, custom_notes = ?, updated_at = ?, version = ?
+           WHERE application_id = ? AND version = ?`,
+        )
+        .run(
+          JSON.stringify(nextChecklist),
+          nextNotes,
+          nowIso,
+          nextVersion,
+          existing.application_id,
+          existing.version,
+        );
+      if (res.changes !== 1) {
+        throw new PrepStoreError(
+          409,
+          "version_conflict",
+          "This prep pack changed in another tab. Load the latest version to review and reapply.",
+        );
+      }
+
+      if (nextMarkdown !== null) {
+        if (needsBackup) {
+          await backupIfExists(root, existing.slug, nowIso);
+        }
+        await atomicWriteConfined(root, existing.file_rel, nextMarkdown, engineDir);
+      }
 
       const detail = getPack(existing.application_id);
       if (!detail) {

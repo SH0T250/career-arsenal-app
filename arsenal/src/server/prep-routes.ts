@@ -15,7 +15,8 @@ import type { LiveHub } from "./events.ts";
 import { streamConfinedFile } from "./files.ts";
 
 const MAX_BUILD_BODY_BYTES = 8 * 1024;
-const MAX_PATCH_BODY_BYTES = MAX_PREP_MARKDOWN_BYTES + 32 * 1024;
+// Allow overhead for JSON string escaping so near-cap Markdown reaches the store's UTF-8 byte check.
+const MAX_PATCH_BODY_BYTES = MAX_PREP_MARKDOWN_BYTES * 2 + 32 * 1024;
 
 export interface PrepRoutesOptions {
   db: Database;

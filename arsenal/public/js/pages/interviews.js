@@ -610,7 +610,9 @@ export function mountInterviews(doc) {
     if (destroyed || buildingPrepAppId !== null) return;
     buildingPrepAppId = applicationId;
     setActionError("");
-    if (currentPayload) renderPayload(currentPayload, focusId, false);
+    const fallbackFocusId = focusId.replace(/^prep-open:/, "prep-build:");
+    if (currentPayload) renderPayload(currentPayload, fallbackFocusId, false);
+    let succeeded = false;
     try {
       const response = await fetch("/api/prep/build", {
         method: "POST",
@@ -627,13 +629,16 @@ export function mountInterviews(doc) {
         setActionError(err.message);
         return;
       }
+      succeeded = true;
       announce("Interview prep pack ready.");
       await loadData({ background: true, focusId });
     } catch {
       if (!destroyed) setActionError("Could not reach the local server to build the prep pack.");
     } finally {
       buildingPrepAppId = null;
-      if (!destroyed && currentPayload) renderPayload(currentPayload, focusId, false);
+      if (!destroyed && currentPayload) {
+        renderPayload(currentPayload, succeeded ? focusId : fallbackFocusId, false);
+      }
     }
   }
 
@@ -1149,8 +1154,10 @@ export function mountInterviews(doc) {
           signal: controller.signal,
           headers: { Accept: "application/json" },
         }).catch(() => null);
-        const stData = stRes && stRes.ok ? await stRes.json().catch(() => null) : null;
-        prepEnabled = stData?.prepReady === true;
+        if (stRes && stRes.ok) {
+          const stData = await stRes.json().catch(() => null);
+          prepEnabled = stData?.prepReady === true;
+        }
       }
       if (prepEnabled) {
         const prepResponse = await fetch("/api/prep", {

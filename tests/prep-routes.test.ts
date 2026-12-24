@@ -184,12 +184,20 @@ describe("prep HTTP routes", () => {
     });
     expect(staleRes.status).toBe(409);
 
+    // Whitespace-only markdown is rejected with 400
+    const blankMd = await fetch(`${base}/api/prep/pack`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Origin: base, "X-Dashboard": "1" },
+      body: JSON.stringify({ applicationId: "7", expectedVersion: 2, markdown: "   \n\t  " }),
+    });
+    expect(blankMd.status).toBe(400);
+
     // Download Markdown attachment
     const dlRes = await fetch(`${base}/api/prep/download?applicationId=7`);
     expect(dlRes.status).toBe(200);
     expect(dlRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
     expect(dlRes.headers.get("content-disposition")).toContain("attachment; filename=");
     expect(dlRes.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(await dlRes.text()).toContain("# Interview Prep Pack: Beacon Labs");
+    expect(await dlRes.text()).toContain("# Interview prep pack: Beacon Labs");
   });
 });

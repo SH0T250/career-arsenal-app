@@ -102,6 +102,7 @@ export const prepBuildBodySchema = z
   .object({
     applicationId: applicationIdSchema,
     preserveNotes: z.boolean().optional(),
+    expectedVersion: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -113,7 +114,10 @@ export const prepPatchBodySchema = z
     expectedVersion: z.number().int().min(1),
     checklist: z.array(prepChecklistItemSchema).max(MAX_CHECKLIST_ITEMS).optional(),
     customNotes: z.string().max(MAX_PREP_NOTES_LENGTH).optional(),
-    markdown: z.string().min(1, "Markdown cannot be empty.").optional(),
+    markdown: z
+      .string()
+      .refine((v) => v.trim().length > 0, "Markdown cannot be empty.")
+      .optional(),
   })
   .strict()
   .refine(

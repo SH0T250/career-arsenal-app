@@ -218,8 +218,11 @@ export function mountApplications(doc, options = {}) {
   let prepStatusMessage = null;
   /** @type {string | null} */
   let prepErrorMessage = null;
+  /** @type {string | null} */
+  let prepFeedbackAppId = null;
   /** @type {boolean | null} */
   let prepEnabled = null;
+  let prepLoadSeq = 0;
   /** @type {ApplicationsSummary} */
   let summary = { total: 0, byStatus: {}, active: 0, interviewing: 0, offers: 0 };
   /** @type {ApplicationListItem[]} */
@@ -1764,17 +1767,20 @@ export function mountApplications(doc, options = {}) {
   }
 
   async function loadPrepSummaries() {
+    const seq = ++prepLoadSeq;
     try {
       if (prepEnabled === null) {
         const stRes = await fetchFn("/api/status", { headers: { Accept: "application/json" } });
-        const stData = stRes.ok ? await stRes.json().catch(() => null) : null;
+        if (destroyed || seq !== prepLoadSeq || !stRes.ok) return;
+        const stData = await stRes.json().catch(() => null);
+        if (destroyed || seq !== prepLoadSeq) return;
         prepEnabled = stData?.prepReady === true;
       }
       if (!prepEnabled) return;
       const response = await fetchFn("/api/prep", { headers: { Accept: "application/json" } });
-      if (destroyed || !response.ok) return;
+      if (destroyed || seq !== prepLoadSeq || !response.ok) return;
       const raw = await response.json().catch(() => null);
-      if (destroyed) return;
+      if (destroyed || seq !== prepLoadSeq) return;
       prepByAppId = parsePrepSummaryMap(raw);
       if (detailItem !== null) renderDetail();
     } catch {
@@ -1786,6 +1792,7 @@ export function mountApplications(doc, options = {}) {
   async function buildPrepForRow(applicationId) {
     if (destroyed || buildingPrepAppId !== null) return;
     buildingPrepAppId = applicationId;
+    prepFeedbackAppId = applicationId;
     prepErrorMessage = null;
     prepStatusMessage = null;
     renderDetail();
@@ -2154,11 +2161,11 @@ export function mountApplications(doc, options = {}) {
         );
       }
 
-      if (prepErrorMessage) {
+      if (prepFeedbackAppId === item.id && prepErrorMessage) {
         const errP = el(doc, "p", "apps-edit-error", prepErrorMessage);
         errP.setAttribute("role", "alert");
         prepSection.append(errP);
-      } else if (prepStatusMessage) {
+      } else if (prepFeedbackAppId === item.id && prepStatusMessage) {
         const okP = el(doc, "p", "apps-prep-status", prepStatusMessage);
         okP.setAttribute("role", "status");
         prepSection.append(okP);
@@ -2187,7 +2194,7 @@ export function mountApplications(doc, options = {}) {
         const dlLink = doc.createElement("a");
         dlLink.href = prepDownloadUrl(item.id);
         dlLink.className = "apps-secondary-button apps-prep-link";
-        dlLink.textContent = "Download Markdown";
+        dlLink.textContent = "Download markdown";
         dlLink.setAttribute("data-testid", "apps-download-prep-pack");
         prepActs.append(dlLink);
       } else {

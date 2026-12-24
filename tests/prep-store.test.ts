@@ -158,11 +158,13 @@ describe("prep markdown helpers", () => {
       "```",
       "### Details",
       "### Details",
+      "### Details 2",
     ].join("\n");
     expect(extractToc(md)).toEqual([
       { level: 2, id: "overview", text: "Overview" },
       { level: 3, id: "details", text: "Details" },
       { level: 3, id: "details-2", text: "Details" },
+      { level: 3, id: "details-2-2", text: "Details 2" },
     ]);
   });
 
@@ -206,7 +208,7 @@ describe("buildPrepMarkdown", () => {
       builtAtIso: "2026-12-24T12:00:00.000Z",
     });
 
-    expect(built.markdown).toContain("# Interview Prep Pack: Northstar Systems");
+    expect(built.markdown).toContain("# Interview prep pack: Northstar Systems");
     expect(built.markdown).not.toContain("javascript:");
     expect(built.markdown).not.toContain("jane@example.com");
     expect(built.markdown).toContain("[email omitted]");
@@ -258,6 +260,14 @@ describe("createPrepStore", () => {
     expect(patched.version).toBe(2);
     expect(patched.checklist[0]?.done).toBe(true);
     expect(patched.customNotes).toBe("Ask about release cadence.");
+    // Checklist and notes sync immediately into the markdown file and download
+    expect(patched.markdown).toContain("- [x] Review job description");
+    expect(patched.markdown).toContain("Ask about release cadence.");
+
+    // Stale expectedVersion on rebuild returns 409
+    await expect(
+      store.buildPack({ applicationId: "42", expectedVersion: 1 }),
+    ).rejects.toMatchObject({ status: 409, code: "version_conflict" });
 
     // Stale version conflict
     await expect(

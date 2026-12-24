@@ -58,6 +58,14 @@ function cleanLine(text: string): string {
     .trim();
 }
 
+function escapeTableCell(text: string): string {
+  return cleanLine(text).replace(/\|/g, "\\|");
+}
+
+function formatMarkdownUrl(url: string): string {
+  return url.replace(/\)/g, "%29");
+}
+
 function formatOutcome(outcome: string): string {
   switch (outcome) {
     case "scheduled":
@@ -71,7 +79,7 @@ function formatOutcome(outcome: string): string {
     case "cancelled":
       return "Cancelled";
     default:
-      return outcome;
+      return "Logged";
   }
 }
 
@@ -97,7 +105,64 @@ function extractReportHighlights(reportText: string): string[] {
 }
 
 /**
- * Compiles a local-first Interview Prep Pack in Markdown from workspace data.
+ * Formats sections 7 (Prep checklist) and 8 (Personal prep notes) from committed state.
+ */
+export function renderDynamicPrepSections(
+  checklist: readonly PrepChecklistItem[],
+  customNotes: string,
+): { checklistSection: string; notesSection: string } {
+  const checklistLines = ["## 7. Prep checklist", ""];
+  for (const item of checklist) {
+    checklistLines.push(`- [${item.done ? "x" : " "}] ${cleanLine(item.label)}`);
+  }
+  const notesBody = customNotes.replace(/\r\n/g, "\n").trim();
+  const notesLines = [
+    "## 8. Personal prep notes",
+    "",
+    notesBody ||
+      "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.",
+  ];
+  return {
+    checklistSection: checklistLines.join("\n"),
+    notesSection: notesLines.join("\n"),
+  };
+}
+
+/**
+ * Updates sections 7 and 8 inside an existing markdown document while preserving
+ * all other user-edited sections.
+ */
+export function syncChecklistAndNotesInMarkdown(
+  markdown: string,
+  checklist: readonly PrepChecklistItem[],
+  customNotes: string,
+): string {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const { checklistSection, notesSection } = renderDynamicPrepSections(checklist, customNotes);
+
+  const replaceSection = (doc: string, headingRe: RegExp, replacement: string): string => {
+    const lines = doc.split("\n");
+    const start = lines.findIndex((line) => headingRe.test(line));
+    if (start === -1) return doc;
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i += 1) {
+      if (/^##\s+/.test(lines[i] ?? "")) {
+        end = i;
+        break;
+      }
+    }
+    const before = lines.slice(0, start);
+    const after = lines.slice(end);
+    return [...before, replacement, "", ...after].join("\n").replace(/\n{3,}/g, "\n\n");
+  };
+
+  let out = replaceSection(normalized, /^##\s+7\.\s+Prep [Cc]hecklist\s*$/, checklistSection);
+  out = replaceSection(out, /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/, notesSection);
+  return out.endsWith("\n") ? out : `${out}\n`;
+}
+
+/**
+ * Compiles a local-first Interview prep pack in Markdown from workspace data.
  * Requires no external API keys, credits, or network requests.
  */
 export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack {
@@ -110,24 +175,24 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
   const sections: string[] = [];
 
   // Title
-  sections.push(`# Interview Prep Pack: ${cleanLine(application.company)}`);
+  sections.push(`# Interview prep pack: ${cleanLine(application.company)}`);
   sections.push(`**Role:** ${cleanLine(application.role)}`);
-  sections.push(`**Prepared:** ${builtDate} | **Application:** #${application.num}`);
+  sections.push(`**Prepared:** ${builtDate}`);
   sections.push("");
 
-  // 1. Cheat Sheet & Role Snapshot
-  sections.push("## 1. Role and Logistics Cheat Sheet");
+  // 1. Cheat sheet & role snapshot
+  sections.push("## 1. Role and logistics cheat sheet");
   sections.push("");
   sections.push("| Field | Details |");
   sections.push("| --- | --- |");
-  sections.push(`| Company | ${cleanLine(application.company)} |`);
-  sections.push(`| Role | ${cleanLine(application.role)} |`);
-  sections.push(`| Location | ${cleanLine(application.location || "Not listed")} |`);
-  sections.push(`| Status | ${cleanLine(application.statusRaw || "Active")} |`);
-  sections.push(`| Score | ${cleanLine(application.scoreText || "Not scored")} |`);
-  sections.push(`| Applied date | ${cleanLine(application.appliedDate || "Not recorded")} |`);
+  sections.push(`| Company | ${escapeTableCell(application.company)} |`);
+  sections.push(`| Role | ${escapeTableCell(application.role)} |`);
+  sections.push(`| Location | ${escapeTableCell(application.location || "Not listed")} |`);
+  sections.push(`| Status | ${escapeTableCell(application.statusRaw || "Active")} |`);
+  sections.push(`| Score | ${escapeTableCell(application.scoreText || "Not scored")} |`);
+  sections.push(`| Applied date | ${escapeTableCell(application.appliedDate || "Not recorded")} |`);
   if (safePosting) {
-    sections.push(`| Posting | [Open job posting](${safePosting}) |`);
+    sections.push(`| Posting | [Open job posting](${formatMarkdownUrl(safePosting)}) |`);
   }
   sections.push("");
   if (application.notes.trim()) {
@@ -135,8 +200,8 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sections.push("");
   }
 
-  // 2. Interview Schedule & Plan
-  sections.push("## 2. Interview Plan and Schedule");
+  // 2. Interview schedule & plan
+  sections.push("## 2. Interview plan and schedule");
   sections.push("");
   if (interviews.length > 0) {
     sources.push("Interviews schedule");
@@ -152,7 +217,7 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
       }
       const safeMeet = iv.meetingUrl ? safeExternalUrl(iv.meetingUrl) : null;
       if (safeMeet) {
-        sections.push(`- **Meeting link:** [Join meeting](${safeMeet})`);
+        sections.push(`- **Meeting link:** [Join meeting](${formatMarkdownUrl(safeMeet)})`);
       }
       if (iv.notes.trim()) {
         sections.push(`- **Round notes:** ${cleanLine(redactContacts(iv.notes))}`);
@@ -166,8 +231,8 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sections.push("");
   }
 
-  // 3. Evaluation and Fit Highlights
-  sections.push("## 3. Evaluation and Fit Highlights");
+  // 3. Evaluation and fit highlights
+  sections.push("## 3. Evaluation and fit highlights");
   sections.push("");
   if (application.reportText && application.reportText.trim()) {
     sources.push("Evaluation report");
@@ -185,13 +250,13 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sources.push("Profile configuration");
     sections.push("### Target positioning");
     for (const item of profileHighlights) {
-      sections.push(`- ${cleanLine(item)}`);
+      sections.push(`- ${cleanLine(redactContacts(item))}`);
     }
     sections.push("");
   }
 
-  // 4. Job Description Snapshot
-  sections.push("## 4. Job Description Snapshot");
+  // 4. Job description snapshot
+  sections.push("## 4. Job description snapshot");
   sections.push("");
   if (jdText && jdText.trim()) {
     sources.push("Archived job description");
@@ -204,8 +269,8 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sections.push("");
   }
 
-  // 5. Story Bank and Saved Answers
-  sections.push("## 5. Story Bank and Saved Answers");
+  // 5. Story bank and saved answers
+  sections.push("## 5. Story bank and saved answers");
   sections.push("");
   if (storyBankText && storyBankText.trim()) {
     sources.push("Story bank");
@@ -217,9 +282,9 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sources.push("Answer bank");
     sections.push("### Relevant saved answers");
     for (const entry of answers.slice(0, 6)) {
-      const topicPrefix = entry.topic ? `[${cleanLine(entry.topic)}] ` : "";
+      const topicPrefix = entry.topic ? `[${cleanLine(redactContacts(entry.topic))}] ` : "";
       sections.push(
-        `- **${topicPrefix}${cleanLine(entry.question)}**: ${cleanLine(redactContacts(entry.answer))}`,
+        `- **${topicPrefix}${cleanLine(redactContacts(entry.question))}**: ${cleanLine(redactContacts(entry.answer))}`,
       );
     }
     sections.push("");
@@ -231,8 +296,8 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
     sections.push("");
   }
 
-  // 6. Likely Questions and Questions to Ask
-  sections.push("## 6. Likely Questions and Questions to Ask");
+  // 6. Likely questions and questions to ask
+  sections.push("## 6. Likely questions and questions to ask");
   sections.push("");
   sections.push("### High-probability prompts");
   sections.push(
@@ -257,24 +322,14 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
   sections.push("- What does the rest of the interview process and timeline look like from here?");
   sections.push("");
 
-  // 7. Prep Checklist
-  sections.push("## 7. Prep Checklist");
+  // 7 & 8. Dynamic checklist + notes
+  const { checklistSection, notesSection } = renderDynamicPrepSections(
+    checklist,
+    input.customNotes,
+  );
+  sections.push(checklistSection);
   sections.push("");
-  for (const item of checklist) {
-    sections.push(`- [${item.done ? "x" : " "}] ${cleanLine(item.label)}`);
-  }
-  sections.push("");
-
-  // 8. Personal Prep Notes
-  sections.push("## 8. Personal Prep Notes");
-  sections.push("");
-  if (input.customNotes.trim()) {
-    sections.push(input.customNotes.replace(/\r\n/g, "\n").trim());
-  } else {
-    sections.push(
-      "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.",
-    );
-  }
+  sections.push(notesSection);
   sections.push("");
 
   return {
