@@ -8,6 +8,7 @@
  */
 
 import { mountActionQueue } from "./action-queue.js";
+import { mountEditMode } from "./edit-mode.js";
 import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
@@ -199,6 +200,9 @@ async function refreshAnswersBadge() {
     const data = await res.json();
     if (typeof data?.answersOpenCount === "number") {
       setAnswersBadge(data.answersOpenCount);
+    }
+    if (data?.editReady === true) {
+      editMode.enableLayoutSync();
     }
   } catch {
     // Ignore transient errors on background badge refresh.
@@ -568,6 +572,7 @@ let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
   actionQueue.onRefresh();
+  editMode.onRefresh();
   if (activePage?.id !== "answers") void refreshAnswersBadge();
   // Pages that opt into in-place refresh update their data without tearing down
   // inputs, scroll position, or keyboard focus.
@@ -598,6 +603,11 @@ syncAccentFromStorage();
 buildNav();
 const actionQueue = mountActionQueue(document, { initialPage: DEFAULT_PAGE });
 actionQueueHost.replaceChildren(actionQueue.element);
+const editMode = mountEditMode(document, {
+  onMutate: () => {
+    window.dispatchEvent(new Event(LIVE_REFRESH_EVENT));
+  },
+});
 startLiveUpdates({
   statusEl: liveStatus,
   labelEl: liveStatusLabel,

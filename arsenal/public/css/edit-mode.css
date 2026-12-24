@@ -1,0 +1,634 @@
+/*
+ * Edit mode drawer (walkthrough PR 20): topbar toggle button, dashed outlines
+ * on editable War Room panels and tool rows, and the resizable left slide-out
+ * drawer. Uses only tokens.css custom properties and discrete data attributes
+ * so there are zero inline styles under strict CSP.
+ */
+
+:root {
+  --ed-w: 440px;
+  --ed-left: calc(var(--rail-width) + 8px);
+}
+
+html[data-ed-w="340"] {
+  --ed-w: 340px;
+}
+html[data-ed-w="360"] {
+  --ed-w: 360px;
+}
+html[data-ed-w="380"] {
+  --ed-w: 380px;
+}
+html[data-ed-w="400"] {
+  --ed-w: 400px;
+}
+html[data-ed-w="420"] {
+  --ed-w: 420px;
+}
+html[data-ed-w="440"] {
+  --ed-w: 440px;
+}
+html[data-ed-w="460"] {
+  --ed-w: 460px;
+}
+html[data-ed-w="480"] {
+  --ed-w: 480px;
+}
+html[data-ed-w="500"] {
+  --ed-w: 500px;
+}
+html[data-ed-w="520"] {
+  --ed-w: 520px;
+}
+html[data-ed-w="540"] {
+  --ed-w: 540px;
+}
+html[data-ed-w="560"] {
+  --ed-w: 560px;
+}
+html[data-ed-w="580"] {
+  --ed-w: 580px;
+}
+html[data-ed-w="600"] {
+  --ed-w: 600px;
+}
+html[data-ed-w="620"] {
+  --ed-w: 620px;
+}
+html[data-ed-w="640"] {
+  --ed-w: 640px;
+}
+html[data-ed-w="660"] {
+  --ed-w: 660px;
+}
+html[data-ed-w="680"] {
+  --ed-w: 680px;
+}
+html[data-ed-w="700"] {
+  --ed-w: 700px;
+}
+html[data-ed-w="720"] {
+  --ed-w: 720px;
+}
+html[data-ed-w="740"] {
+  --ed-w: 740px;
+}
+html[data-ed-w="760"] {
+  --ed-w: 760px;
+}
+html[data-ed-w="780"] {
+  --ed-w: 780px;
+}
+html[data-ed-w="800"] {
+  --ed-w: 800px;
+}
+html[data-ed-w="820"] {
+  --ed-w: 820px;
+}
+html[data-ed-w="840"] {
+  --ed-w: 840px;
+}
+html[data-ed-w="860"] {
+  --ed-w: 860px;
+}
+html[data-ed-w="880"] {
+  --ed-w: 880px;
+}
+html[data-ed-w="900"] {
+  --ed-w: 900px;
+}
+html[data-ed-w="920"] {
+  --ed-w: 920px;
+}
+html[data-ed-w="940"] {
+  --ed-w: 940px;
+}
+html[data-ed-w="960"] {
+  --ed-w: 960px;
+}
+
+/* Topbar pencil toggle button, matching the live dashboard pill style. */
+.ed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 13px 0 10px;
+  flex: none;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.ed-toggle svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ed-toggle:hover {
+  border-color: var(--accent);
+}
+
+.ed-toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Visibility and ordering helpers (zero inline styles). */
+.ed-off {
+  display: none !important;
+}
+
+.edit-only {
+  display: none !important;
+}
+
+html[data-edit="on"] .edit-only {
+  display: inline-flex !important;
+}
+
+[data-ed-order="0"] {
+  order: 0;
+}
+
+[data-ed-order="1"] {
+  order: 1;
+}
+
+[data-ed-order="2"] {
+  order: 2;
+}
+
+[data-ed-order="3"] {
+  order: 3;
+}
+
+/* While editing, hidden panels reappear as faded outlines so they can be turned back on. */
+html[data-edit="on"] .ed-off {
+  display: block !important;
+  opacity: 0.38;
+}
+
+/* Keep each hidden panel's own layout while it is shown faded for editing. */
+html[data-edit="on"] .ov-kpi-grid.ed-off {
+  display: grid !important;
+}
+
+html[data-edit="on"] .ov-header.ed-off {
+  display: flex !important;
+}
+
+html[data-edit="on"] [data-ed-panel] {
+  outline: 1px dashed var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-md);
+}
+
+html[data-edit="on"] [data-ed-panel] .ov-panel-head,
+html[data-edit="on"] .ov-header[data-ed-panel="hero"],
+html[data-edit="on"] [data-ed-panel="kpis"] {
+  cursor: pointer;
+}
+
+html[data-edit="on"] [data-tl-id] {
+  outline: 1px dashed var(--accent);
+  outline-offset: 2px;
+  cursor: pointer;
+}
+
+/* Make room on the left when the drawer is open on desktop. */
+html[data-edit="on"] .content {
+  padding-left: calc(var(--ed-w, 440px) + 28px);
+  transition: padding-left 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* Left slide-out drawer. */
+.ed-panel-drawer {
+  position: fixed;
+  z-index: 60;
+  top: calc(var(--topbar-height) + 4px);
+  left: var(--ed-left);
+  right: auto;
+  bottom: 14px;
+  width: min(var(--ed-w, 440px), 85vw);
+  max-width: calc(100vw - var(--ed-left) - 10px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 30px 60px -28px rgb(0 0 0 / 85%);
+  color: var(--ink);
+  transform: translateX(calc(-100% - var(--ed-left) - 16px));
+  visibility: hidden;
+  transition:
+    transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s linear 0.24s;
+}
+
+.ed-panel-drawer[hidden] {
+  display: flex !important;
+  pointer-events: none;
+}
+
+html[data-edit="on"] .ed-panel-drawer {
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s;
+}
+
+.ed-panel-drawer.ed-resizing {
+  transition: none;
+  user-select: none;
+}
+
+html.ed-resizing,
+html.ed-resizing * {
+  cursor: ew-resize !important;
+  user-select: none !important;
+}
+
+/* Right-edge drag/keyboard resize handle. */
+.ed-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  z-index: 2;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+}
+
+.ed-resize::after {
+  content: "";
+  width: 3px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  transition:
+    background-color 0.14s ease,
+    height 0.14s ease;
+}
+
+.ed-resize:hover::after,
+.ed-resize:focus-visible::after,
+.ed-panel-drawer.ed-resizing .ed-resize::after {
+  background: var(--accent);
+  height: 52px;
+}
+
+.ed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 14px 20px 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ed-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ed-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 20px 10px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+
+.ed-tab {
+  min-height: 32px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ed-tab:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.ed-tab[aria-selected="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ed-notice {
+  margin: 10px 20px 0 18px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 0.8125rem;
+}
+
+.ed-notice[data-tone="ok"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.ed-notice[data-tone="error"] {
+  border-color: #ff6b81;
+  background: rgb(255 107 129 / 14%);
+  color: var(--ink);
+}
+
+.ed-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 22px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ed-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84375rem;
+  line-height: 1.45;
+}
+
+.ed-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ed-group-h {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.ed-panel-card,
+.ed-tool-card,
+.ed-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+
+.ed-panel-card.faded,
+.ed-tool-card.faded {
+  opacity: 0.65;
+}
+
+.ed-panel-name,
+.ed-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ed-panel-name b,
+.ed-tool-head b {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.ed-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.ed-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--faint);
+}
+
+.ed-dot.green {
+  background: #2ee59d;
+}
+
+.ed-dot.yellow {
+  background: #f2b84b;
+}
+
+.ed-dot.red {
+  background: #ff6b81;
+}
+
+.ed-inline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ed-inline input,
+.ed-form input,
+.ed-form select,
+.ed-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+}
+
+.ed-form textarea {
+  resize: vertical;
+  min-height: 60px;
+}
+
+.ed-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.ed-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ed-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ed-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.ed-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ed-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.ed-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.ed-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--faint);
+  line-height: 1.4;
+}
+
+.ed-hist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ed-hist li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  font-size: 0.84375rem;
+}
+
+.ed-hist li.undone {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.ed-hist small {
+  color: var(--faint);
+  font-size: 0.75rem;
+}
+
+.ed-none {
+  color: var(--faint);
+  font-size: 0.84375rem;
+}
+
+.ed-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 20px 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+
+.ed-foot small {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Mobile and narrow screens: full-width sheet above bottom dock, zero overflow. */
+@media (max-width: 960px) {
+  html[data-edit="on"] .content {
+    padding-left: var(--space-4);
+  }
+
+  .ed-panel-drawer {
+    top: 12px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: calc(100vw - 16px);
+    bottom: calc(var(--dock-height) + 8px);
+    transform: translateX(calc(-100% - 24px));
+  }
+
+  .ed-resize {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed-panel-drawer,
+  html[data-edit="on"] .content,
+  .ed-toggle,
+  .ed-resize::after {
+    transition: none;
+  }
+}
