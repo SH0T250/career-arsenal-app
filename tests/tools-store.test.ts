@@ -208,6 +208,9 @@ describe("tools pure mappers", () => {
     expect(sanitizeDiagnostic("normal text with basic checks")).toBe(
       "normal text with basic checks",
     );
+    expect(sanitizeDiagnostic('Authorization: "abc123token"')).not.toContain("abc123token");
+    expect(sanitizeDiagnostic("Authorization: 'abc123token'")).not.toContain("abc123token");
+    expect(sanitizeDiagnostic("Bearer abc")).toBe("Bearer [redacted]");
     const items = readConnectorItems({
       items: [{ name: "Gmail", status: "red", reason: "Authorization: Bearer abcdef123456" }],
     });
@@ -217,6 +220,12 @@ describe("tools pure mappers", () => {
   it("requires a real tracker table and a YAML mapping for targeting", () => {
     expect(hasTrackerTable("| just one line |\n")).toBe(false);
     expect(hasTrackerTable("| # | Date | Company |\n")).toBe(false);
+    expect(hasTrackerTable("| Fruit | Count |\n|---|---|\n| Apple | 3 |\n")).toBe(false);
+    expect(
+      hasTrackerTable(
+        "```\n| # | Date | Company | Role | Score | Status |\n|---|---|---|---|---|---|\n```\n",
+      ),
+    ).toBe(false);
     expect(
       hasTrackerTable(
         "| # | Date | Company | Role | Score | Status |\n|---|---|---|---|---|---|\n",
@@ -230,6 +239,10 @@ describe("tools pure mappers", () => {
 
     expect(
       mapTargetingStatus({ kind: "ok", text: "- a\n- b\n", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("yellow");
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "!!timestamp 2026-12-23\n", mtimeMs: nowMs }, nowIso)
+        .status,
     ).toBe("yellow");
     expect(
       mapTargetingStatus({ kind: "ok", text: "portals:\n  - name: Acme\n", mtimeMs: nowMs }, nowIso)
@@ -366,6 +379,28 @@ describe("createToolsStore", () => {
     expect(tools.find((t) => t.id === "scan")?.status).not.toBe("red");
     expect(tools.find((t) => t.id === "scan")?.reason).toContain("1 of 1 board OK");
     expect(tools.find((t) => t.id === "ai-sort")?.status).toBe("red");
+  });
+
+  it("reads the recent tail of an oversized scan ledger like the Scans page", () => {
+    const { dataRoot, db } = makeTempWorkspace();
+    const lines = ["checked_at\tportal\tstatus"];
+    const filler = "x".repeat(200);
+    for (let i = 0; i < 45000; i += 1) {
+      lines.push(`2026-12-01T00:00:00.000Z\tOld Board ${i} ${filler}\treachable`);
+    }
+    lines.push("2026-12-23T17:30:00.000Z\tNorthwind Grid\treachable", "");
+    const text = lines.join("\n");
+    expect(Buffer.byteLength(text)).toBeGreaterThan(8 * 1024 * 1024);
+    writeFileSync(join(dataRoot, "data", "portal-health.tsv"), text, "utf8");
+    const store = createToolsStore({
+      dataRoot,
+      repoRoot: process.cwd(),
+      db,
+      now: () => Date.parse("2026-12-23T18:00:00.000Z"),
+    });
+    const scan = store.view().tools.find((t) => t.id === "scan");
+    expect(scan?.reason).not.toContain("No scan ledger yet");
+    expect(scan?.status).not.toBe("gray");
   });
 
   it("refuses writes inside engineDir even when engineDir option is omitted", async () => {

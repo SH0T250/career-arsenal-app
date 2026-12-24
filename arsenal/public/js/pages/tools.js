@@ -219,6 +219,12 @@ export function mountTools(doc) {
   // Bumped when a recheck starts and when it finishes, so a GET that was in
   // flight across a recheck can never overwrite the newer recheck result.
   let mutationSeq = 0;
+  let redrawDisplacedFocus = false;
+  let userActedDuringCheck = false;
+
+  const onUserFocusAction = () => {
+    if (pending.size > 0) userActedDuringCheck = true;
+  };
 
   /** @param {number} mutationAtStart */
   function isStaleRead(mutationAtStart) {
@@ -236,7 +242,13 @@ export function mountTools(doc) {
     if (active instanceof HTMLElement && section.contains(active)) {
       return captureFocusKey(doc, section);
     }
-    if (!active || active === doc.body || active === doc.documentElement) return initiatingKey;
+    if (
+      (!active || active === doc.body || active === doc.documentElement) &&
+      redrawDisplacedFocus &&
+      !userActedDuringCheck
+    ) {
+      return initiatingKey;
+    }
     return null;
   }
   /** @type {number | null} */
@@ -378,7 +390,7 @@ export function mountTools(doc) {
 
     // 6. Action cell
     const tdAct = el(doc, "td", "tl-col-act");
-    const busy = running || item.checking || pending.has(item.id) || pending.has("all");
+    const busy = running || item.checking || pending.size > 0;
     const actionLabel = item.connector ? "Reload" : "Recheck";
     const recheckBtn = el(
       doc,
@@ -407,7 +419,7 @@ export function mountTools(doc) {
     const focusKey = explicitFocusKey ?? captureFocusKey(doc, section);
     syncFilterButtons();
     if (!currentData) {
-      recheckAllBtn.disabled = pending.has("all");
+      recheckAllBtn.disabled = pending.size > 0;
       recheckAllBtn.textContent = recheckAllBtn.disabled ? "Checking..." : "Recheck all";
       return;
     }
@@ -415,7 +427,7 @@ export function mountTools(doc) {
     const data = currentData;
     ensureRefreshTimer(data.nextRefreshMinutes);
 
-    const allBusy = data.running || pending.has("all");
+    const allBusy = data.running || pending.size > 0;
     recheckAllBtn.disabled = allBusy;
     recheckAllBtn.textContent = allBusy ? "Checking..." : "Recheck all";
 
@@ -479,18 +491,28 @@ export function mountTools(doc) {
       if (notice.dataset.kind === "error") setNotice("", "none");
       render();
     } catch {
-      if (destroyed || seq !== requestSeq) return;
+      if (destroyed || seq !== requestSeq || isStaleRead(mutationAtStart)) return;
       setNotice("Could not reach the local server for tool status.", "error");
     }
   }
 
   /** @param {string} id */
   async function runRecheck(id) {
-    if (pending.has(id) || pending.has("all")) return;
+    // Serialize rechecks so overlapping requests can never apply an older snapshot.
+    if (pending.size > 0) return;
     const initiatingKey = id === "all" ? "id:tlAll" : `re:${id}`;
+    const focusBefore = doc.activeElement;
+    // Record containment before the redraw, which detaches the old button node.
+    const focusBeforeInPage = focusBefore instanceof HTMLElement && section.contains(focusBefore);
     mutationSeq += 1;
     pending.add(id);
+    userActedDuringCheck = false;
     render();
+    // True only when this redraw itself dropped focus from the initiating button.
+    redrawDisplacedFocus =
+      focusBeforeInPage &&
+      captureFocusKey(doc, section) === null &&
+      (doc.activeElement === doc.body || doc.activeElement === null);
     try {
       const response = await fetch("/api/tools/recheck", {
         method: "POST",
@@ -528,7 +550,13 @@ export function mountTools(doc) {
     } finally {
       pending.delete(id);
       mutationSeq += 1;
-      if (!destroyed) render(focusKeyAfterRecheck(initiatingKey));
+      if (!destroyed) {
+        const needsLoad = currentData === null;
+        render(focusKeyAfterRecheck(initiatingKey));
+        // The first load may have been discarded because this recheck started
+        // first; if the recheck failed, load the status now instead of waiting.
+        if (needsLoad) void loadTools();
+      }
     }
   }
 
@@ -566,6 +594,9 @@ export function mountTools(doc) {
   };
 
   section.addEventListener("click", onSectionClick);
+  doc.addEventListener("focusin", onUserFocusAction, true);
+  doc.addEventListener("pointerdown", onUserFocusAction, true);
+  doc.addEventListener("keydown", onUserFocusAction, true);
   syncFilterButtons();
   void loadTools();
 
@@ -582,6 +613,9 @@ export function mountTools(doc) {
         refreshTimer = null;
       }
       section.removeEventListener("click", onSectionClick);
+      doc.removeEventListener("focusin", onUserFocusAction, true);
+      doc.removeEventListener("pointerdown", onUserFocusAction, true);
+      doc.removeEventListener("keydown", onUserFocusAction, true);
     },
   };
 }
