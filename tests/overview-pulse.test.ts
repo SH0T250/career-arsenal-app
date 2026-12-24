@@ -21,8 +21,13 @@ const engineDir = resolve(repoRoot, "engine");
 const demoDir = resolve(repoRoot, "demo");
 const staticDir = resolve(repoRoot, "arsenal", "public");
 
-const NOW = new Date("2026-12-24T18:00:00.000Z");
+// Local noon keeps calendar-day assertions stable in every host time zone.
+const NOW = new Date(2026, 11, 24, 12, 0, 0);
 const now = (): Date => NOW;
+const HOUR_MS = 3_600_000;
+function hoursFromNow(hours: number): string {
+  return new Date(NOW.getTime() + hours * HOUR_MS).toISOString();
+}
 
 const created: string[] = [];
 const opened: Database[] = [];
@@ -113,7 +118,7 @@ describe("overview pulse: system status lights", () => {
   it("marks a recent completed scan ok, an old scan stale, and a failed run warn", () => {
     const db = memoryDb();
     const dir = tempDir("arsenal-pulse-scan-");
-    writeScanRuns(dir, [["2026-12-24T12:00:00.000Z", "completed"]]);
+    writeScanRuns(dir, [[hoursFromNow(-6), "completed"]]);
     let pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("ok");
     expect(pulse.scan.ageHours).toBeCloseTo(6, 1);
@@ -122,7 +127,7 @@ describe("overview pulse: system status lights", () => {
     pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("stale");
 
-    writeScanRuns(dir, [["2026-12-24T12:00:00.000Z", "failed"]]);
+    writeScanRuns(dir, [[hoursFromNow(-6), "failed"]]);
     pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
     expect(pulse.scan.state).toBe("warn");
     expect(pulse.scan.status).toBe("failed");
@@ -132,7 +137,7 @@ describe("overview pulse: system status lights", () => {
     const db = memoryDb();
     const dir = tempDir("arsenal-pulse-order-");
     writeScanRuns(dir, [
-      ["2026-12-24T15:00:00.000Z", "completed"],
+      [hoursFromNow(-3), "completed"],
       ["2026-12-01T09:00:00-06:00", "completed"],
     ]);
     const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
@@ -146,7 +151,7 @@ describe("overview pulse: system status lights", () => {
     expect(buildOverviewPulse(db, [], { now, dataRoot: dir }).scan.state).toBe("idle");
 
     const outside = tempDir("arsenal-pulse-outside-");
-    writeScanRuns(outside, [["2026-12-24T12:00:00.000Z", "completed"]]);
+    writeScanRuns(outside, [[hoursFromNow(-6), "completed"]]);
     try {
       symlinkSync(join(outside, "data", "scan-runs.tsv"), join(dir, "data", "scan-runs.tsv"));
     } catch (error) {
@@ -205,7 +210,7 @@ describe("overview pulse: system status lights", () => {
 it("treats future and impossible timestamps as warnings, not healthy", () => {
   const db = memoryDb();
   const dir = tempDir("arsenal-pulse-future-");
-  writeScanRuns(dir, [["2026-12-25T12:00:00.000Z", "completed"]]);
+  writeScanRuns(dir, [[hoursFromNow(1 / 60), "completed"]]);
   let pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
   expect(pulse.scan.state).toBe("warn");
   expect(pulse.scan.ageHours).toBeNull();
@@ -216,6 +221,86 @@ it("treats future and impossible timestamps as warnings, not healthy", () => {
   pulse = buildOverviewPulse(db, [], { now });
   expect(pulse.mail.state).toBe("warn");
   expect(pulse.mail.ageHours).toBeNull();
+});
+
+describe("overview pulse: round 3 regressions", () => {
+  it("warns when the newest scan log row has an impossible timestamp", () => {
+    const db = memoryDb();
+    const dir = tempDir("arsenal-pulse-badscan-");
+    writeScanRuns(dir, [
+      [hoursFromNow(-2), "completed"],
+      ["2026-02-30T12:00:00.000Z", "completed"],
+    ]);
+    const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+    expect(pulse.scan.state).toBe("warn");
+    expect(pulse.scan.ageHours).toBeNull();
+  });
+
+  it("warns when the only scan log row has an impossible timestamp", () => {
+    const db = memoryDb();
+    const dir = tempDir("arsenal-pulse-onlybad-");
+    writeScanRuns(dir, [["2026-02-30T12:00:00.000Z", "completed"]]);
+    const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+    expect(pulse.scan.state).toBe("warn");
+    expect(pulse.scan.ageHours).toBeNull();
+  });
+
+  it("treats a loose impossible sweep date as a warning", () => {
+    const db = memoryDb();
+    db.prepare(
+      "INSERT INTO main.email_sweep_meta (id, version, scanned_at, labels_json, notes, updated_at) VALUES (1, 1, ?, '{}', '', ?)",
+    ).run("Feb 30, 2026", NOW.toISOString());
+    const pulse = buildOverviewPulse(db, [], { now });
+    expect(pulse.mail.state).toBe("warn");
+    expect(pulse.mail.ageHours).toBeNull();
+  });
+
+  it("keeps pending Ready packets visible when career costs cannot be read", () => {
+    const db = memoryDb();
+    createReadyPacket(
+      db,
+      {
+        company: "Northwind Labs",
+        role: "Platform Engineer",
+        location: "Remote",
+        pay: "",
+        fit: 4.4,
+        reason: "",
+        applyUrl: "",
+        applyLabel: "Apply",
+        resume: "",
+        cover: "",
+        noCoverNote: "",
+        notes: [],
+        defaultDecision: "",
+      } as Parameters<typeof createReadyPacket>[1],
+      { now },
+    );
+    db.exec("DROP TABLE main.ready_career_costs");
+    const pulse = buildOverviewPulse(db, [], { now });
+    expect(pulse.ready.pending).toBe(1);
+    expect(pulse.ready.state).toBe("warn");
+  });
+
+  it("asks for a check instead of an all clear when Ready packets cannot be read", () => {
+    const db = memoryDb();
+    db.exec("DROP TABLE main.ready_packets");
+    const pulse = buildOverviewPulse(db, [], { now });
+    expect(pulse.ready.state).toBe("stale");
+  });
+
+  it("ignores interviews with impossible dates when counting and choosing the next one", () => {
+    const db = memoryDb();
+    addInterview(db, "Paper Lantern Studio", "2026-12-26");
+    db.prepare(
+      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-date', 1, NULL, 'Bad Date Co', 'Demo Role', 'Screen', '2026-02-30', NULL, 30, 'Video', NULL, NULL, 'scheduled', NULL, '', ?, ?)",
+    ).run(NOW.toISOString(), NOW.toISOString());
+    const pulse = buildOverviewPulse(db, [], { now });
+    expect(overviewPulseSchema.parse(pulse)).toEqual(pulse);
+    expect(pulse.interviews.upcoming).toBe(1);
+    expect(pulse.interviews.next?.company).toBe("Paper Lantern Studio");
+    expect(pulse.interviews.next?.date).toBe("2026-12-26");
+  });
 });
 
 describe("overview pulse: interviews and needs-you signals", () => {

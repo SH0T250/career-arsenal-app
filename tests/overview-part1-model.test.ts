@@ -247,3 +247,46 @@ describe("overview Part 1 static CSP rules", () => {
     }
   });
 });
+
+describe("overview round 3 labels", () => {
+  it("labels an approved packet that needs a cover letter", () => {
+    const p = pulse({ ready: { state: "warn", pending: 0, approved: 1, total: 1 } });
+    const ready = buildStatusLights(p).find((light) => light.key === "ready");
+    expect(ready?.detail).toBe("Needs a cover letter");
+    expect(buildAlertChips(p).map((chip) => chip.label)).toContain(
+      "Ready to Send needs a cover letter",
+    );
+  });
+
+  it("asks the user to check Ready to Send when packets cannot be read", () => {
+    const p = pulse({ ready: { state: "stale", pending: 0, approved: 0, total: 0 } });
+    const ready = buildStatusLights(p).find((light) => light.key === "ready");
+    expect(ready?.detail).toBe("Could not read packets");
+    expect(ready?.stateLabel).toBe("Check");
+    expect(buildAlertChips(p).map((chip) => chip.label)).toContain("Check Ready to Send");
+  });
+
+  it("labels a follow-up due today for screen readers", () => {
+    const p = pulse({
+      interviews: {
+        ...samplePulse().interviews,
+        state: "warn",
+        followUpsDue: 1,
+        followUpsOverdue: 0,
+        soon: 0,
+      },
+    });
+    const interviews = buildStatusLights(p).find((light) => light.key === "interviews");
+    expect(interviews?.stateLabel).toBe("Follow-up due today");
+  });
+
+  it("asks the user to check a scan time that is in the future or invalid", () => {
+    const p = pulse({
+      scan: { state: "warn", at: "invalid", status: "invalid", ageHours: null },
+    });
+    expect(buildAlertChips(p).map((chip) => chip.label)).toContain("Check the Daily Scan time");
+    expect(buildStatusLights(p).find((light) => light.key === "scan")?.detail).toBe(
+      "Check the scan time",
+    );
+  });
+});

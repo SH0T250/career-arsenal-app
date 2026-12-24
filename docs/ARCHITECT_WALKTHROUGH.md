@@ -1443,6 +1443,8 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 
 - `tests/overview-pulse.test.ts`: server tests for idle, ok, warn, and stale lights, missing and symlinked scan logs, email sweep freshness, ready packets, interviews today and tomorrow, overdue follow-ups, cancelled interviews, sparkline buckets, strict schema checks, and closed-database `503`.
 - `tests/overview-part1-model.test.ts`: browser model tests for pulse validation, reminder line copy, light labels, chip order and links, sparkline geometry for flat, zero, and single-point series, and static CSP checks.
+- **Review hardening.** Future timestamps, including times only a minute ahead, and impossible dates are warnings. A newest scan log row that cannot be parsed also warns, instead of leaving an older run looking current. Loose sweep dates such as a spelled-out impossible day are rejected. Interview rows with impossible dates are left out of counts, the next interview, and the sparkline. Ready to Send counts use the same packet rules as the Ready page. A career-cost read failure no longer hides packets, and if packet data itself cannot be read the Ready light says "Could not read packets" with a "Check Ready to Send" chip. Pulse tests use local noon so they pass in every time zone.
+
 - `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
 ## PR 23. Engine additions: parsers and sources

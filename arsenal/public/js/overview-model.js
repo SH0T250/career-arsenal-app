@@ -576,7 +576,8 @@ export function buildStatusLights(pulse) {
 
   const ready = pulse.ready;
   let readyDetail = "No packets yet";
-  if (ready.pending > 0) readyDetail = `${pluralize(ready.pending, "packet")} waiting`;
+  if (ready.state === "stale") readyDetail = "Could not read packets";
+  else if (ready.pending > 0) readyDetail = `${pluralize(ready.pending, "packet")} waiting`;
   else if (ready.state === "warn") readyDetail = "Needs a cover letter";
   else if (ready.total > 0) readyDetail = `All ${ready.total} reviewed`;
 
@@ -621,7 +622,13 @@ export function buildStatusLights(pulse) {
       detail: readyDetail,
       state: ready.state,
       stateLabel:
-        ready.state === "warn" ? "Waiting on you" : ready.state === "ok" ? "Reviewed" : "Empty",
+        ready.state === "warn"
+          ? "Waiting on you"
+          : ready.state === "ok"
+            ? "Reviewed"
+            : ready.state === "stale"
+              ? "Check"
+              : "Empty",
       href: "#ready",
     },
     {
@@ -689,6 +696,13 @@ export function buildAlertChips(pulse) {
     chips.push({
       key: "ready-cover",
       label: "Ready to Send needs a cover letter",
+      href: "#ready",
+      level: "soon",
+    });
+  } else if (pulse.ready.state === "stale") {
+    chips.push({
+      key: "ready-unreadable",
+      label: "Check Ready to Send",
       href: "#ready",
       level: "soon",
     });

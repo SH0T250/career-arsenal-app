@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Database } from "../db/database.ts";
 import { addCalendarDays, formatLocalDate, listInterviews } from "../interviews/store.ts";
+import { isValidScannedAt } from "../mail/schema.ts";
 import { getMailMeta } from "../mail/store.ts";
 import { getReadyPayload } from "../ready/store.ts";
 import { parseZonedIsoTimestamp, readLatestScanRun } from "../scans/store.ts";
@@ -133,6 +134,9 @@ function parseStamp(value: string | null): number | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (trimmed === "") return null;
+  // Only stored date and timestamp shapes are accepted. Loose strings such as
+  // "Feb 30, 2026" would otherwise be normalized by Date.parse.
+  if (!isValidScannedAt(trimmed) && Number.isNaN(parseZonedIsoTimestamp(trimmed))) return null;
   const day = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed)?.[1];
   if (day !== undefined && !isRealDay(day)) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
@@ -174,11 +178,15 @@ export function buildOverviewPulse(
     const dataRoot = options.dataRoot;
     const last = safe(() => readLatestScanRun(dataRoot), null);
     if (last) {
-      scanAt = last.timestamp;
-      scanStatus = last.status;
+      scanAt = last.timestamp === "" ? null : last.timestamp;
+      scanStatus = last.status === "" ? null : last.status;
+      if (last.latestRowInvalid) {
+        scanAt = scanAt ?? "invalid";
+        scanStatus = "invalid";
+      }
     }
   }
-  const scanAge = ageHoursOf(parseStamp(scanAt), nowMs);
+  const scanAge = scanStatus === "invalid" ? null : ageHoursOf(parseStamp(scanAt), nowMs);
   let scanState: LightState = "idle";
   if (scanAt !== null) {
     if (scanAge === null) scanState = "warn";
@@ -205,8 +213,11 @@ export function buildOverviewPulse(
     return row?.n ?? 0;
   }, 0);
 
-  // Ready to Send. Prefer the Ready page payload. If an unrelated part of that
-  // payload fails, count stored packets so pending work is not hidden.
+  // Ready to Send. Uses the same packet logic as the Ready page. A career-cost
+  // failure inside that payload is non-fatal, so pending packets stay visible.
+  // If the packet data itself cannot be read, the light asks for a check
+  // instead of guessing counts.
+  let readyUnavailable = false;
   let readyCounts = {
     ready: 0,
     approved: 0,
@@ -226,38 +237,28 @@ export function buildOverviewPulse(
     ).length;
     readyCounts = { ...payload.counts, incompleteApproved };
   } catch {
-    readyCounts = safe(() => {
-      const rows = db
-        .prepare(
-          "SELECT p.row_num AS rowNum, COALESCE(d.decision, p.default_decision, '') AS decision FROM main.ready_packets p LEFT JOIN main.ready_decisions d ON d.row_num = p.row_num",
-        )
-        .all() as { rowNum: number; decision: string }[];
-      const active = rows.filter((row) => row.decision !== "hold" && row.decision !== "skip");
-      const approved = active.filter((row) => row.decision === "approve").length;
-      return {
-        ready: active.length,
-        approved,
-        pending: active.length - approved,
-        approvable: 0,
-        incompletePending: 0,
-        held: rows.length - active.length,
-        incompleteApproved: 0,
-      };
-    }, readyCounts);
+    readyUnavailable = true;
   }
   const readyNeedsLook = readyCounts.pending > 0 || readyCounts.incompleteApproved > 0;
-  const readyState: LightState = readyNeedsLook ? "warn" : readyCounts.ready > 0 ? "ok" : "idle";
+  const readyState: LightState = readyUnavailable
+    ? "stale"
+    : readyNeedsLook
+      ? "warn"
+      : readyCounts.ready > 0
+        ? "ok"
+        : "idle";
 
   // Interviews and follow-ups.
   const interviews = safe(() => listInterviews(db, { now: () => now }), null);
   const soonEnd = addCalendarDays(today, SOON_DAYS - 1);
   const tomorrow = addCalendarDays(today, 1);
-  const upcomingList = interviews?.upcoming ?? [];
+  const upcomingList = (interviews?.upcoming ?? []).filter((i) => isRealDay(i.interviewDate));
   const soonList = upcomingList.filter((i) => i.interviewDate <= soonEnd);
-  const followUps = interviews?.followUps ?? [];
+  const followUps = (interviews?.followUps ?? []).filter((f) => isRealDay(f.dueDate));
   const followUpsOverdue = followUps.filter((f) => f.overdue).length;
   const followUpsDueToday = followUps.filter((f) => !f.overdue && f.dueDate <= today).length;
-  const nextInterview = interviews?.summary.nextInterview ?? null;
+  const nextInterview = upcomingList[0] ?? null;
+  const sevenDaysOut = addCalendarDays(today, 6);
   const interviewState: LightState =
     followUpsOverdue > 0 || followUpsDueToday > 0 || soonList.length > 0
       ? "warn"
@@ -305,7 +306,17 @@ export function buildOverviewPulse(
         .all() as unknown as { interview_date: string; outcome: string }[],
     [],
   );
-  for (const row of interviewRows) bump(interviewSeries, dayOf(row.interview_date));
+  for (const row of interviewRows) {
+    const raw = row.interview_date.trim();
+    const day = dayOf(raw);
+    if (
+      day !== null &&
+      isRealDay(day) &&
+      (raw === day || raw.startsWith(day + "T") || raw.startsWith(day + " "))
+    ) {
+      bump(interviewSeries, day);
+    }
+  }
 
   return overviewPulseSchema.parse({
     today,
@@ -320,21 +331,20 @@ export function buildOverviewPulse(
     },
     interviews: {
       state: interviewState,
-      upcoming: interviews?.summary.upcomingCount ?? 0,
-      nextSevenDays: interviews?.summary.nextSevenDaysCount ?? 0,
+      upcoming: upcomingList.length,
+      nextSevenDays: upcomingList.filter((i) => i.interviewDate <= sevenDaysOut).length,
       soon: soonList.length,
       soonToday: soonList.filter((i) => i.interviewDate === today).length,
       soonTomorrow: soonList.filter((i) => i.interviewDate === tomorrow).length,
       followUpsDue: followUpsDueToday,
       followUpsOverdue,
-      next:
-        nextInterview && isRealDay(nextInterview.interviewDate)
-          ? {
-              company: nextInterview.company,
-              date: nextInterview.interviewDate,
-              time: nextInterview.interviewTime ?? null,
-            }
-          : null,
+      next: nextInterview
+        ? {
+            company: nextInterview.company,
+            date: nextInterview.interviewDate,
+            time: nextInterview.interviewTime ?? null,
+          }
+        : null,
     },
     leads,
     sparks: { days, active, interviews: interviewSeries, recent, scored },
