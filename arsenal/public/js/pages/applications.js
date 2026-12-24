@@ -27,6 +27,13 @@ import {
   scoreGrade,
   statusTone,
 } from "../applications-model.js";
+import {
+  formatChecklistProgress,
+  formatPrepTimestamp,
+  parsePrepSummaryMap,
+  prepDownloadUrl,
+  prepReaderUrl,
+} from "../prep-model.js";
 import { hashFor, hashForApplication } from "../router.js";
 
 /** @typedef {import("../applications-model.js").AgeFilter} AgeFilter */
@@ -203,6 +210,19 @@ export function mountApplications(doc, options = {}) {
   /** @type {StateSummary[]} */
   let states = [];
   let statesRetriedForEditor = false;
+  /** @type {Record<string, import("../prep-model.js").PrepPackSummary>} */
+  let prepByAppId = {};
+  /** @type {string | null} */
+  let buildingPrepAppId = null;
+  /** @type {string | null} */
+  let prepStatusMessage = null;
+  /** @type {string | null} */
+  let prepErrorMessage = null;
+  /** @type {string | null} */
+  let prepFeedbackAppId = null;
+  /** @type {boolean | null} */
+  let prepEnabled = null;
+  let prepLoadSeq = 0;
   /** @type {ApplicationsSummary} */
   let summary = { total: 0, byStatus: {}, active: 0, interviewing: 0, offers: 0 };
   /** @type {ApplicationListItem[]} */
@@ -1143,6 +1163,8 @@ export function mountApplications(doc, options = {}) {
     editSaving = false;
     editError = null;
     editFeedback = null;
+    prepStatusMessage = null;
+    prepErrorMessage = null;
     editExternalConflict = false;
     editIdentityLost = false;
     editIdentityLostConfirmed = false;
@@ -1609,6 +1631,7 @@ export function mountApplications(doc, options = {}) {
       focusEditorFallback();
       announceEditStatus("Saved changes to applications.md.");
       void loadList({ background: true });
+      void loadPrepSummaries();
     } catch {
       if (destroyed || seq !== editSaveSeq) return;
       editError = "Could not reach the local War Room server.";
@@ -1740,6 +1763,67 @@ export function mountApplications(doc, options = {}) {
         pendingBackgroundDetailRefresh = false;
         void loadDetail(backgroundDetailId() ?? selectedId, { background: true });
       }
+    }
+  }
+
+  async function loadPrepSummaries() {
+    const seq = ++prepLoadSeq;
+    try {
+      if (prepEnabled === null) {
+        const stRes = await fetchFn("/api/status", { headers: { Accept: "application/json" } });
+        if (destroyed || seq !== prepLoadSeq || !stRes.ok) return;
+        const stData = await stRes.json().catch(() => null);
+        if (destroyed || seq !== prepLoadSeq) return;
+        prepEnabled = stData?.prepReady === true;
+      }
+      if (!prepEnabled) return;
+      const response = await fetchFn("/api/prep", { headers: { Accept: "application/json" } });
+      if (destroyed || seq !== prepLoadSeq || !response.ok) return;
+      const raw = await response.json().catch(() => null);
+      if (destroyed || seq !== prepLoadSeq) return;
+      prepByAppId = parsePrepSummaryMap(raw);
+      if (detailItem !== null) renderDetail();
+    } catch {
+      // Optional endpoint; ignore silently if unavailable.
+    }
+  }
+
+  /** @param {string} applicationId @param {number} [expectedVersion] */
+  async function buildPrepForRow(applicationId, expectedVersion) {
+    if (destroyed || buildingPrepAppId !== null) return;
+    buildingPrepAppId = applicationId;
+    prepFeedbackAppId = applicationId;
+    prepErrorMessage = null;
+    prepStatusMessage = null;
+    renderDetail();
+    try {
+      const response = await fetchFn("/api/prep/build", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify({
+          applicationId,
+          preserveNotes: true,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        }),
+      });
+      if (destroyed) return;
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        prepErrorMessage = data?.error?.message || "Could not build the interview prep pack.";
+        if (response.status === 409) await loadPrepSummaries();
+        return;
+      }
+      prepStatusMessage = "Interview prep pack ready.";
+      await loadPrepSummaries();
+    } catch {
+      if (!destroyed) prepErrorMessage = "Could not reach the local server.";
+    } finally {
+      buildingPrepAppId = null;
+      if (!destroyed && detailItem !== null) renderDetail();
     }
   }
 
@@ -2059,6 +2143,84 @@ export function mountApplications(doc, options = {}) {
 
     editSection.append(editForm);
     panel.append(editSection);
+
+    if (prepEnabled === true) {
+      const prepSection = el(doc, "section", "apps-detail-section apps-prep-section");
+      prepSection.setAttribute("data-testid", "apps-prep-section");
+      prepSection.append(el(doc, "h3", "apps-section-heading", "Interview prep pack"));
+      const prepSummary = prepByAppId[item.id] ?? null;
+      const isPrepBuilding = buildingPrepAppId === item.id;
+      const isInterviewRow = item.statusId === "interview";
+
+      if (prepSummary && prepSummary.ready) {
+        const metaText = `Updated ${formatPrepTimestamp(prepSummary.updatedAt || prepSummary.builtAt)} | ${formatChecklistProgress(prepSummary.checklistDone, prepSummary.checklistTotal)}.`;
+        prepSection.append(el(doc, "p", "apps-prep-note", metaText));
+      } else {
+        prepSection.append(
+          el(
+            doc,
+            "p",
+            "apps-prep-note",
+            "Cheat sheet, interview plan, evaluation highlights, job description snapshot, story bank, likely questions, and prep checklist.",
+          ),
+        );
+      }
+
+      if (prepFeedbackAppId === item.id && prepErrorMessage) {
+        const errP = el(doc, "p", "apps-edit-error", prepErrorMessage);
+        errP.setAttribute("role", "alert");
+        prepSection.append(errP);
+      } else if (prepFeedbackAppId === item.id && prepStatusMessage) {
+        const okP = el(doc, "p", "apps-prep-status", prepStatusMessage);
+        okP.setAttribute("role", "status");
+        prepSection.append(okP);
+      }
+
+      const prepActs = el(doc, "div", "apps-prep-actions");
+      if (prepSummary && prepSummary.ready) {
+        const openLink = doc.createElement("a");
+        openLink.href = prepReaderUrl(item.id);
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.className = "apps-action-button apps-prep-link";
+        openLink.textContent = "Open prep pack";
+        openLink.setAttribute("data-testid", "apps-open-prep-pack");
+        prepActs.append(openLink);
+
+        const rebuildBtn = doc.createElement("button");
+        rebuildBtn.type = "button";
+        rebuildBtn.className = "apps-secondary-button";
+        rebuildBtn.textContent = isPrepBuilding ? "Rebuilding..." : "Rebuild";
+        rebuildBtn.disabled = isPrepBuilding;
+        rebuildBtn.setAttribute("data-testid", "apps-rebuild-prep-pack");
+        rebuildBtn.addEventListener(
+          "click",
+          () => void buildPrepForRow(item.id, prepSummary.version),
+        );
+        prepActs.append(rebuildBtn);
+
+        const dlLink = doc.createElement("a");
+        dlLink.href = prepDownloadUrl(item.id);
+        dlLink.className = "apps-secondary-button apps-prep-link";
+        dlLink.textContent = "Download markdown";
+        dlLink.setAttribute("data-testid", "apps-download-prep-pack");
+        prepActs.append(dlLink);
+      } else {
+        const buildBtn = doc.createElement("button");
+        buildBtn.type = "button";
+        buildBtn.className = isInterviewRow ? "apps-action-button" : "apps-secondary-button";
+        buildBtn.textContent = isPrepBuilding ? "Building..." : "Build prep pack";
+        buildBtn.disabled = isPrepBuilding;
+        buildBtn.setAttribute("data-testid", "apps-build-prep-pack");
+        buildBtn.addEventListener(
+          "click",
+          () => void buildPrepForRow(item.id, prepSummary?.version ?? 0),
+        );
+        prepActs.append(buildBtn);
+      }
+      prepSection.append(prepActs);
+      panel.append(prepSection);
+    }
 
     const historySection = el(doc, "section", "apps-detail-section");
     historySection.append(el(doc, "h3", "apps-section-heading", "Status history"));
@@ -2893,6 +3055,7 @@ export function mountApplications(doc, options = {}) {
   updateToolbarControls();
   renderList();
   void loadStates();
+  void loadPrepSummaries();
   void loadList({ background: false });
 
   if (selectedId !== null) {
@@ -2911,6 +3074,7 @@ export function mountApplications(doc, options = {}) {
     },
     onRefresh() {
       if (destroyed) return;
+      void loadPrepSummaries();
       void loadList({ background: true });
       if (selectedId !== null && !selectedInvalid) {
         void loadDetail(backgroundDetailId() ?? selectedId, { background: true });

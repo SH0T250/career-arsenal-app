@@ -1323,7 +1323,44 @@ Adds the Edit mode drawer so the user can customize War Room panels, update Tool
 
 ## PR 21. Interview prep pack
 
-Not started. This section will be written when that pull request is built.
+Adds local-first Interview prep packs so the user can compile a structured preparation brief for any application from local workspace data, track checklist progress, save personal prep notes, edit or download the Markdown copy, and read or print the pack in a dedicated graphite reader. No paid API keys, cloud credits, or external network calls are required.
+
+### What was built
+
+- **SQLite migration** (`arsenal/src/db/migrations/012_prep_packs.sql`): adds the `prep_packs` table (`STRICT`) keyed by `application_id` to store the safe filename slug, workspace file path, source list, interactive checklist JSON, personal prep notes, timestamps, and optimistic concurrency `version`.
+- **Local prep pack compiler and store** (`arsenal/src/prep/schema.ts`, `arsenal/src/prep/markdown.ts`, `arsenal/src/prep/builder.ts`, `arsenal/src/prep/store.ts`):
+  - Compiles a structured Markdown brief at `interview-prep/<slug>.md` (matching the slug convention already discovered by the Documents page) from the application tracker row, scheduled rounds in `interviews`, linked evaluation report text, archived job description in `jds/`, `interview-prep/story-bank.md`, saved entries in `answer_entries`, and non-personal profile highlights from `config/profile.yml`.
+  - Redacts email addresses and US phone numbers from free-text excerpts and allows only `http:` and `https:` links.
+  - Enforces workspace confinement, refuses `engine/` writes and symbolic links (`O_NOFOLLOW` + `O_NONBLOCK`), validates strict UTF-8 and a 512 KB size cap, serializes writes through an in-process queue, writes atomically via temp file plus rename with Windows retry, and saves automatic backups into `data/prep-backups/` (pruned to the 10 newest per slug) before overwriting on rebuild or direct Markdown edits.
+  - Surfaces pre-existing hand-written `interview-prep/<slug>.md` files on disk even before a database row exists.
+- **HTTP routes and watcher** (`arsenal/src/server/prep-routes.ts`, wired in `arsenal/src/server/routes.ts`, `arsenal/scripts/serve.ts`, and `arsenal/src/server/watcher.ts`):
+  - `GET /prep` and `HEAD /prep` serve the standalone strict-CSP reader shell (`arsenal/public/prep.html`).
+  - `GET /api/prep`, `GET /api/prep/pack?applicationId=...`, `POST /api/prep/build`, `PATCH /api/prep/pack`, and `GET /api/prep/download?applicationId=...`.
+  - All write routes enforce loopback origin, `X-Dashboard: 1`, `Content-Type: application/json`, strict Zod schemas, optimistic concurrency (`expectedVersion`, returning `409` on stale edits), `Cache-Control: no-store`, and broadcast live SSE refreshes. `interview-prep` is added to `WATCHED_DIRS`.
+- **Reader and War Room UI** (`arsenal/public/prep.html`, `arsenal/public/css/prep.css`, `arsenal/public/js/prep-model.js`, `arsenal/public/js/prep-reader.js`, `arsenal/public/js/pages/interviews.js`, `arsenal/public/css/interviews.css`, `arsenal/public/js/pages/applications.js`, `arsenal/public/css/applications.css`):
+  - Built with pure DOM APIs and `textContent` (zero `innerHTML`, zero inline styles, strict CSP).
+  - Standalone `/prep?id=...` reader matches the graphite reading theme with a sticky top bar (`Back to Interviews`, `Print or save PDF`, `Download Markdown`, `Edit Markdown`, `Rebuild pack`), fixed left Table of Contents on desktop (collapsing cleanly below 1180 px), interactive prep checklist, personal prep notes that carry forward across rebuilds, optional Markdown editor, and print stylesheet.
+  - Interviews cards linked to an application show `Build prep pack` or `Open prep pack`, `Rebuild pack`, and a checklist progress chip; the Applications detail panel includes a matching `Interview prep pack` section.
+
+### How it is tested
+
+- `tests/prep-store.test.ts`: Markdown TOC extraction, contact redaction, safe external URL filtering, local-first pack compilation, atomic writes, rebuild backups and note preservation, optimistic concurrency conflict (`409`), pre-existing workspace Markdown discovery, `engine/` and symlink refusal, and closed-database `503` handling.
+- `tests/prep-model.test.ts`: URL builders, checklist and timestamp formatting, strict payload parsing, inline token parsing with unsafe link rejection, and block parsing with deduplicated heading anchors.
+- `tests/prep-routes.test.ts`: `GET /prep` strict CSP, `Cache-Control: no-store`, query validation, `403` on missing `X-Dashboard: 1`, `415` on non-JSON, `400` on extra fields, build/patch/conflict (`409`) round trip, SSE broadcast counts, and `text/markdown` attachment download with `nosniff`.
+- `e2e/prep-pack.spec.ts`: Playwright browser verification across Interviews, Applications detail, and standalone `/prep` reader covering build, checklist persistence, XSS-safe personal notes, rebuild with backup creation, reload persistence, mobile 390 px zero horizontal overflow, and zero CSP or console errors.
+
+### Review hardening
+
+- Checklist and notes sync ignores headings inside backtick or tilde fences of any length, ends section 8 at a hidden `<!-- prep-notes-end -->` marker so content added below the notes survives, restores managed sections that a direct markdown edit removed, and leaves blank lines elsewhere in the document untouched. The reader hides single-line HTML comments.
+- Build and save run every step between `BEGIN IMMEDIATE` and `COMMIT` synchronously, so no other request can join the transaction. Backups are written before the transaction, backups are pruned only after a successful commit, and a failed commit puts the previous file back.
+- Rebuilding an existing pack requires `expectedVersion` (`409 version_required` when missing). Build and Rebuild buttons on Interviews and Applications send the version they last saw, and Applications reloads prep summaries on live refresh and after a `409`.
+- A hand-written `interview-prep/<slug>.md` file is adopted only when exactly one application maps to it.
+- The reader no longer shows an empty banner box on first load.
+- Source excerpts and notes that end inside an unclosed code fence get a closing fence, restored sections are appended after closing an open fence, and notes cannot contain the notes end marker line, so repeated saves never duplicate sections or drop content below the notes. A hand-written pack stays unclaimed while more than one application could match it, even after one of them gets its own pack. The Applications Build button sends the version of a tracked pack whose file is missing.
+- When a linked evaluation report or another source excerpt repeats the `## 8. Personal prep notes` or `## 7. Prep checklist` heading, checklist and notes saves find the managed notes by the last notes heading above the notes end marker, and the managed checklist by the last checklist heading above those notes, so sections 4 to 7 are no longer deleted. The checklist section also always stops at the notes end marker, even when an open code fence hides the notes heading.
+- If `interview-prep/` exists but cannot be listed, slug allocation checks each candidate file by path and treats only a missing file as free, so an ambiguous hand-written pack is never overwritten.
+- Backups and rollback after a failed commit keep the raw file bytes, including a UTF-8 byte order mark.
+- Sections 7 and 8 are wrapped in hidden start markers (`<!-- prep-checklist-start -->` and `<!-- prep-notes-start -->`), and copied report, job description, and story bank excerpts plus saved notes have prep marker lines removed. Checklist and notes saves use those markers as the section boundaries, so a heading or marker repeated in an excerpt or typed into the notes never moves them. Packs built before the start markers fall back to heading detection that picks the first notes heading after the checklist and the last notes end marker, and the next save adds the start markers.
 
 ## PR 22. Desktop integration
 

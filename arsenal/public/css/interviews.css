@@ -613,3 +613,15 @@
     padding: var(--space-4);
   }
 }
+
+.iv-prep-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, #2f343b);
+  background: var(--surface-2, #23272d);
+  color: var(--text-muted, #a3aab3);
+  font-size: 12px;
+  line-height: 1.3;
+}

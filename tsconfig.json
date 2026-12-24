@@ -36,6 +36,7 @@
     "tests/scans-model.test.ts",
     "tests/tools-model.test.ts",
     "tests/edit-model.test.ts",
+    "tests/prep-model.test.ts",
     "tests/mail-model.test.ts",
     "tests/profile-model.test.ts",
     "tests/router.test.ts",

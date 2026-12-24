@@ -1028,3 +1028,35 @@
   white-space: nowrap;
   border: 0;
 }
+
+.apps-prep-section {
+  display: grid;
+  gap: 8px;
+}
+
+.apps-prep-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted, #a3aab3);
+}
+
+.apps-prep-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ok, #33e39a);
+}
+
+.apps-prep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.apps-prep-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
