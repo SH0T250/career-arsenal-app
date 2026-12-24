@@ -297,7 +297,7 @@ describe("overview pulse: round 3 regressions", () => {
       "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-date', 1, NULL, 'Bad Date Co', 'Demo Role', 'Screen', '2027-02-30', NULL, 30, 'Video', NULL, NULL, 'scheduled', '2026-12-20', '', ?, ?)",
     ).run(NOW.toISOString(), NOW.toISOString());
     db.prepare(
-      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-time', 1, NULL, 'Bad Time Co', 'Demo Role', 'Screen', '2026-12-24T25:00:00Z', NULL, 30, 'Video', NULL, NULL, 'passed', NULL, '', ?, ?)",
+      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-time', 1, NULL, 'Bad Time Co', 'Demo Role', 'Screen', '2026-12-24T24:00:00Z', NULL, 30, 'Video', NULL, NULL, 'passed', NULL, '', ?, ?)",
     ).run(NOW.toISOString(), NOW.toISOString());
     const pulse = buildOverviewPulse(db, [], { now });
     expect(overviewPulseSchema.parse(pulse)).toEqual(pulse);
@@ -306,6 +306,27 @@ describe("overview pulse: round 3 regressions", () => {
     expect(pulse.interviews.next?.date).toBe("2026-12-26");
     expect(pulse.interviews.followUpsOverdue).toBe(0);
     expect(pulse.sparks.interviews.reduce((sum, n) => sum + n, 0)).toBe(1);
+  });
+
+  it("asks for a check when the Ready queue packets field is not a list", () => {
+    const db = memoryDb();
+    const dir = tempDir("arsenal-pulse-badpackets-");
+    mkdirSync(join(dir, "data"), { recursive: true });
+    writeFileSync(join(dir, "data", "ready-queue.json"), JSON.stringify({ packets: {} }));
+    const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+    expect(pulse.ready.state).toBe("stale");
+  });
+
+  it("warns when the newest scan log row has a blank status", () => {
+    const db = memoryDb();
+    const dir = tempDir("arsenal-pulse-blankstatus-");
+    writeScanRuns(dir, [
+      [hoursFromNow(-2), "completed"],
+      [hoursFromNow(-1), ""],
+    ]);
+    const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+    expect(pulse.scan.state).toBe("warn");
+    expect(pulse.scan.ageHours).toBeNull();
   });
 
   it("asks for a check when the Ready queue file exists but cannot be read", () => {

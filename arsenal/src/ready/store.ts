@@ -47,6 +47,8 @@ export class ReadyStoreError extends Error {
 export interface ReadyStoreOptions {
   dataRoot?: string;
   now?: () => Date;
+  /** When true, a career-cost read failure returns empty costs instead of throwing. */
+  ignoreCareerCostErrors?: boolean;
 }
 
 interface PacketRow {
@@ -689,21 +691,25 @@ export function getReadyPayload(db: Database, options: ReadyStoreOptions = {}): 
       ? readOptionalJson(join(options.dataRoot, "data", "recruiters-waiting.json"))
       : null,
   );
-  // Career costs are unrelated to packet counts. A cost read failure must not
-  // hide Ready to Send packets from the Ready page or the Overview lights.
+  // The Ready page still fails loudly when career costs cannot be read.
+  // Overview asks to ignore that failure so packet counts stay visible.
   let careerCosts: ReadyPayload["careerCosts"];
-  try {
+  if (options.ignoreCareerCostErrors) {
+    try {
+      careerCosts = loadCareerCosts(db, options.dataRoot, now);
+    } catch {
+      careerCosts = {
+        updated: "",
+        notes: "",
+        monthlyTotal: 0,
+        annualMonthly: 0,
+        monthlyEquivalent: 0,
+        soonest: null,
+        items: [],
+      };
+    }
+  } else {
     careerCosts = loadCareerCosts(db, options.dataRoot, now);
-  } catch {
-    careerCosts = {
-      updated: "",
-      notes: "",
-      monthlyTotal: 0,
-      annualMonthly: 0,
-      monthlyEquivalent: 0,
-      soonest: null,
-      items: [],
-    };
   }
   const undoState = getApproveAllUndoState(db);
 

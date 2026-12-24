@@ -170,7 +170,9 @@ function readyQueueUnreadable(dataRoot: string): boolean {
   if (!existsSync(file)) return false;
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return parsed === null || typeof parsed !== "object" || Array.isArray(parsed);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return true;
+    const packets = (parsed as { packets?: unknown }).packets;
+    return packets !== undefined && !Array.isArray(packets);
   } catch {
     return true;
   }
@@ -242,10 +244,11 @@ export function buildOverviewPulse(
     incompleteApproved: 0,
   };
   try {
-    const payload = getReadyPayload(
-      db,
-      options.dataRoot ? { dataRoot: options.dataRoot, now: () => now } : { now: () => now },
-    );
+    const payload = getReadyPayload(db, {
+      ...(options.dataRoot ? { dataRoot: options.dataRoot } : {}),
+      now: () => now,
+      ignoreCareerCostErrors: true,
+    });
     const incompleteApproved = payload.ready.filter(
       (card) => card.decision === "approve" && card.needsCover,
     ).length;
@@ -329,10 +332,7 @@ export function buildOverviewPulse(
     const raw = row.interview_date.trim();
     if (isRealDay(raw)) {
       bump(interviewSeries, raw);
-    } else if (
-      (raw.includes("T") || raw.includes(" ")) &&
-      (isValidScannedAt(raw) || Number.isFinite(parseZonedIsoTimestamp(raw)))
-    ) {
+    } else if (raw.includes("T") && Number.isFinite(parseZonedIsoTimestamp(raw))) {
       bump(interviewSeries, dayOf(raw));
     }
   }

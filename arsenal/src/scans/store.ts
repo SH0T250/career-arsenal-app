@@ -1047,9 +1047,13 @@ function lastScanRowIsInvalid(text: string): boolean {
   if (lines.length < 2) return false;
   const headers = (lines[0] ?? "").split("\t").map((h) => h.trim());
   const idxTs = headers.indexOf("timestamp");
-  if (idxTs < 0) return true;
+  const idxFound = headers.indexOf("found");
+  if (idxTs < 0 || idxFound < 0) return true;
   const cols = (lines[lines.length - 1] ?? "").split("\t");
   if (cols.length !== headers.length) return true;
   const ts = cap(cols[idxTs], 64);
-  return !ts || Number.isNaN(parseZonedIsoTimestamp(ts));
+  if (!ts || Number.isNaN(parseZonedIsoTimestamp(ts))) return true;
+  const idxStatus = headers.indexOf("status");
+  if (idxStatus >= 0 && !cap(cols[idxStatus], 40)) return true;
+  return false;
 }
