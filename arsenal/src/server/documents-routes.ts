@@ -1,9 +1,8 @@
-import { execFile, spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
+import { buildOpenCommand, executeOpenCommand } from "../desktop/opener.ts";
 import type { Database } from "../db/database.ts";
 import {
   listDocuments,
@@ -16,8 +15,6 @@ import { openTargetRequestSchema, syncDocumentsRequestSchema } from "../document
 import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import type { LiveHub } from "./events.ts";
 import { isMissingError } from "./files.ts";
-
-const execFileAsync = promisify(execFile);
 
 const MAX_OPEN_BODY_BYTES = 4 * 1024;
 const MAX_SYNC_BODY_BYTES = 4 * 1024;
@@ -38,8 +35,6 @@ const PACKET_CONTENT_TYPES: Readonly<Record<string, PacketMimeSpec>> = Object.fr
   },
 });
 
-const TEXT_EXTENSIONS = new Set([".md", ".json", ".txt"]);
-
 export interface DocumentsRoutesOptions {
   db: Database;
   dataRoot: string;
@@ -48,58 +43,8 @@ export interface DocumentsRoutesOptions {
   platform?: NodeJS.Platform | undefined;
   /** Override OS opener in tests. Never uses a shell. */
   openTarget?: ((targetPath: string, kind: "file" | "folder") => Promise<void>) | undefined;
-}
-
-/**
- * Opens a confined folder or allowlisted document file on Windows without any
- * shell interpolation.
- * - explorer.exe commonly exits with status 1 even when the window opened
- *   cleanly, so exit codes 0 and 1 are treated as success.
- * - Text formats open directly in notepad.exe (argv array, no shell).
- * - Other allowlisted formats (.pdf, .docx) use Start-Process -FilePath via
- *   $env:CA_OPEN_TARGET so special characters can never execute commands.
- */
-async function defaultWindowsOpen(targetPath: string, kind: "file" | "folder"): Promise<void> {
-  if (kind === "folder") {
-    try {
-      await execFileAsync("explorer.exe", [targetPath], {
-        windowsHide: true,
-        timeout: 15_000,
-      });
-    } catch (error: unknown) {
-      const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : null;
-      if (code === 1) return;
-      throw error;
-    }
-    return;
-  }
-
-  const ext = extname(targetPath).toLowerCase();
-  if (TEXT_EXTENSIONS.has(ext)) {
-    await new Promise<void>((resolveLaunch, rejectLaunch) => {
-      const child = spawn("notepad.exe", [targetPath], {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: false,
-      });
-      child.once("error", rejectLaunch);
-      child.once("spawn", () => {
-        child.unref();
-        resolveLaunch();
-      });
-    });
-    return;
-  }
-
-  await execFileAsync(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:CA_OPEN_TARGET"],
-    {
-      windowsHide: true,
-      timeout: 15_000,
-      env: { ...process.env, CA_OPEN_TARGET: targetPath },
-    },
-  );
+  /** Override PATH executable check in tests (used for Linux xdg-open). */
+  hasCommand?: ((name: string) => boolean) | undefined;
 }
 
 function safeDownloadFilename(filePath: string): string {
@@ -109,7 +54,8 @@ function safeDownloadFilename(filePath: string): string {
 
 export function documentsRoutes(options: DocumentsRoutesOptions): Route[] {
   const platform = options.platform ?? process.platform;
-  const openTarget = options.openTarget ?? defaultWindowsOpen;
+  const customOpenTarget = options.openTarget;
+  const hasCommand = options.hasCommand;
 
   const listHandler = async (_req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const payload = await listDocuments({
@@ -231,16 +177,19 @@ export function documentsRoutes(options: DocumentsRoutesOptions): Route[] {
         }
       }
 
-      if (platform !== "win32") {
-        throw new HttpError(
-          501,
-          "unsupported_platform",
-          "Opening folders and files in Explorer is available on Windows only.",
-        );
+      const openSpec = buildOpenCommand(confined.realPath, kind, platform, {
+        hasCommand,
+      });
+      if (!openSpec.supported) {
+        throw new HttpError(501, "unsupported_platform", openSpec.reason);
       }
 
       try {
-        await openTarget(confined.realPath, kind);
+        if (customOpenTarget) {
+          await customOpenTarget(confined.realPath, kind);
+        } else {
+          await executeOpenCommand(openSpec);
+        }
       } catch {
         throw new HttpError(500, "open_failed", `Could not open the ${kind}.`);
       }

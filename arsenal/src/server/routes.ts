@@ -1,7 +1,8 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
-import { HttpError, sendJson, type Route } from "./app.ts";
+import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
 import { countOpenAnswers } from "../answers/bank.ts";
 import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
@@ -22,6 +23,7 @@ import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
+import { APP_IDENTITY, healthResponseSchema, shutdownRequestSchema } from "../desktop/schema.ts";
 
 /**
  * Where the browser asks for the logo. The one copy lives in docs/assets and is
@@ -31,8 +33,15 @@ export const BRAND_MARK_PATH = "/brand/career-arsenal-mark.svg";
 
 const BRAND_MARK_FILE = "career-arsenal-mark.svg";
 
+export interface DesktopRouteOptions {
+  readonly instanceId: string;
+  readonly version: string;
+  readonly onShutdown?: () => void;
+}
+
 export interface AppRoutesOptions {
   liveHub?: LiveHub;
+  desktop?: DesktopRouteOptions;
   getStatus?: () => StatusResponse;
   actionQueue?: ActionQueueRoutesOptions;
   applications?: ApplicationsRoutesOptions;
@@ -99,11 +108,21 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
       throw new HttpError(404, "not_found", "File not found.");
     }
   };
+  const healthPayload = healthResponseSchema.parse({
+    ok: true,
+    app: APP_IDENTITY,
+    version: options.desktop?.version ?? "0.1.0",
+    instanceId: options.desktop?.instanceId ?? randomUUID(),
+  });
+
   const routes: Route[] = [
     {
       method: "GET",
       path: "/api/health",
-      handler: (_req, res) => sendJson(res, 200, { ok: true }),
+      handler: (_req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        sendJson(res, 200, healthPayload);
+      },
     },
     {
       method: "GET",
@@ -195,6 +214,37 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));
+  }
+  const triggerShutdown = options.desktop?.onShutdown;
+  if (options.desktop && triggerShutdown) {
+    const desktopOpts = options.desktop;
+    const expectedBuf = Buffer.from(desktopOpts.instanceId, "utf8");
+    routes.push({
+      method: "POST",
+      path: "/api/desktop/shutdown",
+      handler: async (req, res) => {
+        const rawBody = await readJson(req, 1024);
+        const parsed = shutdownRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new HttpError(400, "invalid_request", "Shutdown request body is not valid.");
+        }
+        const providedBuf = Buffer.from(parsed.data.instanceId, "utf8");
+        if (
+          providedBuf.length !== expectedBuf.length ||
+          !timingSafeEqual(providedBuf, expectedBuf)
+        ) {
+          throw new HttpError(
+            403,
+            "instance_mismatch",
+            "Shutdown instance ID does not match this server.",
+          );
+        }
+        sendJson(res, 200, { ok: true, stopping: true });
+        setImmediate(() => {
+          triggerShutdown();
+        });
+      },
+    });
   }
   return routes;
 }

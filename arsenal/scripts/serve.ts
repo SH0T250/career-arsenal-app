@@ -10,10 +10,27 @@ import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import { instanceIdSchema } from "../src/desktop/schema.ts";
 import { basename, dirname, resolve } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
+
+function readAppVersion(root: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+}
+
+const appVersion = readAppVersion(repoRoot);
+const envInstanceId = instanceIdSchema.safeParse(process.env.CAREER_ARSENAL_INSTANCE_ID);
+const instanceId = envInstanceId.success ? envInstanceId.data : randomUUID();
 
 let config;
 try {
@@ -351,6 +368,11 @@ const server = await startServer({
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    desktop: {
+      instanceId,
+      version: appVersion,
+      onShutdown: () => stop("DESKTOP_SHUTDOWN"),
+    },
     actionQueue: {
       db: workspaceDb.db,
       liveHub,

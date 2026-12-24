@@ -66,6 +66,18 @@ npm start
 
 Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
 
+### Open it like an app
+
+Launch the War Room in a dedicated app window (Chrome, Edge, Brave, or Chromium in app mode, or your default browser) and manage the background server from one command:
+
+```bash
+npm run app           # start the server if needed and open the app window
+npm run app:status    # check whether Career Arsenal is running
+npm run app:stop      # stop a launcher-managed server cleanly
+npm run app:toggle    # stop if running, otherwise start and open
+npm run app:shortcut  # create a per-user Desktop or Applications shortcut
+```
+
 > One-line installers and packaged downloads are planned for a later release.
 
 ---

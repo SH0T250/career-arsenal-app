@@ -192,10 +192,10 @@ test.describe("Documents page", () => {
     }
   });
 
-  test("filters, searches, sorts, opens packet files, navigates to Role details, and shows 501 toast on non-Windows", async ({
+  test("filters, searches, sorts, opens packet files, navigates to Role details, and shows 501 toast on unsupported platforms", async ({
     page,
   }) => {
-    const srv = await startDocumentsServer({ configured: true, platform: "linux" });
+    const srv = await startDocumentsServer({ configured: true, platform: "freebsd" });
     const requests: string[] = [];
     page.on("request", (req) => requests.push(req.url()));
     try {
@@ -248,10 +248,10 @@ test.describe("Documents page", () => {
       expect(pdfRes.status()).toBe(200);
       expect(pdfRes.headers()["content-type"]).toBe("application/pdf");
 
-      // Open folder on Linux surfaces clean 501 toast
+      // Open folder on unsupported platform surfaces clean 501 toast
       await page.getByTestId("doc-open-root").click();
       await expect(page.locator("#doc-toast")).toBeVisible();
-      await expect(page.locator("#doc-toast")).toContainText("Windows only");
+      await expect(page.locator("#doc-toast")).toContainText("not supported");
 
       // Keyboard focus stays on filter chip across live refresh
       const appliedChip = page.locator('[data-doc-filter="applied"]');

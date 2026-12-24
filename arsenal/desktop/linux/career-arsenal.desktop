@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Career Arsenal
+Comment=Local-first job search command center
+Exec=node arsenal/scripts/launch.ts open
+Icon=career-arsenal
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=true
