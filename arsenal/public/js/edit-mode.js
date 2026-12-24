@@ -184,6 +184,11 @@ export function mountEditMode(doc, options = {}) {
   let selectedApp = null;
   /** @type {string | null} */
   let selectedAppId = null;
+  // A choice the user made in the Job row picker and has not loaded yet, kept in
+  // state so forced redraws cannot lose it. null means follow the loaded row.
+  // "" means the user chose the placeholder.
+  /** @type {string | null} */
+  let pendingPick = null;
   let appDetailReqSeq = 0;
 
   let activeTab = "panels";
@@ -771,24 +776,14 @@ export function mountEditMode(doc, options = {}) {
     select.name = "appId";
     select.setAttribute("aria-label", "Pick an application");
 
-    // Keep a choice the user made in the picker but has not loaded yet. A forced
+    // Show a choice the user made in the picker but has not loaded yet. A forced
     // redraw, such as the applications list arriving after the Job row tab opens,
-    // rebuilds this select and would otherwise reset it to the placeholder.
-    // Keep that choice only while the loaded row is the one the picker was built
-    // for. When the loaded row changes from outside the picker, such as the
-    // Applications "Edit notes and follow-up" button, the picker follows it.
-    const prevPick = drawer.querySelector('form[data-ed-pick-app] select[name="appId"]');
+    // rebuilds this select. If that choice is no longer listed, follow the loaded row.
     const loadedId = selectedAppId ?? "";
-    let pickValue = loadedId;
-    if (prevPick instanceof HTMLSelectElement && prevPick.dataset.edPickBase === loadedId) {
-      // An empty picker is an intentional clear only when the loaded row was
-      // available in it. While the list is still loading, or when the loaded row
-      // is not listed, the empty picker just follows the loaded row.
-      const loadedListed =
-        loadedId === "" || Array.from(prevPick.options).some((opt) => opt.value === loadedId);
-      pickValue = prevPick.value === "" && !loadedListed ? loadedId : prevPick.value;
-    }
-    select.dataset.edPickBase = loadedId;
+    const pickValue =
+      pendingPick !== null && (pendingPick === "" || appsList.some((app) => app.id === pendingPick))
+        ? pendingPick
+        : loadedId;
 
     const placeholderOpt = doc.createElement("option");
     placeholderOpt.value = "";
@@ -1341,6 +1336,7 @@ export function mountEditMode(doc, options = {}) {
       });
     } else {
       dirty = false;
+      pendingPick = null;
       draftFields.clear();
       draftFormBases.clear();
       setNotice("", "none");
@@ -1372,6 +1368,8 @@ export function mountEditMode(doc, options = {}) {
         activeTab = "row";
         dirty = false;
         const appId = editRowBtn.dataset.editRow;
+        // Opening a row from Applications replaces any unloaded picker choice.
+        pendingPick = null;
         void Promise.all([loadApplicationsList(), loadApplicationDetail(appId)]).then(() => {
           renderDrawer(true);
         });
@@ -1581,6 +1579,7 @@ export function mountEditMode(doc, options = {}) {
     if (form.dataset.edPickApp) {
       const select = form.elements.namedItem("appId");
       const id = select instanceof HTMLSelectElement ? select.value : "";
+      pendingPick = null;
       if (!id) {
         selectedApp = null;
         selectedAppId = null;
@@ -1660,6 +1659,14 @@ export function mountEditMode(doc, options = {}) {
 
   /** @param {Event} e */
   function onDocumentInput(e) {
+    if (
+      e.type === "change" &&
+      e.target instanceof HTMLSelectElement &&
+      e.target.name === "appId" &&
+      e.target.closest("form[data-ed-pick-app]")
+    ) {
+      pendingPick = e.target.value;
+    }
     if (
       e.target instanceof Element &&
       drawer.contains(e.target) &&
