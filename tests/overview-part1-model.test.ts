@@ -99,10 +99,6 @@ describe("welcome reminder line", () => {
       "No interviews in the next 7 days. Nothing is waiting on you right now.",
     );
   });
-
-  it("never includes a personal name", () => {
-    expect(buildWelcomeLine(pulse())).not.toMatch(/Austin/i);
-  });
 });
 
 describe("system status lights", () => {

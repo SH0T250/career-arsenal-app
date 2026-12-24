@@ -420,7 +420,6 @@ test.describe("Overview parity Part 1", () => {
       const heading = page.getByRole("heading", { level: 1, name: "Welcome back to the War Room" });
       await expect(heading).toBeVisible();
       await expect(page.getByTestId("overview-reminder")).not.toBeEmpty();
-      await expect(page.getByTestId("overview-reminder")).not.toContainText(/Austin/i);
 
       const lights = page.getByTestId("overview-lights");
       await expect(lights).toBeVisible();

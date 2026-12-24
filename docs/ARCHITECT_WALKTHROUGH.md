@@ -1433,7 +1433,7 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 
 - The live dashboard keeps its system status lights in the left sidebar, where they shrink to dots until the sidebar is hovered. Here they are a readable row on the Overview page, so the state and age are visible without hovering.
 - The live "Needs you now" banner is hidden on the Overview page and shown on other pages. Here it is a compact chip row on Overview, and the existing Action Queue strip stays as it is.
-- The live reminder line mentions stack slots. Stack content is excluded from this app, so the line uses interviews, Ready to Send packets, and follow-ups instead.
+- The live reminder line includes a lane-specific slot count that is outside this app's scope, so the line uses interviews, Ready to Send packets, and follow-ups instead.
 - The live sparklines use inline `style` heights, which the strict CSP forbids. Here they are SVG bars with attributes and CSS classes.
 - The live KPI cards are Applied, To review, Interviews, and In inbox. This app keeps its existing four cards (Active Roles, Interviews, Last 7 Days, Average Score) and adds sparklines to them.
 - The search placeholder is "Search" instead of "Search roles, companies, or notes", because the long text cannot fit the desktop search box. The input keeps its accessible name "Global workspace search".
