@@ -299,6 +299,63 @@ describe("tools pure mappers", () => {
     expect(Object.keys(cleaned.rows)).toEqual(["node"]);
     expect(cleaned.rows.node).toEqual({ hidden: true, note: "ok" });
   });
+
+  it("redacts truncated, escaped-quote, and backtick-quoted credential values", () => {
+    const bs = String.fromCharCode(92);
+    const bt = String.fromCharCode(96);
+    const cases = [
+      'Authorization: "Basic Zm9v YmFy',
+      "Authorization: 'Basic abc" + bs + "'secret'",
+      "Authorization: 'Basic abc" + bs + "'secret",
+      "token: 'it" + bs + "'s secret value'",
+      "Authorization: " + bt + "Basic abc secret" + bt,
+      "Authorization: Bearer " + bt + "abc secret" + bt,
+      'Authorization: "Basic ' + "zq".repeat(400) + '"',
+      '{"password":"' + "hunter2 ".repeat(80),
+    ];
+    for (const input of cases) {
+      const out = sanitizeDiagnostic(input);
+      expect(out).toContain("[redacted]");
+      for (const leak of ["Zm9v", "secret", "abc", "zqzq", "hunter2"]) {
+        expect(out).not.toContain(leak);
+      }
+    }
+  });
+
+  it("ignores tracker examples in indented code and tracker rows inside unrelated tables", () => {
+    const header = "| # | Date | Company | Role | Score | Status |";
+    const sep = "|---|---|---|---|---|---|";
+    expect(hasTrackerTable(`${header}\n${sep}\n`)).toBe(true);
+    expect(hasTrackerTable(` \t${header}\n \t${sep}\n`)).toBe(false);
+    expect(hasTrackerTable(`\t${header}\n\t${sep}\n`)).toBe(false);
+    expect(hasTrackerTable(`| Fruit | Count |\n|---|---|\n${header}\n${sep}\n`)).toBe(false);
+    expect(hasTrackerTable(`Fruit | Count\n---|---|\n${header}\n${sep}\n`)).toBe(false);
+    expect(
+      hasTrackerTable(`| Fruit | Count |\n|---|---|\n| Apple | 3 |\n\n${header}\n${sep}\n`),
+    ).toBe(true);
+    const bs = String.fromCharCode(92);
+    const escaped = `| # | Date | Company | Role | Score | Status | Notes ${bs}| Extra |`;
+    // Seven logical columns: the escaped pipe is not a column boundary.
+    expect(hasTrackerTable(`${escaped}\n|---|---|---|---|---|---|---|\n`)).toBe(true);
+    expect(hasTrackerTable(`${escaped}\n|---|---|---|---|---|---|---|---|\n`)).toBe(false);
+    expect(
+      hasTrackerTable(
+        `| # | Date | Company | Role | Score | Status |\n|---|---|---|---|---|---|\n`,
+      ),
+    ).toBe(true);
+  });
+
+  it("treats comment-only portals.yml as empty and rejects a dangling YAML directive", () => {
+    const status = (text: string) =>
+      mapTargetingStatus({ kind: "ok", text, mtimeMs: nowMs }, nowIso);
+    expect(status("# just a comment\n# another\n")).toMatchObject({
+      status: "yellow",
+      reason: "portals.yml has only comments.",
+    });
+    expect(status("%YAML 1.2\n---\nportals: []\n").status).toBe("green");
+    expect(status("portals: []\n...\n%YAML 1.2\n").status).toBe("red");
+    expect(status("---\nportals: []\n...\n%YAML 1.2\n").status).toBe("red");
+  });
 });
 
 describe("createToolsStore", () => {

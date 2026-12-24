@@ -58,9 +58,11 @@ const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REPLACE_RE = /[\u0000-\u001f\u007f]/g;
-// Matches plain headers and JSON-style keys, and consumes the whole value:
-// a quoted value (with spaces), a Digest parameter list, or one bare token.
-const AUTH_VALUE = String.raw`(?:(?:"(?:\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`[^\`]*\`)|(?:(?:bearer|basic|token)\s+)?(?:"(?:\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|digest\s.*|[^\s,;}"']+))`;
+// Matches plain headers and JSON-style keys. The value is a quoted span (the
+// closing quote is optional so truncated values are fully redacted), a scheme
+// followed by its credential, a Digest parameter list, or one bare token.
+const AUTH_VALUE =
+  "(?:(?:\"(?:\\\\.|[^\"\\\\])*\"?|'(?:\\\\.|[^'\\\\])*'?|\\x60[^\\x60]*\\x60?)|(?:(?:bearer|basic|token)\\s+)?(?:(?:\"(?:\\\\.|[^\"\\\\])*\"?|'(?:\\\\.|[^'\\\\])*'?|\\x60[^\\x60]*\\x60?)|digest\\s.*|[^\\s,;}\"']+))";
 const AUTH_SCHEME_RE = new RegExp(
   String.raw`(["']?\b(?:authorization|proxy-authorization)\b["']?\s*[:=]\s*)` + AUTH_VALUE,
   "gi",
@@ -69,7 +71,7 @@ const BEARER_RE = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
 const SECRET_LIKE_RE =
   /\b(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}/gi;
 const SECRET_FIELD_RE =
-  /(["']?\b(?:api[_-]?key|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|[^\s,;}"']{4,})/gi;
+  /(["']?\b(?:api[_-]?key|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\x60[^\x60]*\x60?|[^\s,;}"']{4,})/gi;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
@@ -220,8 +222,23 @@ function cap(value: unknown, max = 220): string {
 }
 
 /** Redact accidental credential-like strings before returning or caching diagnostics. */
+const MAX_SANITIZE_INPUT = 16 * 1024;
+
+function normalizeDiagnostic(value: unknown): string {
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+    return "";
+  }
+  // Bound very long inputs, but do not truncate before redaction so a quoted
+  // secret is never cut into a partial unredacted fragment.
+  return String(value)
+    .slice(0, MAX_SANITIZE_INPUT)
+    .replace(CONTROL_CHAR_REPLACE_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function sanitizeDiagnostic(value: unknown, max = 220): string {
-  return cap(value, max * 2)
+  return normalizeDiagnostic(value)
     .replace(/https?:\/\/[^@\s/]+@/gi, "https://[redacted]@")
     .replace(AUTH_SCHEME_RE, "$1[redacted]")
     .replace(BEARER_RE, "$1 [redacted]")
@@ -468,6 +485,11 @@ async function writeConfinedJsonAtomic(
     // Some filesystems report inode 0; fall back to creation time and size.
     return a.dev === b.dev && a.birthtimeNs === b.birthtimeNs && a.size === b.size;
   };
+  const sameFolderIdentity = (a: FileIdentity, b: FileIdentity): boolean => {
+    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
+    // Folder size changes when entries are added, so compare creation time only.
+    return a.dev === b.dev && a.birthtimeNs === b.birthtimeNs;
+  };
   let tmpIdentity: FileIdentity | null = null;
   const tmpStillOwned = (): boolean => {
     if (!tmpCreated || tmpIdentity === null) return false;
@@ -485,7 +507,7 @@ async function writeConfinedJsonAtomic(
       if (st.isSymbolicLink() || !st.isDirectory() || hasSymlinkSegment(realRoot, dir)) {
         return false;
       }
-      if (!sameIdentity(identityOf(dirStatBefore), identityOf(st))) {
+      if (!sameFolderIdentity(identityOf(dirStatBefore), identityOf(st))) {
         return false;
       }
       const realNow = realpathSync.native(dir);
@@ -502,7 +524,6 @@ async function writeConfinedJsonAtomic(
     );
     tmpCreated = true;
     const tmpStat = fstatSync(fd, { bigint: true });
-    tmpIdentity = identityOf(tmpStat);
     if (!tmpStat.isFile()) {
       throw new ToolsStoreError(500, "write_failed", "Temporary file is not a regular file.");
     }
@@ -510,6 +531,8 @@ async function writeConfinedJsonAtomic(
     while (offset < content.length) {
       offset += writeSync(fd, content, offset, content.length - offset);
     }
+    // Record identity after writing so size-based fallbacks see the final size.
+    tmpIdentity = identityOf(fstatSync(fd, { bigint: true }));
     closeSync(fd);
     fd = null;
 
@@ -720,6 +743,51 @@ export function mapAlertsStatus(alertsRaw: unknown, checkedIso: string): CheckRe
  * True when the text holds a tracker table the applications reader recognizes:
  * a parsed tracker row, or a Markdown header row followed by a separator row.
  */
+/** Markdown indented code: 4+ leading spaces, or leading whitespace containing a tab. */
+function isIndentedCode(line: string): boolean {
+  return /^(?: {4,}|[ \t]*\t)/.test(line);
+}
+
+/** Splits a Markdown table row on unescaped pipes, ignoring optional outer pipes. */
+function splitTableCells(row: string): string[] {
+  let text = row.trim();
+  if (text.startsWith("|")) text = text.slice(1);
+  if (text.endsWith("|")) {
+    let backslashes = 0;
+    for (let k = text.length - 2; k >= 0 && text[k] === "\\"; k -= 1) backslashes += 1;
+    if (backslashes % 2 === 0) text = text.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let current = "";
+  for (let k = 0; k < text.length; k += 1) {
+    const ch = text[k] ?? "";
+    if (ch === "\\" && k + 1 < text.length) {
+      current += ch + (text[k + 1] ?? "");
+      k += 1;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current);
+  return cells;
+}
+
+/** Header text with escaped pipes neutralized, matching the applications reader. */
+function logicalHeaderLine(row: string): string {
+  return (
+    "| " +
+    splitTableCells(row)
+      .map((c) => c.split("\\|").join("/"))
+      .join(" | ") +
+    " |"
+  );
+}
+
 export function hasTrackerTable(text: string): boolean {
   const lines = text.split(/\r?\n/);
   if (extractTrackerTableRows(lines).rows.length > 0) return true;
@@ -753,24 +821,53 @@ export function hasTrackerTable(text: string): boolean {
     }
   }
 
-  // An empty tracker still counts when a tracker header row is followed by a separator.
+  // An empty tracker still counts when a tracker header row is followed by a
+  // separator. Table boundaries follow the applications reader: a tracker-shaped
+  // row inside an unrelated table is part of that table, and the unrelated table
+  // ends at a blank line, a fence, or the start of another block.
   const separatorRe = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (!outside[i] || !outside[i - 1]) continue;
-    const rawLine = lines[i] ?? "";
-    const rawPrev = lines[i - 1] ?? "";
-    // Indented code blocks (4+ spaces or a tab) are examples, not tables.
-    if (/^(?: {4,}|\t)/.test(rawLine) || /^(?: {4,}|\t)/.test(rawPrev)) continue;
-    const line = rawLine.trim();
-    if (!separatorRe.test(line) && !engineTracker.isSeparatorRow(line)) continue;
-    const prev = rawPrev.trim();
-    if (!prev.includes("|")) continue;
-    // The separator must have the same number of columns as the header.
-    const columnCount = (row: string): number =>
-      row.replace(/^\|/, "").replace(/\|$/, "").split("|").length;
-    if (columnCount(line) !== columnCount(prev)) continue;
-    const logical = "| " + prev.replace(/^\|/, "").replace(/\|$/, "") + " |";
-    if (engineTracker.isHeaderRow(prev) || engineTracker.isHeaderRow(logical)) return true;
+  const startsOtherBlock = (trimmed: string): boolean =>
+    /^#{1,6}(\s|$)/.test(trimmed) ||
+    /^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(trimmed) ||
+    trimmed.startsWith(">") ||
+    /^([-*+]|\d+[.)])\s/.test(trimmed);
+  let inUnrelatedTable = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!outside[i]) {
+      inUnrelatedTable = false;
+      continue;
+    }
+    const raw = lines[i] ?? "";
+    // Indented code blocks are examples, not tables.
+    if (isIndentedCode(raw)) continue;
+    const trimmed = raw.trim();
+    const nextRaw = lines[i + 1] ?? "";
+    const nextTrimmed = nextRaw.trim();
+    const nextIsDelimiter =
+      (outside[i + 1] ?? false) &&
+      !isIndentedCode(nextRaw) &&
+      nextTrimmed.includes("|") &&
+      (separatorRe.test(nextTrimmed) || engineTracker.isSeparatorRow(nextTrimmed));
+    if (trimmed.length === 0) {
+      inUnrelatedTable = false;
+      continue;
+    }
+    if (
+      trimmed.includes("|") &&
+      nextIsDelimiter &&
+      splitTableCells(raw).length === splitTableCells(nextRaw).length
+    ) {
+      const trackerHeader =
+        engineTracker.isHeaderRow(trimmed) || engineTracker.isHeaderRow(logicalHeaderLine(trimmed));
+      if (trackerHeader && !inUnrelatedTable) return true;
+      if (!trackerHeader) inUnrelatedTable = true;
+      i += 1;
+      continue;
+    }
+    if (!trimmed.startsWith("|")) {
+      if (inUnrelatedTable && !startsOtherBlock(trimmed)) continue;
+      inUnrelatedTable = false;
+    }
   }
   return false;
 }
@@ -821,13 +918,33 @@ export function mapTargetingStatus(
   if (docs.some((d) => d.errors.length > 0)) {
     return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
   }
+  const meaningful = readResult.text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+  if (docs.length === 0 || (docs.length === 1 && docs[0]!.contents === null)) {
+    return makeResult(
+      "yellow",
+      meaningful.length === 0
+        ? "portals.yml has only comments."
+        : "portals.yml does not define a YAML mapping.",
+      checkedIso,
+    );
+  }
   if (docs.length !== 1) {
     return makeResult("red", "portals.yml must contain exactly one YAML document.", checkedIso);
   }
-  const doc = docs[0]!;
-  if (doc.errors.length > 0) {
+  // The parser drops a directive that follows the document end marker without a
+  // new document, so reject a %YAML directive placed after the last "...".
+  const yamlLines = readResult.text.split(/\r?\n/);
+  let lastDocEnd = -1;
+  yamlLines.forEach((l, idx) => {
+    if (/^\.\.\.(\s|$)/.test(l)) lastDocEnd = idx;
+  });
+  if (lastDocEnd >= 0 && yamlLines.slice(lastDocEnd + 1).some((l) => /^%YAML\b/.test(l))) {
     return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
   }
+  const doc = docs[0]!;
   if (!isMap(doc.contents)) {
     return makeResult("yellow", "portals.yml does not define a YAML mapping.", checkedIso);
   }

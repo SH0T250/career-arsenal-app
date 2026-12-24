@@ -106,6 +106,9 @@ export function toolsRoutes(options: ToolsRoutesOptions): Route[] {
           });
           sendJson(res, 200, payload);
         } catch (error) {
+          // The check may have started and then failed (for example a cache write
+          // error). Tell other tabs so they do not stay on "Checking...".
+          options.liveHub?.broadcastRefresh();
           rethrowAsHttp(error);
         }
       },
