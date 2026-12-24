@@ -1390,6 +1390,25 @@ Running Career Arsenal from a terminal works well during development, but daily 
 - `tests/server-documents.test.ts`: updated to verify Windows, macOS, and Linux openers plus `501 unsupported_platform` when `xdg-open` is missing or the platform is unsupported.
 - `.github/workflows/ci.yml`: cross-OS desktop launcher smoke step running `start`, `status`, `stop`, `shortcut --dry-run`, temp-folder shortcut creation, and OS wrapper checks on Ubuntu, Windows, and macOS.
 
+## Parity 1. Top bar and header controls
+
+### Why this pull request exists
+
+Previously, the War Room top bar held only the brand mark, the live status chip, and Refresh. This pull request brings full top bar parity with flagship visual polish: a Ready to Send pill with live pending count, a segmented search profile switcher (All, Career, Gigs, Coord + AI, with zero Stack references), a quiet Outfit-numeral status cluster (Date, Last Scan link to Scans, upcoming Interviews link to Interviews, and Live status chip), global SQLite FTS5 workspace search with keyboard shortcuts (`/` and `Ctrl+K`/`Cmd+K`), and a single Accent button opening a compact 6-accent popover synced with `localStorage` and Settings.
+
+### Architecture and intentional polish choices
+
+- **Typed read-only endpoints (`arsenal/src/topbar/`, `arsenal/src/server/topbar-routes.ts`).** `GET /api/topbar` returns Zod-validated counts (`readyCount`, `upcomingInterviewsCount`, `nextInterview`), the latest scan timestamp via `scans/store.ts`, and sanitized search profiles (excluding any legacy `stack*` ids or labels). `GET /api/search` queries SQLite FTS5 (`main.search_index`) for applications plus parameterized escaped `LIKE` queries for interviews and job leads, returning safe same-page hash links with `Cache-Control: no-store`.
+- **Single Accent popover button instead of inline swatches.** Rather than crowding the header with four raw swatch circles, one Accent button displays the active color dot and opens a compact popover listing all six War Room accents (Mint, Ice, Amber, Silver, Red, Blue) with active checkmark state, bidirectionally synchronized with `career-arsenal.settings` and the Settings page.
+- **Quiet Outfit-numeral status cluster.** Date, Last Scan, Interviews, and Live status render in self-hosted Outfit with `font-variant-numeric: tabular-nums` (avoiding JetBrains Mono dotted zeros on counts and dates), hiding zero-count badges and missing scan tags so the bar stays uncluttered.
+- **Responsive layout without overflow.** Desktop (`1440px` and `1280px`) stays on a clean single `72px` row; `1024px` uses a structured two-row header with the left rail offset cleanly below it; `768px` and `390px` stack cleanly with zero horizontal overflow, including `320px` at `200%` zoomed text.
+
+### Verification
+
+- `tests/topbar-model.test.ts`: unit tests for profile sanitization and exclusion, `localStorage` persistence, count/date/scan/interview formatting, internal hash safety, and API response guards.
+- `tests/topbar-routes.test.ts`: integration tests for `GET /api/topbar` and `GET /api/search` covering FTS5 application search, interview/lead search, FTS5 and `LIKE` metacharacter safety, strict query parameter validation, and closed-database `503` handling.
+- `e2e/topbar.spec.ts`: real Chromium tests verifying all top bar controls, zero Stack text, zero CSP violations, profile persistence and arrow-key navigation, 6-accent popover and Settings sync, global search `/` shortcut, keyboard navigation, XSS safety, header link routing, and zero horizontal overflow across `1440x900`, `1280x720`, `1024x768`, `768x1024`, and `390x844`.
+
 ## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.

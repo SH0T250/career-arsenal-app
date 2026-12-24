@@ -21,6 +21,7 @@ import { mailRoutes, type MailRoutesOptions } from "./mail-routes.ts";
 import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
 import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes.ts";
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
+import { topbarRoutes, type TopbarRoutesOptions } from "./topbar-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 import {
@@ -67,6 +68,7 @@ export interface AppRoutesOptions {
   edit?: EditRoutesOptions;
   prep?: PrepRoutesOptions;
   ready?: ReadyRoutesOptions;
+  topbar?: TopbarRoutesOptions;
 }
 
 /** The folder that holds the logo, under the repository root. */
@@ -223,6 +225,22 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));
   }
+  routes.push(
+    ...topbarRoutes(
+      options.topbar ?? {
+        db:
+          options.applications?.db ??
+          options.interviews?.db ??
+          options.ready?.db ??
+          options.leads?.db,
+        dataRoot:
+          options.scans?.dataRoot ??
+          options.ready?.dataRoot ??
+          options.targeting?.dataRoot ??
+          options.profile?.dataRoot,
+      },
+    ),
+  );
   const triggerShutdown = options.desktop?.onShutdown;
   const expectedShutdownToken = options.desktop?.shutdownToken;
   if (options.desktop && triggerShutdown && expectedShutdownToken) {

@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/css/fonts.css" />
     <link rel="stylesheet" href="/css/tokens.css" />
     <link rel="stylesheet" href="/css/shell.css" />
+    <link rel="stylesheet" href="/css/topbar.css" />
     <link rel="stylesheet" href="/css/action-queue.css" />
     <link rel="stylesheet" href="/css/overview.css" />
     <link rel="stylesheet" href="/css/applications.css" />
@@ -34,28 +35,108 @@
     <a class="skip-link" id="skip-link" href="#main">Skip to content</a>
     <div class="shell">
       <header class="topbar">
-        <a class="brand" href="#overview" aria-label="Career Arsenal, go to War Room">
-          <img
-            class="brand-mark"
-            src="/brand/career-arsenal-mark.svg"
-            alt=""
-            width="36"
-            height="36"
-          />
-          <span class="brand-name">Career Arsenal</span>
-        </a>
-        <div class="topbar-actions">
-          <p
-            class="status-chip"
-            id="live-status"
-            data-state="connecting"
-            role="status"
-            aria-live="polite"
-          >
-            <span class="status-dot" aria-hidden="true"></span>
-            <span class="status-label" id="live-status-label">Connecting</span>
-          </p>
-          <button class="refresh-button" id="refresh-button" type="button">Refresh</button>
+        <div class="topbar-left">
+          <a class="brand" href="#overview" aria-label="Career Arsenal, go to War Room">
+            <img
+              class="brand-mark"
+              src="/brand/career-arsenal-mark.svg"
+              alt=""
+              width="36"
+              height="36"
+            />
+            <span class="brand-name">Career Arsenal</span>
+          </a>
+          <a class="topbar-ready-pill" id="ready-link" href="#ready" aria-label="Ready to Send">
+            <span>Ready to Send</span>
+            <span class="topbar-ready-count" id="ready-count" hidden></span>
+          </a>
+          <div
+            class="profile-switcher"
+            id="profile-switcher"
+            role="radiogroup"
+            aria-label="Search profile"
+          ></div>
+        </div>
+        <div class="topbar-right">
+          <div class="topbar-meta" id="topbar-status-cluster">
+            <span class="topbar-meta-text" id="topbar-date" hidden></span>
+            <a class="topbar-meta-link" id="last-scan-link" href="#scans" hidden></a>
+            <a
+              class="topbar-meta-link is-highlight"
+              id="interviews-link"
+              href="#interviews"
+              hidden
+            ></a>
+            <p
+              class="status-chip"
+              id="live-status"
+              data-state="connecting"
+              role="status"
+              aria-live="polite"
+            >
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="status-label" id="live-status-label">Connecting</span>
+            </p>
+          </div>
+          <div class="global-search" id="global-search">
+            <div class="global-search-field">
+              <svg class="global-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" />
+                <path d="M16 16l4.5 4.5" />
+              </svg>
+              <input
+                class="global-search-input"
+                id="global-search-input"
+                type="search"
+                placeholder="Search roles, companies, or notes"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="global-search-results"
+                aria-label="Global workspace search"
+              />
+              <kbd class="search-kbd" id="global-search-kbd" aria-hidden="true">/</kbd>
+              <button
+                class="global-search-clear"
+                id="global-search-clear"
+                type="button"
+                aria-label="Clear search"
+                hidden
+              >
+                &times;
+              </button>
+            </div>
+            <div
+              class="search-results-popover"
+              id="global-search-results"
+              role="listbox"
+              aria-label="Search results"
+              hidden
+            ></div>
+          </div>
+          <div class="topbar-utilities topbar-actions">
+            <div class="accent-control" id="accent-control">
+              <button
+                class="accent-trigger"
+                id="accent-trigger"
+                type="button"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-label="Accent color"
+              >
+                <span class="accent-trigger-dot" aria-hidden="true"></span>
+              </button>
+              <div class="accent-popover" id="accent-popover" hidden></div>
+            </div>
+            <button class="refresh-button" id="refresh-button" type="button" aria-label="Refresh">
+              <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+                <path d="M20 4v5h-5" />
+              </svg>
+              <span class="refresh-label">Refresh</span>
+            </button>
+          </div>
         </div>
       </header>
       <nav class="rail" id="rail" aria-label="Main">

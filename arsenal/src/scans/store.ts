@@ -995,3 +995,25 @@ export function buildScansPayload(
     aiSort: readAiSortCounts(db),
   };
 }
+
+export function readLatestScanTimestamp(dataRoot: string): string | null {
+  const runsText = readConfinedTsv(dataRoot, ["data", "scan-runs.tsv"], MAX_SCAN_RUNS_BYTES, true);
+  const runs = parseScanRuns(runsText);
+  if (runs.length === 0) return null;
+  let bestTs: string | null = null;
+  let bestMs = Number.NEGATIVE_INFINITY;
+  for (const run of runs) {
+    const ts = run.timestamp.trim();
+    if (!ts) continue;
+    const ms = parseZonedIsoTimestamp(ts);
+    if (Number.isFinite(ms)) {
+      if (ms > bestMs) {
+        bestMs = ms;
+        bestTs = ts;
+      }
+    } else if (bestTs === null) {
+      bestTs = ts;
+    }
+  }
+  return bestTs;
+}
