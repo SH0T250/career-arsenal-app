@@ -877,7 +877,7 @@ export function mountTargeting(doc) {
         '" first. To discard them instead, cancel and use Reset Live Files to Active Preset.'
       : 'Switch to "' +
         displayName +
-        '"? No preset is active, so your current files will not be saved to a preset. To keep them, cancel and use Save Current as Preset first.';
+        '"? No preset is active. If any current targeting files exist, save them first with Save Current as Preset, then switch.';
     if (
       !win.confirm(
         editor.dirty

@@ -288,3 +288,20 @@ describe("targeting chip and profile id fixes from review round 15", () => {
     expect(formatProfileIdLabel("node.js_engineers")).toBe("Node.js Engineers");
   });
 });
+
+describe("targeting chip fixes from review round 16", () => {
+  it("reads US and STEM as the country and acronym unless they are ordinary words", () => {
+    expect(formatChipLabel("remote us")).toBe("Remote US");
+    expect(formatChipLabel("us citizen")).toBe("US Citizen");
+    expect(formatChipLabel("us-based analyst")).toBe("US-Based Analyst");
+    expect(formatChipLabel("stem education")).toBe("STEM Education");
+    expect(formatChipLabel("stem cell scientist")).toBe("Stem Cell Scientist");
+    expect(formatChipLabel("work with us")).toBe("Work with Us");
+    expect(formatChipLabel("join us")).toBe("Join Us");
+  });
+
+  it("reads rest as REST only directly before API", () => {
+    expect(formatChipLabel("rest api engineer")).toBe("REST API Engineer");
+    expect(formatChipLabel("rest of the api team")).toBe("Rest of the API Team");
+  });
+});

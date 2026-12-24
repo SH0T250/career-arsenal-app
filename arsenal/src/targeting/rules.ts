@@ -54,12 +54,17 @@ const BRIEF_DISPLAY_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
     " the triage threshold ",
   ],
   // Plain words for template shorthand shown in the read-only grading rules.
+  [/(?<=\w)-DQ\b/g, "-disqualification"],
+  [/\bDQs\b/g, "Disqualifications"],
   [/\bDQ\b/g, "Disqualification"],
   [/\bshown to user as\b/gi, "shown as"],
-  [/\bcomps?\b/g, "compensation"],
+  [/\bcomps\b/g, "compensation"],
+  [/\bcomp\b/g, "compensation"],
   [/\bComp\b/g, "Compensation"],
-  [/\bcerts?\b/g, "certification"],
-  [/\bCerts?\b/g, "Certification"],
+  [/\bcerts\b/g, "certifications"],
+  [/\bcert\b/g, "certification"],
+  [/\bCerts\b/g, "Certifications"],
+  [/\bCert\b/g, "Certification"],
   [/,?\s*which is\s+`?TRIAGE_PASS_MIN`?\s+in\s+`?lib\/score-action\.mjs`?\)?/gi, ""],
   [/`?\bpipeline\.triage_threshold`?/gi, "triage threshold"],
   [/`?\btriage_threshold`?/gi, "triage threshold"],
@@ -121,6 +126,8 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
   let lastKind: "bullet" | "paragraph" | "table" | null = null;
   // True when the last entry was dropped by the line cap, so its wrapped lines are dropped too.
   let lastDropped = false;
+  // True while inside a table whose header row starts with a "#" row-number column.
+  let tableHasNumberColumn = false;
   const appendContinuation = (text: string): boolean => {
     if (!current || lastKind === null || lastKind === "table") return false;
     const prev = current.lines[current.lines.length - 1];
@@ -175,6 +182,7 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
     }
 
     const line = raw.trim();
+    if (!line.startsWith("|") && !/^\|?\s*:?-{2,}/.test(line)) tableHasNumberColumn = false;
     if (!line) {
       lastKind = null;
       lastDropped = false;
@@ -192,10 +200,14 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       if (cells.length > 0 && cells[0] === "") cells.shift();
       if (cells.length > 0 && cells[cells.length - 1] === "" && /\|\s*$/.test(line)) cells.pop();
       if (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell))) {
+        // Only a table whose header starts with "#" has a row-number column.
+        tableHasNumberColumn = (cells[0] ?? "") === "#";
         continue;
       }
       const kept = cells.filter(Boolean);
-      if (kept.length > 1 && /^\d+[.)]?$/.test(kept[0] ?? "")) kept.shift();
+      if (tableHasNumberColumn && kept.length > 1 && /^\d+[.)]?$/.test(kept[0] ?? "")) {
+        kept.shift();
+      }
       const [firstCell, ...restCells] = kept;
       const joined =
         firstCell === undefined

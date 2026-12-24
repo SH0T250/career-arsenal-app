@@ -439,7 +439,28 @@ const PRONOUN_IT_PREVIOUS_WORDS = new Set([
 ]);
 
 /** True while formatting a chip whose text mentions API, so "rest api" reads "REST API". */
-let phraseHasApi = false;
+/** Lowercase word before and after the chip word being capitalized. */
+let chipPreviousWord = "";
+let chipNextWord = "";
+
+/** Words that make a following "us" the pronoun ("join us", "work with us"). */
+const PRONOUN_US_PREVIOUS_WORDS = new Set([
+  "with",
+  "join",
+  "contact",
+  "about",
+  "for",
+  "help",
+  "hire",
+  "choose",
+  "follow",
+  "call",
+  "email",
+  "visit",
+  "trust",
+  "lets",
+  "let",
+]);
 
 /**
  * Capitalizes one word typed entirely in lowercase. Words that already contain
@@ -452,11 +473,12 @@ function capitalizeChipWord(word) {
   const canonical = CHIP_CANONICAL_MIXED_CASE.get(word.toLowerCase());
   if (canonical && word !== word.toLowerCase() && word !== word.toUpperCase()) return canonical;
   if (!word || word !== word.toLowerCase()) return word;
-  // "rest" is an ordinary word ("Rest of World"); it reads REST only next to API.
-  if (word === "rest") return phraseHasApi ? "REST" : "Rest";
-  // "stem" and "us" are ambiguous inside a phrase ("Stem Cell Scientist", "Work with Us").
-  if (word === "stem") return "Stem";
-  if (word === "us") return "Us";
+  // "rest" is an ordinary word ("Rest of World"); it reads REST only directly before API.
+  if (word === "rest") return chipNextWord === "api" ? "REST" : "Rest";
+  // "stem" is the STEM acronym unless it names stem cells.
+  if (word === "stem") return chipNextWord === "cell" || chipNextWord === "cells" ? "Stem" : "STEM";
+  // "us" is the country unless it is the pronoun after a verb or preposition ("Work with Us").
+  if (word === "us") return PRONOUN_US_PREVIOUS_WORDS.has(chipPreviousWord) ? "Us" : "US";
   const known = CHIP_CASING.get(word);
   if (known) return known;
   const first = word.search(/\p{L}/u);
@@ -517,7 +539,16 @@ function capitalizeChipCore(core, isFirstWord, isLastWord) {
         if (part === "it" && isItAcronym(part, parts[i - 1] ?? "", first, edge)) {
           return "IT";
         }
-        return capitalizeChipWord(part);
+        const savedPrev = chipPreviousWord;
+        const savedNext = chipNextWord;
+        const prevPart = (parts[i - 1] ?? "").toLowerCase();
+        const nextPart = (parts[i + 1] ?? "").toLowerCase();
+        if (prevPart) chipPreviousWord = prevPart;
+        chipNextWord = nextPart || (i === last ? savedNext : "");
+        const cased = capitalizeChipWord(part);
+        chipPreviousWord = savedPrev;
+        chipNextWord = savedNext;
+        return cased;
       })
       .join("-");
   }
@@ -625,7 +656,6 @@ export function formatChipLabel(keyword) {
   if (cleaned === "it") return "IT";
   if (cleaned === "stem") return "STEM";
   if (cleaned === "us") return "US";
-  phraseHasApi = /(^|[^\p{L}\p{N}])api(?=$|[^\p{L}\p{N}])/iu.test(cleaned);
   const pieces = cleaned.split(/(\s+)/);
   const tokens = pieces.filter((piece) => piece.trim() !== "");
   const tokenCount = tokens.length;
@@ -642,6 +672,11 @@ export function formatChipLabel(keyword) {
       const { piece, index: i } = item;
       const bare = piece.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
       const isFirst = i === 0;
+      chipPreviousWord = previousWord;
+      chipNextWord =
+        i + 1 < tokenCount
+          ? (tokens[i + 1] ?? "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase()
+          : "";
       const isLast = i === tokenCount - 1;
       let result;
       const slashHasIt = bare.includes("/") && bare.split("/").includes("it");

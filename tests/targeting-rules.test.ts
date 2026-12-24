@@ -262,7 +262,7 @@ describe("grading rules display from review round 14", () => {
 
   it("keeps every table column and drops the leading row number", () => {
     const sections = briefRules(
-      "## Target Archetypes\n| 1 | Platform Engineer | Cloud reliability |",
+      "## Target Archetypes\n| # | Archetype | What they buy |\n|---|---|---|\n| 1 | Platform Engineer | Cloud reliability |",
     );
     expect(sections[0]?.lines).toEqual(["Platform Engineer: Cloud reliability"]);
   });
@@ -272,6 +272,30 @@ describe("grading rules display from review round 14", () => {
       "Career Track",
       "Off-Target",
       "Not Sorted",
+    ]);
+  });
+});
+describe("targeting fixes from review round 16", () => {
+  it("keeps a numeric first cell unless the table header starts with a row-number column", () => {
+    const scored = briefRules(
+      "## Quick Scoring Guide\n| Score | Verdict | What it means |\n|---|---|---|\n| 5 | PASS | Strong fit |",
+    );
+    expect(scored[0]?.lines).toEqual(["5: PASS - Strong fit"]);
+    const headerless = briefRules(
+      "## Target Archetypes\n| 1 | Platform Engineer | Cloud reliability |",
+    );
+    expect(headerless[0]?.lines).toEqual(["1: Platform Engineer - Cloud reliability"]);
+  });
+
+  it("uses plain words for shorthand without breaking plurals or hyphenated terms", () => {
+    const lines =
+      briefRules(
+        "## Soft Red Flags\n- Required certs are missing\n- auto-DQ applies\n- 3+ certs",
+      )[0]?.lines ?? [];
+    expect(lines).toEqual([
+      "Required certifications are missing",
+      "auto-disqualification applies",
+      "3+ certifications",
     ]);
   });
 });
