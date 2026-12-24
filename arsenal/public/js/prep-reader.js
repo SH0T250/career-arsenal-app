@@ -14,7 +14,6 @@ let busy = false;
 let editingMarkdown = false;
 let notesDraft = "";
 let markdownDraft = "";
-let conflictDetected = false;
 
 const crumbEl = document.querySelector('[data-testid="prep-crumb"]');
 const actionsEl = document.querySelector('[data-testid="prep-top-actions"]');
@@ -61,7 +60,6 @@ function clearBanner() {
   if (!(bannerEl instanceof HTMLElement)) return;
   bannerEl.hidden = true;
   bannerEl.replaceChildren();
-  conflictDetected = false;
 }
 
 /** Captures a stable focus selector before re-rendering controls. */
@@ -476,33 +474,38 @@ function renderNotBuilt() {
 
 async function reloadLatestPreservingDrafts() {
   if (!applicationId || busy) return;
-  const notesDirty = currentPack !== null && notesDraft !== currentPack.customNotes;
-  const mdDirty = currentPack !== null && editingMarkdown && markdownDraft !== currentPack.markdown;
+  const prevNotes = currentPack?.customNotes ?? "";
+  const prevMd = currentPack?.markdown ?? "";
   busy = true;
+  let loaded = false;
   try {
     const res = await fetch(`/api/prep/pack?applicationId=${encodeURIComponent(applicationId)}`, {
       cache: "no-store",
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      showBanner(data?.error?.message || "Could not reload the latest prep pack.", "error");
+      showBanner(data?.error?.message || "Could not reload the latest prep pack.", "error", true);
       return;
     }
     const parsed = parsePrepDetailResponse(data);
     if (!parsed) {
-      showBanner("Server returned an unexpected prep pack response.", "error");
+      showBanner("Server returned an unexpected prep pack response.", "error", true);
       return;
     }
+    const notesDirty = notesDraft !== prevNotes;
+    const mdDirty = editingMarkdown && markdownDraft !== prevMd;
     currentPack = parsed;
     if (!notesDirty) notesDraft = parsed.customNotes;
     if (!mdDirty) markdownDraft = parsed.markdown;
-    conflictDetected = false;
+    loaded = true;
     showBanner("Loaded the latest version. Your unsaved draft was preserved.", "success");
   } catch {
-    showBanner("Network error while loading the latest version.", "error");
+    showBanner("Network error while loading the latest version.", "error", true);
   } finally {
     busy = false;
-    if (currentPack) renderAll(currentPack);
+    if (currentPack) {
+      renderAll(currentPack, loaded ? '[data-testid="prep-notes-input"]' : null);
+    }
   }
 }
 
@@ -534,8 +537,7 @@ async function triggerBuild(isRebuild) {
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const msg = data?.error?.message || "Could not build the prep pack.";
-      conflictDetected = res.status === 409;
-      showBanner(msg, "error", conflictDetected);
+      showBanner(msg, "error", res.status === 409);
       return;
     }
     const parsed = parsePrepDetailResponse(data);
@@ -589,8 +591,7 @@ async function patchPack(fields, successMessage) {
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const msg = data?.error?.message || "Could not save your prep pack changes.";
-      conflictDetected = res.status === 409;
-      showBanner(msg, "error", conflictDetected);
+      showBanner(msg, "error", res.status === 409);
       return;
     }
     const parsed = parsePrepDetailResponse(data);

@@ -265,6 +265,8 @@ export function parseMarkdownBlocks(markdown) {
   const blocks = [];
   /** @type {Set<string>} */
   const emittedIds = new Set();
+  /** @type {Map<string, number>} */
+  const nextSuffix = new Map();
   /** @type {string[]} */
   let para = [];
   /** @type {{ ordered: boolean, items: Array<{ text: string, checked?: boolean }> } | null} */
@@ -317,9 +319,10 @@ export function parseMarkdownBlocks(markdown) {
         if (!emittedIds.has(base)) {
           id = base;
         } else {
-          let suffix = 2;
+          let suffix = nextSuffix.get(base) ?? 2;
           while (emittedIds.has(`${base}-${suffix}`)) suffix += 1;
           id = `${base}-${suffix}`;
+          nextSuffix.set(base, suffix + 1);
         }
         emittedIds.add(id);
       }

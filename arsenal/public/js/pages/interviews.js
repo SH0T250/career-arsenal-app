@@ -606,7 +606,8 @@ export function mountInterviews(doc) {
    * @param {string} applicationId
    * @param {string} focusId
    */
-  async function buildPrepPack(applicationId, focusId) {
+  /** @param {string} applicationId @param {string} focusId @param {number} [expectedVersion] */
+  async function buildPrepPack(applicationId, focusId, expectedVersion) {
     if (destroyed || buildingPrepAppId !== null) return;
     buildingPrepAppId = applicationId;
     setActionError("");
@@ -621,7 +622,11 @@ export function mountInterviews(doc) {
           "X-Dashboard": "1",
           Accept: "application/json",
         },
-        body: JSON.stringify({ applicationId, preserveNotes: true }),
+        body: JSON.stringify({
+          applicationId,
+          preserveNotes: true,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        }),
       });
       if (destroyed) return;
       if (!response.ok) {
@@ -926,7 +931,7 @@ export function mountInterviews(doc) {
         rebuildBtn.disabled = isBuilding;
         rebuildBtn.textContent = isBuilding ? "Rebuilding..." : "Rebuild pack";
         rebuildBtn.addEventListener("click", () => {
-          void buildPrepPack(appId, `prep-open:${cardKey}`);
+          void buildPrepPack(appId, `prep-open:${cardKey}`, summary.version);
         });
         actions.append(rebuildBtn);
 

@@ -140,15 +140,40 @@ export function syncChecklistAndNotesInMarkdown(
   const normalized = markdown.replace(/\r\n/g, "\n");
   const { checklistSection, notesSection } = renderDynamicPrepSections(checklist, customNotes);
 
-  const replaceSection = (doc: string, headingRe: RegExp, replacement: string): string => {
+  const replaceSection = (
+    doc: string,
+    headingRe: RegExp,
+    replacement: string,
+    toEndOfFile: boolean,
+  ): string => {
     const lines = doc.split("\n");
-    const start = lines.findIndex((line) => headingRe.test(line));
+    let inFence = false;
+    let start = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence && headingRe.test(line)) {
+        start = i;
+        break;
+      }
+    }
     if (start === -1) return doc;
     let end = lines.length;
-    for (let i = start + 1; i < lines.length; i += 1) {
-      if (/^##\s+/.test(lines[i] ?? "")) {
-        end = i;
-        break;
+    if (!toEndOfFile) {
+      inFence = false;
+      for (let i = start + 1; i < lines.length; i += 1) {
+        const line = lines[i] ?? "";
+        if (/^\s*```/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (!inFence && /^##\s+/.test(line)) {
+          end = i;
+          break;
+        }
       }
     }
     const before = lines.slice(0, start);
@@ -156,8 +181,14 @@ export function syncChecklistAndNotesInMarkdown(
     return [...before, replacement, "", ...after].join("\n").replace(/\n{3,}/g, "\n\n");
   };
 
-  let out = replaceSection(normalized, /^##\s+7\.\s+Prep [Cc]hecklist\s*$/, checklistSection);
-  out = replaceSection(out, /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/, notesSection);
+  let out = replaceSection(
+    normalized,
+    /^##\s+7\.\s+Prep [Cc]hecklist\s*$/,
+    checklistSection,
+    false,
+  );
+  // Section 8 is always last in generated packs, so replacing to EOF avoids splitting on ## lines inside notes.
+  out = replaceSection(out, /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/, notesSection, true);
   return out.endsWith("\n") ? out : `${out}\n`;
 }
 

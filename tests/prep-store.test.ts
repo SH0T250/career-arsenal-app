@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
-import { buildPrepMarkdown } from "../arsenal/src/prep/builder.ts";
+import { buildPrepMarkdown, syncChecklistAndNotesInMarkdown } from "../arsenal/src/prep/builder.ts";
 import {
   extractToc,
   makePrepSlug,
@@ -342,5 +342,63 @@ describe("createPrepStore", () => {
     const store = createPrepStore({ db, dataRoot, engineDir });
     ws.close();
     expect(() => store.listSummaries()).toThrowError(/Database is not open/);
+  });
+
+  it("syncs checklist and notes without duplicating ## headings in notes or corrupting fenced code", () => {
+    const md = [
+      "# Interview prep pack: Acme",
+      "",
+      "```md",
+      "## 7. Prep checklist",
+      "- [ ] Example inside code fence",
+      "```",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Review job description and core requirements",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+    ].join("\n");
+
+    const updatedChecklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: true },
+    ];
+    const notesWithHeading = "## Interviewer: Jordan\nAsk about scaling.";
+    const once = syncChecklistAndNotesInMarkdown(md, updatedChecklist, notesWithHeading);
+    const twice = syncChecklistAndNotesInMarkdown(once, updatedChecklist, notesWithHeading);
+
+    expect(once).toBe(twice);
+    expect(once).toContain("- [ ] Example inside code fence");
+    expect(once).toContain("- [x] Review job description and core requirements");
+    expect(once.match(/## Interviewer: Jordan/g)?.length).toBe(1);
+
+    const cleared = syncChecklistAndNotesInMarkdown(twice, updatedChecklist, "");
+    expect(cleared).not.toContain("Interviewer: Jordan");
+  });
+
+  it("isolates backup counts between prefix-overlapping slugs and rolls back DB on 403 write failure", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    const built = await store.buildPack({ applicationId: "42" });
+
+    // Create a fake backup for a longer slug that shares the prefix
+    mkdirSync(join(dataRoot, "data", "prep-backups"), { recursive: true });
+    writeFileSync(
+      join(dataRoot, "data", "prep-backups", `${built.slug}-extra-20261224T100000Z-abcdef.md`),
+      "other pack backup",
+      "utf8",
+    );
+    expect(store.getPack("42")?.backupCount).toBe(0);
+
+    // If a build fails inside engine/, DB must roll back and leave no orphaned row
+    const engineStore = createPrepStore({ db, dataRoot: engineDir, engineDir });
+    await expect(
+      engineStore.buildPack({ applicationId: "42", expectedVersion: 1 }),
+    ).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(store.getPack("42")?.version).toBe(1);
   });
 });

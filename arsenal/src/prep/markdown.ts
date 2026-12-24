@@ -16,18 +16,23 @@ export function headingSlug(text: string): string {
 /**
  * Allocates a unique heading anchor id across all already-emitted ids.
  */
-export function allocateHeadingId(rawText: string, emitted: Set<string>): string {
+export function allocateHeadingId(
+  rawText: string,
+  emitted: Set<string>,
+  nextSuffix: Map<string, number> = new Map(),
+): string {
   const base = headingSlug(rawText);
   if (!emitted.has(base)) {
     emitted.add(base);
     return base;
   }
-  let suffix = 2;
+  let suffix = nextSuffix.get(base) ?? 2;
   while (emitted.has(`${base}-${suffix}`)) {
     suffix += 1;
   }
   const unique = `${base}-${suffix}`;
   emitted.add(unique);
+  nextSuffix.set(base, suffix + 1);
   return unique;
 }
 
@@ -38,6 +43,7 @@ export function extractToc(markdown: string): PrepTocItem[] {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const toc: PrepTocItem[] = [];
   const emitted = new Set<string>();
+  const nextSuffix = new Map<string, number>();
   let inCodeFence = false;
 
   for (const line of lines) {
@@ -51,7 +57,7 @@ export function extractToc(markdown: string): PrepTocItem[] {
     const level = match[1]?.length === 2 ? 2 : 3;
     const rawText = (match[2] ?? "").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
     if (!rawText) continue;
-    const id = allocateHeadingId(rawText, emitted);
+    const id = allocateHeadingId(rawText, emitted, nextSuffix);
     toc.push({ level, id, text: rawText.slice(0, 200) });
   }
 

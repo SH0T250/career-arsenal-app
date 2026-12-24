@@ -1788,8 +1788,8 @@ export function mountApplications(doc, options = {}) {
     }
   }
 
-  /** @param {string} applicationId */
-  async function buildPrepForRow(applicationId) {
+  /** @param {string} applicationId @param {number} [expectedVersion] */
+  async function buildPrepForRow(applicationId, expectedVersion) {
     if (destroyed || buildingPrepAppId !== null) return;
     buildingPrepAppId = applicationId;
     prepFeedbackAppId = applicationId;
@@ -1804,7 +1804,11 @@ export function mountApplications(doc, options = {}) {
           Accept: "application/json",
           "X-Dashboard": "1",
         },
-        body: JSON.stringify({ applicationId, preserveNotes: true }),
+        body: JSON.stringify({
+          applicationId,
+          preserveNotes: true,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        }),
       });
       if (destroyed) return;
       const data = await response.json().catch(() => null);
@@ -2188,7 +2192,10 @@ export function mountApplications(doc, options = {}) {
         rebuildBtn.textContent = isPrepBuilding ? "Rebuilding..." : "Rebuild";
         rebuildBtn.disabled = isPrepBuilding;
         rebuildBtn.setAttribute("data-testid", "apps-rebuild-prep-pack");
-        rebuildBtn.addEventListener("click", () => void buildPrepForRow(item.id));
+        rebuildBtn.addEventListener(
+          "click",
+          () => void buildPrepForRow(item.id, prepSummary.version),
+        );
         prepActs.append(rebuildBtn);
 
         const dlLink = doc.createElement("a");

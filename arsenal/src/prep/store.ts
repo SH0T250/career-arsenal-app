@@ -447,10 +447,10 @@ function findMatchingJd(
     : null;
   const numPrefixed = jdFiles.find((name) => name.startsWith(`${pad}-`));
   const candidates = [
-    ...(numPrefixed ? [numPrefixed] : []),
     `${slug}.md`,
     `${slug}.txt`,
     ...(reportSlug ? [`${reportSlug}.md`, `${reportSlug}.txt`] : []),
+    ...(numPrefixed ? [numPrefixed] : []),
   ];
   for (const name of candidates) {
     if (jdFiles.includes(name)) {
@@ -825,7 +825,8 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       });
 
       const nextVersion = currentVersion + 1;
-      // Persist DB row first so slug/version conflicts abort before mutating workspace files.
+      // Wrap DB mutation and file publication in a transaction so a file I/O failure rolls back SQLite.
+      db.exec("BEGIN IMMEDIATE");
       try {
         if (existingRow) {
           const res = db
@@ -876,7 +877,15 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
             nextVersion,
           );
         }
+        await backupIfExists(root, slug, nowIso);
+        await atomicWriteConfined(root, fileRel, built.markdown, engineDir);
+        db.exec("COMMIT");
       } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore rollback error
+        }
         if (error instanceof PrepStoreError) throw error;
         const msg = error instanceof Error ? error.message : "";
         if (/UNIQUE/i.test(msg)) {
@@ -888,9 +897,6 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         }
         throw error;
       }
-
-      await backupIfExists(root, slug, nowIso);
-      await atomicWriteConfined(root, fileRel, built.markdown, engineDir);
 
       const detail = getPack(app.id);
       if (!detail) {
@@ -926,7 +932,8 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       let nextMarkdown: string | null = null;
       let needsBackup = false;
       if (body.markdown !== undefined) {
-        nextMarkdown = body.markdown.replace(/\r\n/g, "\n");
+        const normalized = body.markdown.replace(/\r\n/g, "\n");
+        nextMarkdown = syncChecklistAndNotesInMarkdown(normalized, nextChecklist, nextNotes);
         if (Buffer.byteLength(nextMarkdown, "utf8") > MAX_PREP_MARKDOWN_BYTES) {
           throw new PrepStoreError(
             413,
@@ -945,35 +952,46 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
         }
       }
 
-      // Commit version-checked DB update first so a losing writer never overwrites disk.
+      // Wrap version-checked DB update and file write in a transaction so I/O failure rolls back SQLite.
       const nextVersion = existing.version + 1;
-      const res = db
-        .prepare(
-          `UPDATE prep_packs
-           SET checklist_json = ?, custom_notes = ?, updated_at = ?, version = ?
-           WHERE application_id = ? AND version = ?`,
-        )
-        .run(
-          JSON.stringify(nextChecklist),
-          nextNotes,
-          nowIso,
-          nextVersion,
-          existing.application_id,
-          existing.version,
-        );
-      if (res.changes !== 1) {
-        throw new PrepStoreError(
-          409,
-          "version_conflict",
-          "This prep pack changed in another tab. Load the latest version to review and reapply.",
-        );
-      }
-
-      if (nextMarkdown !== null) {
-        if (needsBackup) {
-          await backupIfExists(root, existing.slug, nowIso);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const res = db
+          .prepare(
+            `UPDATE prep_packs
+             SET checklist_json = ?, custom_notes = ?, updated_at = ?, version = ?
+             WHERE application_id = ? AND version = ?`,
+          )
+          .run(
+            JSON.stringify(nextChecklist),
+            nextNotes,
+            nowIso,
+            nextVersion,
+            existing.application_id,
+            existing.version,
+          );
+        if (res.changes !== 1) {
+          throw new PrepStoreError(
+            409,
+            "version_conflict",
+            "This prep pack changed in another tab. Load the latest version to review and reapply.",
+          );
         }
-        await atomicWriteConfined(root, existing.file_rel, nextMarkdown, engineDir);
+
+        if (nextMarkdown !== null) {
+          if (needsBackup) {
+            await backupIfExists(root, existing.slug, nowIso);
+          }
+          await atomicWriteConfined(root, existing.file_rel, nextMarkdown, engineDir);
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore rollback error
+        }
+        throw error;
       }
 
       const detail = getPack(existing.application_id);
