@@ -476,6 +476,7 @@ function route() {
     if (activePage?.destroy) activePage.destroy();
     activePage = mountPage(parsed);
   }
+  const prevAcceptedHash = acceptedHash;
   stampIfFreshPush();
   canonicalizeHash();
   acceptedHash = window.location.hash;
@@ -494,7 +495,7 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
-  const hashChanged = window.location.hash !== acceptedHash;
+  const hashChanged = acceptedHash !== prevAcceptedHash;
   document.title = `${label} | Career Arsenal`;
   if (hashChanged) topbar.closePopovers();
   actionQueue.onPageChange(parsed.page);

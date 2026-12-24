@@ -89,7 +89,7 @@ async function resolveTopbarProfiles(dataRoot: string | undefined): Promise<Topb
 }
 
 function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function matchesKeywordRule(haystack: string, rawKeyword: string): boolean {
@@ -235,26 +235,22 @@ function mergeBalancedBuckets(
 ): SearchResultItem[] {
   const nonEmpty = buckets.filter((b) => b.length > 0);
   if (nonEmpty.length === 0) return [];
-  const perBucket = Math.max(1, Math.ceil(limit / nonEmpty.length));
   const chosen: SearchResultItem[] = [];
-  const leftovers: SearchResultItem[] = [];
-
-  for (const bucket of nonEmpty) {
-    const take = Math.min(perBucket, bucket.length, Math.max(0, limit - chosen.length));
-    for (let i = 0; i < take; i += 1) {
-      const item = bucket[i];
-      if (item) chosen.push(item);
+  let index = 0;
+  while (chosen.length < limit) {
+    let added = false;
+    for (const bucket of nonEmpty) {
+      const item = bucket[index];
+      if (item) {
+        chosen.push(item);
+        added = true;
+        if (chosen.length >= limit) break;
+      }
     }
-    for (let i = take; i < bucket.length; i += 1) {
-      const item = bucket[i];
-      if (item) leftovers.push(item);
-    }
+    if (!added) break;
+    index += 1;
   }
-  for (const item of leftovers) {
-    if (chosen.length >= limit) break;
-    chosen.push(item);
-  }
-  return chosen.slice(0, limit);
+  return chosen;
 }
 
 export async function searchWorkspace(
@@ -281,7 +277,8 @@ export async function searchWorkspace(
   const rulesById = new Map(rules.map((r) => [r.id.trim().toLowerCase(), r]));
   const fts = toPrefixFtsQuery(query);
   const likePattern = `%${escapeLikePattern(query)}%`;
-  const fetchCap = profile === DEFAULT_PROFILE_ID ? cappedLimit : Math.max(cappedLimit * 4, 40);
+  // SQLite treats LIMIT -1 as unlimited so profile filtering sees every match before limiting.
+  const fetchCap = profile === DEFAULT_PROFILE_ID ? cappedLimit : -1;
 
   // 1. Applications via SQLite FTS5 (prefix-matched roles, companies, notes, locations, reports).
   const appItems: SearchResultItem[] = [];

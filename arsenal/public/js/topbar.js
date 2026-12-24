@@ -540,6 +540,8 @@ export function mountTopbar(doc, options) {
     cancelPendingSearch();
     setHighlightedIndex(-1);
     resultLinks = [];
+    searchListboxEl.replaceChildren();
+    searchListboxEl.hidden = true;
     const query = searchInput.value.trim();
     if (!query) {
       closeSearchPopover();
@@ -553,6 +555,7 @@ export function mountTopbar(doc, options) {
 
   /** @param {KeyboardEvent} event */
   function onSearchKeyDown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       if (searchOpen || searchTimer !== null || searchAbort !== null) {
@@ -600,6 +603,7 @@ export function mountTopbar(doc, options) {
 
   /** @param {KeyboardEvent} event */
   function onGlobalKeyDown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.defaultPrevented) return;
     if (doc.querySelector("dialog[open]") !== null) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
@@ -706,6 +710,7 @@ export function mountTopbar(doc, options) {
           doc.activeElement instanceof Node && profileSwitcher.contains(doc.activeElement);
         profiles = nextProfiles;
         const allowed = profiles.map((p) => p.id);
+        const prevProfile = activeProfile;
         const storedProfile = loadProfile(options.getStorage(), allowed);
         if (storedProfile !== "all") {
           activeProfile = storedProfile;
@@ -713,6 +718,9 @@ export function mountTopbar(doc, options) {
           activeProfile = "all";
         }
         renderProfileButtons();
+        if (activeProfile !== prevProfile && searchOpen && searchInput.value.trim()) {
+          void runSearch(searchInput.value);
+        }
         if (focusInside) {
           const escaped =
             typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -749,7 +757,6 @@ export function mountTopbar(doc, options) {
     setAccentOpen(false);
   });
   searchWrap.addEventListener("focusout", (event) => {
-    if (!searchOpen) return;
     const next = event.relatedTarget;
     if (next instanceof Node && searchWrap.contains(next)) return;
     closeSearchPopover();
