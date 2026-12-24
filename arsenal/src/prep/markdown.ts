@@ -44,14 +44,25 @@ export function extractToc(markdown: string): PrepTocItem[] {
   const toc: PrepTocItem[] = [];
   const emitted = new Set<string>();
   const nextSuffix = new Map<string, number>();
-  let inCodeFence = false;
+  let openFence: { char: string; length: number } | null = null;
 
   for (const line of lines) {
-    if (/^```/.test(line.trim())) {
-      inCodeFence = !inCodeFence;
-      continue;
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const run = fenceMatch[1] ?? "";
+      const char = run[0] ?? "`";
+      const rest = fenceMatch[2] ?? "";
+      if (openFence === null) {
+        if (!(char === "`" && rest.includes("`"))) {
+          openFence = { char, length: run.length };
+          continue;
+        }
+      } else if (char === openFence.char && run.length >= openFence.length && rest.trim() === "") {
+        openFence = null;
+        continue;
+      }
     }
-    if (inCodeFence) continue;
+    if (openFence !== null) continue;
     const match = /^(#{2,3})\s+(.+?)\s*#*\s*$/.exec(line);
     if (!match) continue;
     const level = match[1]?.length === 2 ? 2 : 3;

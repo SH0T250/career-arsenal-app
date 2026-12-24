@@ -560,6 +560,14 @@ describe("createPrepStore", () => {
     const built = await store.buildPack({ applicationId: "42" });
     expect(built.slug).not.toBe(slug);
     expect(readFileSync(join(dataRoot, "interview-prep", `${slug}.md`), "utf8")).toBe(handwritten);
+
+    // Building the second matching application must not claim the ambiguous file either.
+    const second = await store.buildPack({ applicationId: "43" });
+    expect(second.slug).not.toBe(slug);
+    expect(second.slug).not.toBe(built.slug);
+    expect(readFileSync(join(dataRoot, "interview-prep", `${slug}.md`), "utf8")).toBe(handwritten);
+    expect(store.listSummaries().some((summary) => summary.slug === slug)).toBe(false);
+    expect(store.getPack("43")?.slug).toBe(second.slug);
   });
   it("stays stable when the pack or the notes contain an unclosed code fence", () => {
     const checklist = [

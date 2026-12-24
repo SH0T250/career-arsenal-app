@@ -255,12 +255,11 @@ export function syncChecklistAndNotesInMarkdown(
 
   let end8 = lines.length;
   if (start8 !== -1) {
-    const fences = makeFenceTracker();
+    // The marker is matched even inside a fence, so a fence left open above it can never
+    // hide the boundary and cause content below the notes to be replaced.
     let marker = -1;
     for (let i = start8 + 1; i < lines.length; i += 1) {
-      const line = lines[i] ?? "";
-      if (fences.step(line)) continue;
-      if (!fences.inside() && line.trim() === PREP_NOTES_END_MARKER) {
+      if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
         marker = i;
         break;
       }
@@ -305,7 +304,7 @@ export function syncChecklistAndNotesInMarkdown(
   if (start7 === -1 || start8 === -1) {
     // Close a fence the user left open so restored sections are not swallowed by it.
     const tailFences = makeFenceTracker();
-    for (const line of lines) tailFences.step(line);
+    for (const part of parts) for (const line of part) tailFences.step(line);
     const closer = tailFences.openFence();
     if (closer !== null) parts.push([closer]);
   }

@@ -256,6 +256,20 @@ export function parseInlineTokens(line) {
 }
 
 /**
+ * Reads a CommonMark style fence delimiter (backticks or tildes, three or more).
+ * @param {string} line
+ * @returns {{ char: string, length: number, rest: string, opens: boolean } | null}
+ */
+function readFenceDelimiter(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const run = match[1] ?? "";
+  const char = run[0] ?? "`";
+  const rest = match[2] ?? "";
+  return { char, length: run.length, rest, opens: !(char === "`" && rest.includes("`")) };
+}
+
+/**
  * Parses markdown into structured blocks for safe, pure DOM rendering.
  * @param {string} markdown
  */
@@ -300,12 +314,22 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
-    if (trimmed.startsWith("```")) {
+    const openFence = readFenceDelimiter(line);
+    if (openFence && openFence.opens) {
       flushPara();
       flushList();
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
+      while (i < lines.length) {
+        const closeFence = readFenceDelimiter(lines[i] ?? "");
+        if (
+          closeFence &&
+          closeFence.char === openFence.char &&
+          closeFence.length >= openFence.length &&
+          closeFence.rest.trim() === ""
+        ) {
+          break;
+        }
         codeLines.push(lines[i] ?? "");
         i += 1;
       }

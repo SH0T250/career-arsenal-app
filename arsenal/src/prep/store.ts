@@ -487,23 +487,17 @@ function slugFromReportFile(reportFile: string | null): string | null {
 
 /**
  * True when exactly one application (this one) maps to an unowned interview-prep/<slug>.md file.
- * Other applications count even after they get their own generated pack, so a later build
- * cannot claim a file that was ambiguous when it was first seen.
+ * Every application that maps to the slug counts, even after it gets its own generated pack,
+ * so a later build cannot claim a file that was ambiguous when it was first seen.
  */
 function isSoleDiskOwner(db: Database, app: ApplicationRow, slug: string): boolean {
   const apps = db
     .prepare("SELECT id, num, company, role, report_file FROM applications")
     .all() as unknown as Pick<ApplicationRow, "id" | "num" | "company" | "role" | "report_file">[];
-  const withRows = new Set(
-    (
-      db.prepare("SELECT application_id FROM prep_packs").all() as Array<{ application_id: string }>
-    ).map((r) => r.application_id),
-  );
   const owners = apps.filter(
     (other) =>
-      (other.id === app.id || !withRows.has(other.id)) &&
-      (slugFromReportFile(other.report_file) === slug ||
-        makePrepSlug(other.company, other.role, other.id) === slug),
+      slugFromReportFile(other.report_file) === slug ||
+      makePrepSlug(other.company, other.role, other.id) === slug,
   );
   return owners.length === 1 && owners[0]?.id === app.id;
 }
@@ -649,7 +643,15 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
           (s): s is string =>
             typeof s === "string" && s.length > 0 && !ownedSlugs.has(s) && !RESERVED_SLUGS.has(s),
         );
-        const matched = candidates.find((slug) => diskFiles.has(`${slug}.md`));
+        const matched = candidates.find(
+          (slug) =>
+            diskFiles.has(`${slug}.md`) &&
+            apps.filter(
+              (other) =>
+                slugFromReportFile(other.report_file) === slug ||
+                makePrepSlug(other.company, other.role, other.id) === slug,
+            ).length === 1,
+        );
         if (!matched) continue;
         ownedSlugs.add(matched);
         byAppId.set(app.id, {
@@ -719,7 +721,19 @@ export function createPrepStore(options: PrepStoreOptions): PrepStore {
       (s): s is string =>
         typeof s === "string" && s.length > 0 && !ownedSlugs.has(s) && !RESERVED_SLUGS.has(s),
     );
+    const allApps = db
+      .prepare("SELECT id, num, company, role, report_file FROM applications")
+      .all() as unknown as Pick<
+      ApplicationRow,
+      "id" | "num" | "company" | "role" | "report_file"
+    >[];
     for (const slug of candidates) {
+      const claimants = allApps.filter(
+        (other) =>
+          slugFromReportFile(other.report_file) === slug ||
+          makePrepSlug(other.company, other.role, other.id) === slug,
+      );
+      if (claimants.length !== 1 || claimants[0]?.id !== app.id) continue;
       let markdown: string | null;
       try {
         markdown = readExistingMarkdownStrict(root, slug);
