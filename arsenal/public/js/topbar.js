@@ -205,6 +205,11 @@ export function mountTopbar(doc, options) {
           detail: { profile: activeProfile },
         }),
       );
+      cancelPendingSearch();
+      setHighlightedIndex(-1);
+      resultLinks = [];
+      searchListboxEl.replaceChildren();
+      searchListboxEl.hidden = true;
       if (searchOpen && searchInput.value.trim()) {
         void runSearch(searchInput.value);
       }
@@ -718,8 +723,15 @@ export function mountTopbar(doc, options) {
           activeProfile = "all";
         }
         renderProfileButtons();
-        if (activeProfile !== prevProfile && searchOpen && searchInput.value.trim()) {
-          void runSearch(searchInput.value);
+        if (activeProfile !== prevProfile) {
+          cancelPendingSearch();
+          setHighlightedIndex(-1);
+          resultLinks = [];
+          searchListboxEl.replaceChildren();
+          searchListboxEl.hidden = true;
+          if (searchOpen && searchInput.value.trim()) {
+            void runSearch(searchInput.value);
+          }
         }
         if (focusInside) {
           const escaped =

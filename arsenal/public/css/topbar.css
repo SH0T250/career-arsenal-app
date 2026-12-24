@@ -679,11 +679,6 @@
   .shell {
     --topbar-height: 132px;
   }
-
-  .topbar-left {
-    flex-wrap: nowrap;
-    min-width: 0;
-  }
 }
 
 @media (max-width: 1200px) {
@@ -694,7 +689,7 @@
 
   .topbar-left {
     flex: 1 1 auto;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     min-width: 0;
   }
 
@@ -719,6 +714,10 @@
   .topbar {
     padding: 12px 16px;
     border-bottom: 1px solid var(--line);
+  }
+
+  .topbar-left {
+    flex-wrap: wrap;
   }
 
   .topbar-meta-text {
