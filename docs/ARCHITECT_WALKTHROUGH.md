@@ -28,7 +28,7 @@ You can read this section without knowing how to program. It uses this repositor
 
 **A release tag** is a name stuck to a commit, used to mark a version someone chose to publish. The engine tags we follow look like the prefix in `arsenal/upstream.config.json` plus a version, for example the v1.41.0 release recorded in `arsenal/UPSTREAM_VERSION`. A branch name moves every time someone commits. A tag is meant to stay, but a lightweight tag can be moved by the publisher. We also record the commit id (`git-subtree-split` on the import commit), so a moved tag shows up as a different commit. We follow release tags, not the moving tip of the upstream `main` branch, because that tip changes most days.
 
-**Upstream** means the project we import and update from. We did not write it. We keep a copy so Career Arsenal can use it. The copy in this repository is the `engine/` folder. The copyright is in `NOTICE` and `LICENSE`. The project's name and address are in `NOTICE` and `arsenal/upstream.config.json`. `LICENSE` has both copyright lines and does not name the project. This walkthrough does not repeat the name, because our own pages are Career Arsenal.
+**Upstream** means the project we import and update from. We did not write it. We keep a copy so Career Arsenal can use it. The copy in this repository is the `engine/` folder. Our copyright is in `LICENSE`, and the imported project's copyright and full license text are in `NOTICE`. The project's name and address are in `NOTICE` and `arsenal/upstream.config.json`. `LICENSE` holds only our copyright line and does not name the project. This walkthrough does not repeat the name, because our own pages are Career Arsenal.
 
 **A fork** is GitHub's "copy this whole repository under my account" button. The fork stays tied to the original. Your files and their files share one root, so your README and their README want the same path. Updating the fork means merging their new commits into that same root. A file you edited in a path they also edit can become a conflict you must resolve by hand.
 
@@ -1361,6 +1361,10 @@ Adds local-first Interview prep packs so the user can compile a structured prepa
 - If `interview-prep/` exists but cannot be listed, slug allocation checks each candidate file by path and treats only a missing file as free, so an ambiguous hand-written pack is never overwritten.
 - Backups and rollback after a failed commit keep the raw file bytes, including a UTF-8 byte order mark.
 - Sections 7 and 8 are wrapped in hidden start markers (`<!-- prep-checklist-start -->` and `<!-- prep-notes-start -->`), and copied report, job description, and story bank excerpts plus saved notes have prep marker lines removed. Checklist and notes saves use those markers as the section boundaries, so a heading or marker repeated in an excerpt or typed into the notes never moves them. Packs built before the start markers fall back to heading detection that picks the first notes heading after the checklist and the last notes end marker, and the next save adds the start markers.
+
+## Polish. MIT license badge
+
+GitHub reads the root `LICENSE` file to show the license badge on the repository page. Our `LICENSE` used to hold two MIT license texts, ours and the imported engine's, so GitHub could not tell which license applied and showed "Other" instead of "MIT license". Now `LICENSE` holds only our MIT license, and the imported engine's attribution and full MIT license text moved to the end of `NOTICE`. Nothing was removed. `engine/LICENSE` is unchanged. The license test in `tests/demo-contract.test.ts` checks that `LICENSE` is exactly our MIT text and that `NOTICE` ends with the engine's MIT text.
 
 ## PR 22. Desktop integration
 
