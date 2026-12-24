@@ -383,13 +383,18 @@ test.describe("Edit mode drawer (PR 20)", () => {
     page,
   }) => {
     const srv = await startDemoEditServer();
+    let releaseReload = () => {};
     try {
       // Opening the Job row tab reloads the applications list and forces a redraw
-      // when it arrives. Hold that reload so it lands after the user picks a row.
+      // when it arrives. Hold that reload until the user has picked a row, so the
+      // redraw always lands after the pick, however slow the runner is.
       let listCalls = 0;
+      const held = new Promise<void>((resolve) => {
+        releaseReload = resolve;
+      });
       await page.route(/\/api\/applications\?/, async (route) => {
         listCalls += 1;
-        if (listCalls >= 2) await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (listCalls >= 2) await held;
         await route.continue();
       });
       await page.setViewportSize({ width: 1280, height: 860 });
@@ -403,11 +408,55 @@ test.describe("Edit mode drawer (PR 20)", () => {
       expect(firstVal).toBeTruthy();
       await pickSelect.selectOption(firstVal!);
       await expect.poll(() => listCalls).toBeGreaterThanOrEqual(2);
-      // Give the held reload time to arrive and redraw the Job row tab.
-      await page.waitForTimeout(2200);
+      const loadRow = await page
+        .locator('form[data-ed-pick-app] button[type="submit"]')
+        .elementHandle();
+      expect(loadRow).not.toBeNull();
+      const reloaded = page.waitForResponse((res) => /\/api\/applications\?/.test(res.url()));
+      releaseReload();
+      await reloaded;
+      // The forced redraw replaces the Load row button once the reload is applied.
+      await expect.poll(() => loadRow!.evaluate((node) => node.isConnected)).toBe(false);
       await expect(pickSelect).toHaveValue(firstVal!);
       await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
       await expect(page.locator('form[data-ed-app-save="' + firstVal + '"]')).toBeVisible();
+    } finally {
+      releaseReload();
+      await srv.close();
+    }
+  });
+
+  test("Edit notes and follow-up on an application moves the Job row picker to that row", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    try {
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#overview");
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.getByTestId("edit-mode-toggle").click();
+      await page.getByTestId("edit-tab-row").click();
+      const pickSelect = page.locator('form[data-ed-pick-app] select[name="appId"]');
+      await expect(pickSelect.locator("option")).not.toHaveCount(1);
+      const values = await pickSelect
+        .locator("option")
+        .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value).filter(Boolean));
+      expect(values.length).toBeGreaterThanOrEqual(2);
+      const rowA = values[0]!;
+      const rowB = values[1]!;
+      await pickSelect.selectOption(rowA);
+      await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
+      await expect(page.locator('form[data-ed-app-save="' + rowA + '"]')).toBeVisible();
+      await expect(pickSelect).toHaveValue(rowA);
+
+      // Open row B in Applications and jump to it from the detail view while the
+      // Job row tab stays open with row A loaded.
+      await page.goto(srv.url + "/#applications/" + rowB);
+      const editRow = page.getByTestId("apps-edit-row-btn");
+      await expect(editRow).toBeVisible();
+      await editRow.click();
+      await expect(page.locator('form[data-ed-app-save="' + rowB + '"]')).toBeVisible();
+      await expect(pickSelect).toHaveValue(rowB);
     } finally {
       await srv.close();
     }

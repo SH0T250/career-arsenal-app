@@ -774,9 +774,16 @@ export function mountEditMode(doc, options = {}) {
     // Keep a choice the user made in the picker but has not loaded yet. A forced
     // redraw, such as the applications list arriving after the Job row tab opens,
     // rebuilds this select and would otherwise reset it to the placeholder.
+    // Keep that choice only while the loaded row is the one the picker was built
+    // for. When the loaded row changes from outside the picker, such as the
+    // Applications "Edit notes and follow-up" button, the picker follows it.
     const prevPick = drawer.querySelector('form[data-ed-pick-app] select[name="appId"]');
+    const loadedId = selectedAppId ?? "";
     const pickValue =
-      prevPick instanceof HTMLSelectElement ? prevPick.value : (selectedAppId ?? "");
+      prevPick instanceof HTMLSelectElement && prevPick.dataset.edPickBase === loadedId
+        ? prevPick.value
+        : loadedId;
+    select.dataset.edPickBase = loadedId;
 
     const placeholderOpt = doc.createElement("option");
     placeholderOpt.value = "";
