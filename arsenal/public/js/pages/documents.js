@@ -216,14 +216,14 @@ export function mountDocuments(doc) {
       if (destroyed) return;
       if (response.ok && data.ok) {
         showToast(
-          kind === "folder" ? "Opened folder in Explorer." : "Opened file on this PC.",
+          kind === "folder" ? "Opened folder on this computer." : "Opened file on this computer.",
           "ok",
         );
       } else {
         showToast(
           data.error?.message ||
             (response.status === 501
-              ? "Opening folders in Explorer is available on Windows only."
+              ? "Opening folders and files is not supported on this platform."
               : "Could not open the requested item."),
           "error",
         );

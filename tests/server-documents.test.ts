@@ -34,6 +34,7 @@ async function createTestServer(
     configured?: boolean;
     platform?: NodeJS.Platform;
     openTarget?: (targetPath: string, kind: "file" | "folder") => Promise<void>;
+    hasCommand?: (name: string) => boolean;
   } = {},
 ) {
   const base = mkdtempSync(join(tmpdir(), "arsenal-srv-docs-"));
@@ -92,6 +93,7 @@ async function createTestServer(
         liveHub,
         platform: opts.platform,
         openTarget: opts.openTarget,
+        hasCommand: opts.hasCommand,
       },
     }),
     onBeforeClose: () => liveHub.close(),
@@ -167,10 +169,11 @@ describe("Documents HTTP routes", () => {
     expect(dataRoot).toBeTruthy();
   });
 
-  it("enforces same-origin + X-Dashboard, Zod .strict(), 501 on non-Windows, and 200 on Windows", async () => {
+  it("enforces same-origin + X-Dashboard, Zod .strict(), 501 on unsupported platforms, and 200 on Windows/macOS/Linux", async () => {
     const opened: { path: string; kind: string }[] = [];
     const { port } = await createTestServer({
       platform: "linux",
+      hasCommand: () => false,
       openTarget: async (targetPath, kind) => {
         opened.push({ path: targetPath, kind });
       },
@@ -214,7 +217,7 @@ describe("Documents HTTP routes", () => {
     });
     expect(extraField.status).toBe(400);
 
-    // Non-Windows -> 501 cleanly
+    // Linux without xdg-open -> 501 cleanly
     const linuxRes = await rawRequest(port, {
       method: "POST",
       path: "/api/open-folder",
@@ -227,6 +230,50 @@ describe("Documents HTTP routes", () => {
     });
     expect(linuxRes.status).toBe(501);
     expect(opened).toEqual([]);
+
+    // Unsupported platform -> 501 cleanly
+    const bsdSrv = await createTestServer({
+      platform: "freebsd",
+      openTarget: async (targetPath, kind) => {
+        opened.push({ path: targetPath, kind });
+      },
+    });
+    const bsdRes = await rawRequest(bsdSrv.port, {
+      method: "POST",
+      path: "/api/open-folder",
+      headers: {
+        Origin: `http://127.0.0.1:${bsdSrv.port}`,
+        "X-Dashboard": "1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ rel: "Northwind Labs" }),
+    });
+    expect(bsdRes.status).toBe(501);
+    expect(opened).toEqual([]);
+
+    // macOS and Linux (with xdg-open) invoke confined opener cleanly
+    for (const osName of ["darwin", "linux"] as const) {
+      const osSrv = await createTestServer({
+        platform: osName,
+        hasCommand: () => true,
+        openTarget: async (targetPath, kind) => {
+          opened.push({ path: targetPath, kind });
+        },
+      });
+      const osRes = await rawRequest(osSrv.port, {
+        method: "POST",
+        path: "/api/open-folder",
+        headers: {
+          Origin: `http://127.0.0.1:${osSrv.port}`,
+          "X-Dashboard": "1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ rel: "Northwind Labs" }),
+      });
+      expect(osRes.status).toBe(200);
+    }
+    expect(opened).toHaveLength(2);
+    opened.length = 0;
 
     // Windows platform invokes confined opener cleanly
     const winSrv = await createTestServer({

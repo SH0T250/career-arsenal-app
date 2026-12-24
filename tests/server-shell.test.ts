@@ -194,6 +194,6 @@ describe("design shell over HTTP", () => {
   it("still answers the health check", async () => {
     const res = await rawRequest(port, { path: "/api/health" });
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({ ok: true });
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, app: "career-arsenal" });
   });
 });

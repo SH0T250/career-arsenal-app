@@ -8,6 +8,7 @@ The initial release of Career Arsenal. It is prepared but not published yet. The
 
 ### Added
 
+- **Desktop integration.** Cross-platform desktop launcher (`npm run app`, `app:start`, `app:stop`, `app:toggle`, `app:status`, `app:shortcut`) with Chromium app mode, per-user shortcuts, atomic launcher state, loopback graceful shutdown (`POST /api/desktop/shutdown`), health identity (`GET /api/health`), generated icon assets under `arsenal/assets/icons/`, and Windows/macOS/Linux document openers.
 - **Local index.** Applications are read from the workspace tracker files into a local SQLite database with FTS5 full-text search. The index lives in an ignored `.arsenal/` folder and can always be rebuilt from the files.
 - **Local server.** A Node.js server that listens on `127.0.0.1` only, serves the War Room with a strict Content Security Policy, and needs no accounts or API keys.
 - **Live updates.** Watched workspace files are monitored, and open War Room tabs refresh through Server-Sent Events when those files change.

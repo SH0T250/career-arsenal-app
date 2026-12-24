@@ -1,7 +1,8 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
-import { HttpError, sendJson, type Route } from "./app.ts";
+import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import { actionQueueRoutes, type ActionQueueRoutesOptions } from "./action-queue-routes.ts";
 import { countOpenAnswers } from "../answers/bank.ts";
 import { answersRoutes, type AnswersRoutesOptions } from "./answers-routes.ts";
@@ -22,6 +23,12 @@ import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
+import {
+  APP_IDENTITY,
+  DEFAULT_APP_VERSION,
+  healthResponseSchema,
+  shutdownRequestSchema,
+} from "../desktop/schema.ts";
 
 /**
  * Where the browser asks for the logo. The one copy lives in docs/assets and is
@@ -31,8 +38,17 @@ export const BRAND_MARK_PATH = "/brand/career-arsenal-mark.svg";
 
 const BRAND_MARK_FILE = "career-arsenal-mark.svg";
 
+export interface DesktopRouteOptions {
+  readonly instanceId: string;
+  readonly version: string;
+  readonly workspaceId?: string;
+  readonly shutdownToken?: string;
+  readonly onShutdown?: () => void;
+}
+
 export interface AppRoutesOptions {
   liveHub?: LiveHub;
+  desktop?: DesktopRouteOptions;
   getStatus?: () => StatusResponse;
   actionQueue?: ActionQueueRoutesOptions;
   applications?: ApplicationsRoutesOptions;
@@ -99,11 +115,22 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
       throw new HttpError(404, "not_found", "File not found.");
     }
   };
+  const healthPayload = healthResponseSchema.parse({
+    ok: true,
+    app: APP_IDENTITY,
+    version: options.desktop?.version ?? DEFAULT_APP_VERSION,
+    instanceId: options.desktop?.instanceId ?? randomUUID(),
+    ...(options.desktop?.workspaceId ? { workspaceId: options.desktop.workspaceId } : {}),
+  });
+
   const routes: Route[] = [
     {
       method: "GET",
       path: "/api/health",
-      handler: (_req, res) => sendJson(res, 200, { ok: true }),
+      handler: (_req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        sendJson(res, 200, healthPayload);
+      },
     },
     {
       method: "GET",
@@ -195,6 +222,43 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));
+  }
+  const triggerShutdown = options.desktop?.onShutdown;
+  const expectedShutdownToken = options.desktop?.shutdownToken;
+  if (options.desktop && triggerShutdown && expectedShutdownToken) {
+    const desktopOpts = options.desktop;
+    const expectedIdBuf = Buffer.from(desktopOpts.instanceId, "utf8");
+    const expectedTokenBuf = Buffer.from(expectedShutdownToken, "utf8");
+    routes.push({
+      method: "POST",
+      path: "/api/desktop/shutdown",
+      handler: async (req, res) => {
+        const rawBody = await readJson(req, 1024);
+        const parsed = shutdownRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new HttpError(400, "invalid_request", "Shutdown request body is not valid.");
+        }
+        const providedIdBuf = Buffer.from(parsed.data.instanceId, "utf8");
+        const providedTokenBuf = Buffer.from(parsed.data.shutdownToken, "utf8");
+        const idOk =
+          providedIdBuf.length === expectedIdBuf.length &&
+          timingSafeEqual(providedIdBuf, expectedIdBuf);
+        const tokenOk =
+          providedTokenBuf.length === expectedTokenBuf.length &&
+          timingSafeEqual(providedTokenBuf, expectedTokenBuf);
+        if (!idOk || !tokenOk) {
+          throw new HttpError(
+            403,
+            "shutdown_unauthorized",
+            "Shutdown credentials do not match this server.",
+          );
+        }
+        sendJson(res, 200, { ok: true, stopping: true });
+        setImmediate(() => {
+          triggerShutdown();
+        });
+      },
+    });
   }
   return routes;
 }

@@ -92,6 +92,30 @@ jobs:
       - run: npm run format:check
       - run: npm run test
       - run: npm run guard
+      - name: Desktop launcher smoke check
+        run: |
+          DEMO_COPY="$RUNNER_TEMP/ca-desktop-demo"
+          rm -rf "$DEMO_COPY"
+          cp -R demo "$DEMO_COPY"
+          SHORTCUT_DIR="$RUNNER_TEMP/ca-shortcut"
+          rm -rf "$SHORTCUT_DIR"
+          CAREER_OPS_ROOT="$DEMO_COPY" node arsenal/scripts/launch.ts start --port 17777
+          CAREER_OPS_ROOT="$DEMO_COPY" node arsenal/scripts/launch.ts status --port 17777
+          CAREER_OPS_ROOT="$DEMO_COPY" node arsenal/scripts/launch.ts stop --port 17777
+          node arsenal/scripts/launch.ts shortcut --dry-run --target-dir "$SHORTCUT_DIR"
+          node arsenal/scripts/launch.ts shortcut --target-dir "$SHORTCUT_DIR"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f "$SHORTCUT_DIR/Career Arsenal.lnk"
+            cmd //c "arsenal\\desktop\\windows\\Career Arsenal.cmd" --help > /dev/null
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            test -x "$SHORTCUT_DIR/Career Arsenal.command"
+            "arsenal/desktop/macos/Career Arsenal.command" --help > /dev/null
+          else
+            test -f "$SHORTCUT_DIR/career-arsenal.desktop"
+            if command -v desktop-file-validate >/dev/null 2>&1; then
+              desktop-file-validate "$SHORTCUT_DIR/career-arsenal.desktop"
+            fi
+          fi
       - name: Install Chromium for the browser tests
         run: |
           # Linux also needs the system libraries Chromium uses. The macOS and

@@ -1368,7 +1368,27 @@ GitHub reads the root `LICENSE` file to show the license badge on the repository
 
 ## PR 22. Desktop integration
 
-Not started. This section will be written when that pull request is built.
+### Why this pull request exists
+
+Running Career Arsenal from a terminal works well during development, but daily use should feel like opening a native desktop app: one click starts the local server if it is off, opens the War Room in a dedicated Chromium app window, and stops cleanly when you are done. This pull request adds cross-platform desktop launcher tooling with zero new runtime dependencies (no Electron, no Tauri), extends document file and folder openers to macOS and Linux with Windows raise-to-front behavior, and ships generated icon assets rasterized from the untouched `docs/assets/career-arsenal-mark.svg`.
+
+### Architecture and security boundaries
+
+- **Strict typed core (`arsenal/src/desktop/`).** All launcher logic lives in strict TypeScript modules with Zod `.strict()` schemas at every boundary: `schema.ts`, `paths.ts`, `health.ts`, `state.ts`, `browser.ts`, `opener.ts`, `shortcut.ts`, `server-control.ts`, `cli.ts`, and centralized copy in `messages.ts`.
+- **Health identity and authenticated safe stop (`GET /api/health` and `POST /api/desktop/shutdown`).** `GET /api/health` keeps `ok: true` and adds `app: "career-arsenal"`, `version`, a per-start `instanceId` (public identity, not a secret), and a hashed `workspaceId`. `POST /api/desktop/shutdown` is registered only when the desktop launcher starts the server with a private 256-bit `shutdownToken` (ordinary `npm start` does not expose the route). It passes the same host, same-origin, and `X-Dashboard: 1` write gates plus constant-time verification of both `instanceId` and `shutdownToken`. Both health and shutdown requests set `redirect: "error"` so they never leave loopback. State files are scoped per port (`.arsenal/launcher-state-<port>.json`, written atomically with mode `0600` on POSIX, always outside `engine/`), and `stop` never falls back to blind PID-only killing.
+- **Single-instance lock.** A short-lived exclusive lock file (`.arsenal/launcher.lock`) prevents two rapid double-clicks from racing to spawn duplicate servers, with automatic stale-lock recovery when the lock holder PID is no longer alive.
+- **No shell interpolation.** Every browser launch, document opener, and Windows PowerShell helper uses `execFile` or `spawn` with `shell: false` and explicit argv arrays. Windows PowerShell helpers receive file paths and URLs through environment variables (`$env:CA_OPEN_TARGET`, `$env:CA_OPEN_URL`, `$env:CA_REPO_ROOT`, `$env:CA_SHORTCUT_DIR`, `$env:CA_ICON_PATH`).
+- **Cross-platform document openers.** `POST /api/open-folder` and `POST /api/open-file` preserve all packet mirror confinement and extension allowlist checks while routing through `arsenal/src/desktop/opener.ts`: Windows (`explorer.exe`, `notepad.exe`, `Start-Process`), macOS (`open -a Finder` for folders so `.app` directories are never launched as applications, and `open` for allowlisted files), and Linux (`xdg-open` checked via exit status, returning `501 unsupported_platform` only when `xdg-open` is absent or on unsupported operating systems).
+- **Thin OS wrappers and per-user shortcuts.** `arsenal/scripts/launch.ts` exposes `open`, `start`, `stop`, `toggle`, `status`, and `shortcut` (wired to `npm run app`, `app:start`, `app:stop`, `app:toggle`, `app:status`, and `app:shortcut`). Thin wrappers live under `arsenal/desktop/windows/` and `arsenal/desktop/macos/`, and `npm run app:shortcut` generates working per-user shortcuts (Windows `.lnk`, macOS `.command`, Linux `.desktop`) with no admin privileges.
+- **Icon assets.** PNG icons (16 px to 512 px) and a multi-resolution Windows `.ico` under `arsenal/assets/icons/` are rasterized directly from the untouched `docs/assets/career-arsenal-mark.svg`.
+
+### Verification
+
+- `tests/desktop-builders.test.ts`: unit tests for browser app-mode command builders, cross-platform document openers, Windows/macOS/Linux shortcut builders and safe quoting, CLI argument parsing, and safe state path resolution.
+- `tests/desktop-control.test.ts`: unit tests for health probing, atomic `0600` state files, single-instance lock contention and stale recovery, foreign port refusal, unmanaged server refusal, instance ID mismatch refusal, PID reuse protection, and graceful shutdown flow.
+- `tests/desktop-integration.test.ts`: live loopback tests for `GET /api/health`, `POST /api/desktop/shutdown` security gates, real `serve.ts` start/reuse/status/stop lifecycle on a disposable copy of `demo/`, and foreign listener non-interference.
+- `tests/server-documents.test.ts`: updated to verify Windows, macOS, and Linux openers plus `501 unsupported_platform` when `xdg-open` is missing or the platform is unsupported.
+- `.github/workflows/ci.yml`: cross-OS desktop launcher smoke step running `start`, `status`, `stop`, `shortcut --dry-run`, temp-folder shortcut creation, and OS wrapper checks on Ubuntu, Windows, and macOS.
 
 ## PR 23. Engine additions: parsers and sources
 
