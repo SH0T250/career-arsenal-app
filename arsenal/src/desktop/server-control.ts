@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DASHBOARD_HEADER, LOOPBACK_HOST } from "../server/security.ts";
 import { probeHealth, type PortProbeResult } from "./health.ts";
 import {
+  formatEarlyExit,
   formatForeignPort,
   formatInstanceMismatchRefused,
   formatNotRunning,
@@ -13,7 +14,9 @@ import {
   formatServerStopped,
   formatStaleStateCleared,
   formatStartupTimeout,
+  formatStopFailed,
   formatUnmanagedServerRunning,
+  formatWorkspaceMismatch,
 } from "./messages.ts";
 import type { DesktopPaths } from "./paths.ts";
 import { LAUNCHER_STATE_VERSION, type HealthResponse, type LauncherState } from "./schema.ts";
@@ -35,12 +38,23 @@ export class ForeignPortError extends Error {
   }
 }
 
+export class WorkspaceMismatchError extends Error {
+  readonly port: number;
+  constructor(port: number) {
+    super(formatWorkspaceMismatch(port));
+    this.name = "WorkspaceMismatchError";
+    this.port = port;
+  }
+}
+
 export class StartupTimeoutError extends Error {
   readonly port: number;
-  constructor(port: number, logTail: string) {
-    super(formatStartupTimeout(port, logTail));
+  readonly earlyExit: boolean;
+  constructor(port: number, logTail: string, earlyExit = false) {
+    super(earlyExit ? formatEarlyExit(port, logTail) : formatStartupTimeout(port, logTail));
     this.name = "StartupTimeoutError";
     this.port = port;
+    this.earlyExit = earlyExit;
   }
 }
 
@@ -57,16 +71,17 @@ export interface ServerControlDeps {
     repoRoot: string;
     port: number;
     instanceId: string;
+    shutdownToken: string;
     logFile: string;
     env: NodeJS.ProcessEnv;
   }) => SpawnedServerHandle;
   readonly sleepFn?: (ms: number) => Promise<void>;
   readonly nowFn?: () => number;
   readonly uuidFn?: () => string;
+  readonly tokenFn?: () => string;
   readonly startupTimeoutMs?: number;
   readonly shutdownTimeoutMs?: number;
   readonly pollIntervalMs?: number;
-  readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -89,6 +104,7 @@ export type StartOutcome =
 
 export type StopOutcome =
   | { readonly status: "stopped"; readonly message: string }
+  | { readonly status: "stop_failed"; readonly message: string }
   | { readonly status: "not_running"; readonly message: string }
   | { readonly status: "stale_cleared"; readonly message: string }
   | { readonly status: "refused_unmanaged"; readonly message: string }
@@ -127,6 +143,10 @@ function defaultKillPid(pid: number, signal?: NodeJS.Signals | number): void {
   }
 }
 
+function defaultGenerateToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
 export function readLogTail(logFile: string, maxLines = 20): string {
   try {
     const content = readFileSync(logFile, "utf8");
@@ -141,6 +161,7 @@ function defaultSpawnServer(opts: {
   repoRoot: string;
   port: number;
   instanceId: string;
+  shutdownToken: string;
   logFile: string;
   env: NodeJS.ProcessEnv;
 }): SpawnedServerHandle {
@@ -157,8 +178,11 @@ function defaultSpawnServer(opts: {
         ...opts.env,
         PORT: String(opts.port),
         CAREER_ARSENAL_INSTANCE_ID: opts.instanceId,
+        CAREER_ARSENAL_SHUTDOWN_TOKEN: opts.shutdownToken,
       },
     });
+    // Attach an error handler so async spawn failures never become uncaught exceptions.
+    child.on("error", () => {});
     child.unref();
     return { pid: child.pid };
   } finally {
@@ -169,6 +193,7 @@ function defaultSpawnServer(opts: {
 export async function requestGracefulShutdown(
   port: number,
   instanceId: string,
+  shutdownToken: string,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 3_000,
 ): Promise<{ readonly ok: boolean; readonly status?: number }> {
@@ -179,12 +204,13 @@ export async function requestGracefulShutdown(
     const origin = `http://${LOOPBACK_HOST}:${port}`;
     const res = await fetchImpl(`${origin}/api/desktop/shutdown`, {
       method: "POST",
+      redirect: "error",
       headers: {
         Origin: origin,
         [DASHBOARD_HEADER]: "1",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ instanceId }),
+      body: JSON.stringify({ instanceId, shutdownToken }),
       signal: controller.signal,
     });
     return { ok: res.ok, status: res.status };
@@ -202,12 +228,14 @@ export async function startManagedServer(
   const probe =
     deps.probeHealthFn ??
     ((p: number) => probeHealth(p, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}));
+  const fetchImpl = deps.fetchImpl ?? fetch;
   const aliveCheck = deps.isPidAliveFn ?? isPidAlive;
   const killPid = deps.killPidFn ?? defaultKillPid;
   const spawnServer = deps.spawnServerFn ?? defaultSpawnServer;
   const sleep = deps.sleepFn ?? defaultSleep;
   const now = deps.nowFn ?? (() => Date.now());
   const uuid = deps.uuidFn ?? randomUUID;
+  const generateToken = deps.tokenFn ?? defaultGenerateToken;
   const startupTimeoutMs = deps.startupTimeoutMs ?? 30_000;
   const pollIntervalMs = deps.pollIntervalMs ?? 500;
   const env = deps.env ?? process.env;
@@ -220,6 +248,9 @@ export async function startManagedServer(
   try {
     const initial = await probe(paths.port);
     if (initial.kind === "ours") {
+      if (initial.health.workspaceId && initial.health.workspaceId !== paths.workspaceId) {
+        throw new WorkspaceMismatchError(paths.port);
+      }
       return {
         status: "reused",
         url: paths.url,
@@ -242,11 +273,13 @@ export async function startManagedServer(
 
     ensurePrivateDir(paths.stateDir);
     const expectedInstanceId = uuid();
+    const shutdownToken = generateToken();
     const startedAt = new Date(now()).toISOString();
     const handle = spawnServer({
       repoRoot: paths.repoRoot,
       port: paths.port,
       instanceId: expectedInstanceId,
+      shutdownToken,
       logFile: paths.logFile,
       env,
     });
@@ -264,10 +297,18 @@ export async function startManagedServer(
           pid: handle.pid,
           startedAt,
           instanceId: expectedInstanceId,
+          shutdownToken,
           port: paths.port,
           dataRoot: paths.dataRoot,
+          workspaceId: paths.workspaceId,
         };
-        writeLauncherState(paths.stateFile, state);
+        try {
+          writeLauncherState(paths.stateFile, state);
+        } catch (writeError) {
+          // Do not leave a newly spawned server unmanaged if writing its state file fails.
+          await requestGracefulShutdown(paths.port, expectedInstanceId, shutdownToken, fetchImpl);
+          throw writeError;
+        }
         return {
           status: "started",
           url: paths.url,
@@ -278,7 +319,6 @@ export async function startManagedServer(
         };
       }
       if (check.kind === "foreign") {
-        // Another process took the port while we were starting; stop only our own child.
         if (aliveCheck(handle.pid)) {
           try {
             killPid(handle.pid);
@@ -289,7 +329,7 @@ export async function startManagedServer(
         throw new ForeignPortError(paths.port, check.reason);
       }
       if (!aliveCheck(handle.pid)) {
-        throw new StartupTimeoutError(paths.port, readLogTail(paths.logFile));
+        throw new StartupTimeoutError(paths.port, readLogTail(paths.logFile), true);
       }
       await sleep(pollIntervalMs);
     }
@@ -301,7 +341,7 @@ export async function startManagedServer(
         // Ignore cleanup failure.
       }
     }
-    throw new StartupTimeoutError(paths.port, readLogTail(paths.logFile));
+    throw new StartupTimeoutError(paths.port, readLogTail(paths.logFile), false);
   } finally {
     release();
   }
@@ -316,12 +356,10 @@ export async function stopManagedServer(
     ((p: number) => probeHealth(p, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}));
   const fetchImpl = deps.fetchImpl ?? fetch;
   const aliveCheck = deps.isPidAliveFn ?? isPidAlive;
-  const killPid = deps.killPidFn ?? defaultKillPid;
   const sleep = deps.sleepFn ?? defaultSleep;
   const now = deps.nowFn ?? (() => Date.now());
   const shutdownTimeoutMs = deps.shutdownTimeoutMs ?? 10_000;
   const pollIntervalMs = deps.pollIntervalMs ?? 200;
-  const platform = deps.platform ?? process.platform;
 
   const release = await acquireLauncherLock(paths.lockFile, {
     now,
@@ -398,8 +436,19 @@ export async function stopManagedServer(
       };
     }
 
-    // Instance ID matched: request graceful shutdown over loopback first.
-    await requestGracefulShutdown(paths.port, state.instanceId, fetchImpl);
+    // Request authenticated graceful shutdown over loopback; never fall back to blind PID kill.
+    const shutdownRes = await requestGracefulShutdown(
+      paths.port,
+      state.instanceId,
+      state.shutdownToken,
+      fetchImpl,
+    );
+    if (!shutdownRes.ok) {
+      return {
+        status: "stop_failed",
+        message: formatStopFailed(paths.port, state.pid),
+      };
+    }
 
     const deadline = now() + shutdownTimeoutMs;
     while (now() < deadline) {
@@ -414,30 +463,10 @@ export async function stopManagedServer(
       await sleep(pollIntervalMs);
     }
 
-    // Last resort: only our verified instanceId matched, so signal only the recorded PID.
-    if (aliveCheck(state.pid)) {
-      try {
-        if (platform !== "win32") {
-          killPid(state.pid, "SIGTERM");
-          const termDeadline = now() + 3_000;
-          while (now() < termDeadline && aliveCheck(state.pid)) {
-            await sleep(pollIntervalMs);
-          }
-          if (aliveCheck(state.pid)) {
-            killPid(state.pid, "SIGKILL");
-          }
-        } else {
-          killPid(state.pid);
-        }
-      } catch {
-        // Process may have exited between check and signal.
-      }
-    }
-
-    removeLauncherState(paths.stateFile);
+    // Keep state file intact when shutdown could not be confirmed.
     return {
-      status: "stopped",
-      message: formatServerStopped(paths.port),
+      status: "stop_failed",
+      message: formatStopFailed(paths.port, state.pid),
     };
   } finally {
     release();
@@ -451,12 +480,9 @@ export async function getDesktopStatus(
   const probe =
     deps.probeHealthFn ??
     ((p: number) => probeHealth(p, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}));
-  const aliveCheck = deps.isPidAliveFn ?? isPidAlive;
 
-  const [probeResult, stateResult] = await Promise.all([
-    probe(paths.port),
-    Promise.resolve(readLauncherState(paths.stateFile)),
-  ]);
+  const probeResult = await probe(paths.port);
+  const stateResult = readLauncherState(paths.stateFile);
 
   if (probeResult.kind === "foreign") {
     return { state: "foreign_port", port: paths.port, reason: probeResult.reason };
@@ -487,9 +513,6 @@ export async function getDesktopStatus(
   }
 
   if (stateResult.kind === "ok") {
-    if (!aliveCheck(stateResult.state.pid)) {
-      return { state: "stale_state", port: paths.port, pid: stateResult.state.pid };
-    }
     return { state: "stale_state", port: paths.port, pid: stateResult.state.pid };
   }
 

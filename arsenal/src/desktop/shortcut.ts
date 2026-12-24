@@ -11,15 +11,30 @@ export function quotePosixArg(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Freedesktop .desktop Exec argument quoting per Desktop Entry Specification. */
+/**
+ * Escapes a Freedesktop .desktop string value (used for Path= and Icon=).
+ */
+export function escapeDesktopString(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\r", "\\r")
+    .replaceAll("\t", "\\t");
+}
+
+/**
+ * Freedesktop .desktop Exec argument quoting per Desktop Entry Specification:
+ * two escaping passes apply (Exec quoting + general desktop string escaping),
+ * so a literal backslash inside a quoted argument becomes four backslashes.
+ */
 export function quoteDesktopExecArg(value: string): string {
-  const escaped = value
+  const execQuoted = value
     .replaceAll("\\", "\\\\")
     .replaceAll('"', '\\"')
     .replaceAll("$", "\\$")
     .replaceAll("`", "\\`")
     .replaceAll("%", "%%");
-  return `"${escaped}"`;
+  return `"${escapeDesktopString(execQuoted)}"`;
 }
 
 export interface WindowsShortcutCommand {
@@ -38,15 +53,20 @@ export function buildWindowsShortcutCommand(options: ShortcutOptions): WindowsSh
     "windows",
     "install-shortcut.ps1",
   );
-  const shortcutPath = join(parsed.targetDir, "Career Arsenal.lnk");
+  const env: Record<string, string> = {
+    CA_REPO_ROOT: parsed.repoRoot,
+    CA_ICON_PATH: parsed.iconPath,
+  };
+  if (parsed.targetDir) {
+    env.CA_SHORTCUT_DIR = parsed.targetDir;
+  }
+  const shortcutPath = parsed.targetDir
+    ? join(parsed.targetDir, "Career Arsenal.lnk")
+    : "Desktop/Career Arsenal.lnk";
   return {
     command: "powershell.exe",
     args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
-    env: {
-      CA_SHORTCUT_DIR: parsed.targetDir,
-      CA_REPO_ROOT: parsed.repoRoot,
-      CA_ICON_PATH: parsed.iconPath,
-    },
+    env,
     shortcutPath,
   };
 }
@@ -73,9 +93,9 @@ export function buildLinuxDesktopContent(options: ShortcutOptions): string {
     "Type=Application",
     "Name=Career Arsenal",
     "Comment=Local-first job search command center",
-    `Path=${parsed.repoRoot}`,
+    `Path=${escapeDesktopString(parsed.repoRoot)}`,
     `Exec=${execLine}`,
-    `Icon=${parsed.iconPath}`,
+    `Icon=${escapeDesktopString(parsed.iconPath)}`,
     "Terminal=false",
     "Categories=Office;Utility;",
     "StartupNotify=true",
@@ -98,13 +118,19 @@ export async function installShortcut(options: ShortcutOptions): Promise<Shortcu
     if (parsed.dryRun) {
       return { shortcutPath: cmd.shortcutPath, dryRun: true, preview };
     }
-    mkdirSync(parsed.targetDir, { recursive: true });
+    if (parsed.targetDir) {
+      mkdirSync(parsed.targetDir, { recursive: true });
+    }
     await execFileAsync(cmd.command, [...cmd.args], {
       windowsHide: true,
       timeout: 15_000,
       env: { ...process.env, ...cmd.env },
     });
     return { shortcutPath: cmd.shortcutPath, dryRun: false, preview };
+  }
+
+  if (!parsed.targetDir) {
+    throw new Error("Target directory is required for macOS and Linux shortcuts.");
   }
 
   if (parsed.platform === "darwin") {

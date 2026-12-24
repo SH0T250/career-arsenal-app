@@ -6,6 +6,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +17,8 @@ export type ReadStateResult =
   | { readonly kind: "ok"; readonly state: LauncherState }
   | { readonly kind: "missing" }
   | { readonly kind: "corrupt" };
+
+const LOCK_WRITE_GRACE_MS = 2_000;
 
 function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
@@ -56,7 +59,7 @@ export function readLauncherState(stateFile: string): ReadStateResult {
 }
 
 /**
- * Atomically writes launcher-state.json using temp file + rename and 0600 permissions on POSIX.
+ * Atomically writes launcher state using temp file + rename and 0600 permissions on POSIX.
  */
 export function writeLauncherState(stateFile: string, state: LauncherState): void {
   const validated = launcherStateSchema.parse(state);
@@ -117,29 +120,62 @@ function isLockStale(
   nowMs: number,
   isPidAliveFn: (pid: number) => boolean,
 ): boolean {
+  let rawText: string;
+  let mtimeMs: number;
   try {
-    const raw: unknown = JSON.parse(readFileSync(lockFile, "utf8"));
-    const parsed = launcherLockSchema.safeParse(raw);
-    if (!parsed.success) return true;
-    if (!isPidAliveFn(parsed.data.pid)) return true;
-    const acquiredMs = Date.parse(parsed.data.acquiredAt);
-    if (!Number.isFinite(acquiredMs)) return true;
-    return nowMs - acquiredMs > staleMs;
+    mtimeMs = statSync(lockFile).mtimeMs;
+    rawText = readFileSync(lockFile, "utf8");
   } catch (error: unknown) {
-    // ENOENT means lock was just released; corrupt JSON means stale.
     return errorCode(error) !== "ENOENT";
+  }
+
+  // A brand-new empty or partial file may still be mid-write by its creator.
+  if (!rawText.trim()) {
+    return nowMs - mtimeMs > LOCK_WRITE_GRACE_MS;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    return nowMs - mtimeMs > LOCK_WRITE_GRACE_MS;
+  }
+
+  const parsed = launcherLockSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    return nowMs - mtimeMs > LOCK_WRITE_GRACE_MS;
+  }
+  if (!isPidAliveFn(parsed.data.pid)) return true;
+  const acquiredMs = Date.parse(parsed.data.acquiredAt);
+  if (!Number.isFinite(acquiredMs)) return true;
+  return nowMs - acquiredMs > staleMs;
+}
+
+function tryReclaimStaleLock(lockFile: string): void {
+  // Atomically rename away first so two contenders never unlink a third party's fresh lock.
+  const reclaimed = `${lockFile}.reclaim.${process.pid}.${randomBytes(6).toString("hex")}`;
+  try {
+    renameSync(lockFile, reclaimed);
+  } catch {
+    return;
+  }
+  try {
+    unlinkSync(reclaimed);
+  } catch {
+    // Ignore cleanup errors on the reclaimed copy.
   }
 }
 
 /**
  * Acquires a short-lived exclusive lock file so two quick double-clicks never
- * race to spawn duplicate servers.
+ * race to spawn duplicate servers. Default timeout exceeds the 30 s server
+ * startup window so a second double-click waits and reuses the new server.
  */
 export async function acquireLauncherLock(
   lockFile: string,
   options: AcquireLockOptions = {},
 ): Promise<() => void> {
-  const timeoutMs = options.timeoutMs ?? 15_000;
+  const timeoutMs = options.timeoutMs ?? 35_000;
   const staleMs = options.staleMs ?? 45_000;
   const pollMs = options.pollMs ?? 100;
   const now = options.now ?? (() => Date.now());
@@ -149,12 +185,14 @@ export async function acquireLauncherLock(
   const deadline = now() + timeoutMs;
 
   for (;;) {
+    const token = randomBytes(12).toString("hex");
     try {
       const fd = openSync(lockFile, "wx", 0o600);
       try {
         const body = JSON.stringify({
           pid: process.pid,
           acquiredAt: new Date(now()).toISOString(),
+          token,
         });
         writeFileSync(fd, `${body}\n`, "utf8");
       } finally {
@@ -165,19 +203,21 @@ export async function acquireLauncherLock(
         if (released) return;
         released = true;
         try {
+          const current = launcherLockSchema.safeParse(JSON.parse(readFileSync(lockFile, "utf8")));
+          if (current.success && current.data.token !== token) {
+            return;
+          }
           unlinkSync(lockFile);
         } catch (error: unknown) {
-          if (errorCode(error) !== "ENOENT") throw error;
+          if (errorCode(error) !== "ENOENT") {
+            // Do not crash release on transient read error.
+          }
         }
       };
     } catch (error: unknown) {
       if (errorCode(error) !== "EEXIST") throw error;
       if (isLockStale(lockFile, staleMs, now(), aliveCheck)) {
-        try {
-          unlinkSync(lockFile);
-        } catch (unlinkErr: unknown) {
-          if (errorCode(unlinkErr) !== "ENOENT") throw unlinkErr;
-        }
+        tryReclaimStaleLock(lockFile);
         continue;
       }
       if (now() >= deadline) {

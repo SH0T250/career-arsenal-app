@@ -9,6 +9,7 @@ export type PortProbeResult =
 export interface ProbeHealthOptions {
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  readonly retryOnTimeout?: boolean;
 }
 
 function extractErrorCode(error: unknown): string | undefined {
@@ -24,20 +25,14 @@ function extractErrorCode(error: unknown): string | undefined {
 }
 
 function isConnectionRefused(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  return code === "ECONNREFUSED";
+  return extractErrorCode(error) === "ECONNREFUSED";
 }
 
-/**
- * Probes http://127.0.0.1:<port>/api/health and classifies the listener as
- * free, ours (strictly matching Career Arsenal health schema), or foreign.
- */
-export async function probeHealth(
+async function probeOnce(
   port: number,
-  options: ProbeHealthOptions = {},
-): Promise<PortProbeResult> {
-  const timeoutMs = options.timeoutMs ?? 1_500;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<PortProbeResult | { readonly kind: "timeout" }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
@@ -46,6 +41,7 @@ export async function probeHealth(
     const res = await fetchImpl(`http://${LOOPBACK_HOST}:${port}/api/health`, {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -67,7 +63,7 @@ export async function probeHealth(
       return { kind: "free" };
     }
     if (error instanceof Error && error.name === "AbortError") {
-      return { kind: "foreign", reason: "health probe timed out" };
+      return { kind: "timeout" };
     }
     const code = extractErrorCode(error);
     return {
@@ -77,4 +73,28 @@ export async function probeHealth(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Probes http://127.0.0.1:<port>/api/health (refusing redirects) and classifies
+ * the listener as free, ours, or foreign. Retries once on timeout so a busy
+ * local server is not misclassified as foreign.
+ */
+export async function probeHealth(
+  port: number,
+  options: ProbeHealthOptions = {},
+): Promise<PortProbeResult> {
+  const timeoutMs = options.timeoutMs ?? 1_500;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const retryOnTimeout = options.retryOnTimeout ?? true;
+
+  const first = await probeOnce(port, timeoutMs, fetchImpl);
+  if (first.kind !== "timeout") return first;
+
+  if (retryOnTimeout) {
+    const second = await probeOnce(port, timeoutMs, fetchImpl);
+    if (second.kind !== "timeout") return second;
+  }
+
+  return { kind: "foreign", reason: "health probe timed out" };
 }

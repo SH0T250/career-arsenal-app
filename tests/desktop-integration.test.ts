@@ -17,6 +17,9 @@ import { startServer } from "../arsenal/src/server/app.ts";
 import { appRoutes } from "../arsenal/src/server/routes.ts";
 import { LOOPBACK_HOST } from "../arsenal/src/server/security.ts";
 
+const TEST_TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const WRONG_TOKEN = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
 const repoRoot = repoRootFromImport(import.meta.url);
 const tempDirs: string[] = [];
 const closers: Array<() => Promise<void>> = [];
@@ -59,7 +62,32 @@ afterEach(async () => {
 });
 
 describe("health identity and POST /api/desktop/shutdown route", () => {
-  it("returns strict health identity and enforces shutdown write gates + instanceId", async () => {
+  it("does not expose shutdown route when shutdownToken is not configured (npm start)", async () => {
+    const srv = await startServer({
+      port: 0,
+      staticDir: resolve(repoRoot, "arsenal", "public"),
+      routes: appRoutes(repoRoot, {
+        desktop: {
+          instanceId: "inst-manual-check-01",
+          version: "0.1.0",
+        },
+      }),
+    });
+    closers.push(() => srv.close());
+
+    const res = await fetch(`${srv.url}/api/desktop/shutdown`, {
+      method: "POST",
+      headers: {
+        Origin: srv.url,
+        "X-Dashboard": "1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ instanceId: "inst-manual-check-01", shutdownToken: TEST_TOKEN }),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it("returns strict health identity (never leaking shutdownToken) and enforces shutdown auth", async () => {
     let shutdownCount = 0;
     const srv = await startServer({
       port: 0,
@@ -68,6 +96,7 @@ describe("health identity and POST /api/desktop/shutdown route", () => {
         desktop: {
           instanceId: "inst-route-check-01",
           version: "0.1.0",
+          shutdownToken: TEST_TOKEN,
           onShutdown: () => {
             shutdownCount += 1;
           },
@@ -78,7 +107,9 @@ describe("health identity and POST /api/desktop/shutdown route", () => {
 
     const healthRes = await fetch(`${srv.url}/api/health`);
     expect(healthRes.status).toBe(200);
-    const health = healthResponseSchema.parse(await healthRes.json());
+    const rawHealth = await healthRes.text();
+    expect(rawHealth).not.toContain(TEST_TOKEN);
+    const health = healthResponseSchema.parse(JSON.parse(rawHealth));
     expect(health).toEqual({
       ok: true,
       app: "career-arsenal",
@@ -89,11 +120,8 @@ describe("health identity and POST /api/desktop/shutdown route", () => {
     // Missing X-Dashboard header -> 403
     const noHeader = await fetch(`${srv.url}/api/desktop/shutdown`, {
       method: "POST",
-      headers: {
-        Origin: srv.url,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ instanceId: "inst-route-check-01" }),
+      headers: { Origin: srv.url, "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "inst-route-check-01", shutdownToken: TEST_TOKEN }),
     });
     expect(noHeader.status).toBe(403);
 
@@ -105,44 +133,45 @@ describe("health identity and POST /api/desktop/shutdown route", () => {
         "X-Dashboard": "1",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ instanceId: "inst-route-check-01" }),
+      body: JSON.stringify({ instanceId: "inst-route-check-01", shutdownToken: TEST_TOKEN }),
     });
     expect(badOrigin.status).toBe(403);
 
     // Extra field rejected by Zod .strict() -> 400
     const badBody = await fetch(`${srv.url}/api/desktop/shutdown`, {
       method: "POST",
-      headers: {
-        Origin: srv.url,
-        "X-Dashboard": "1",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ instanceId: "inst-route-check-01", force: true }),
+      headers: { Origin: srv.url, "X-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        instanceId: "inst-route-check-01",
+        shutdownToken: TEST_TOKEN,
+        force: true,
+      }),
     });
     expect(badBody.status).toBe(400);
 
-    // Wrong instanceId -> 403 instance_mismatch
+    // Wrong shutdownToken -> 403
+    const wrongToken = await fetch(`${srv.url}/api/desktop/shutdown`, {
+      method: "POST",
+      headers: { Origin: srv.url, "X-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "inst-route-check-01", shutdownToken: WRONG_TOKEN }),
+    });
+    expect(wrongToken.status).toBe(403);
+    expect(shutdownCount).toBe(0);
+
+    // Wrong instanceId -> 403
     const wrongId = await fetch(`${srv.url}/api/desktop/shutdown`, {
       method: "POST",
-      headers: {
-        Origin: srv.url,
-        "X-Dashboard": "1",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ instanceId: "inst-wrong-value-99" }),
+      headers: { Origin: srv.url, "X-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "inst-wrong-value-99", shutdownToken: TEST_TOKEN }),
     });
     expect(wrongId.status).toBe(403);
     expect(shutdownCount).toBe(0);
 
-    // Matching instanceId -> 200 and triggers shutdown callback
+    // Matching instanceId + shutdownToken -> 200 and triggers shutdown callback
     const ok = await fetch(`${srv.url}/api/desktop/shutdown`, {
       method: "POST",
-      headers: {
-        Origin: srv.url,
-        "X-Dashboard": "1",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ instanceId: "inst-route-check-01" }),
+      headers: { Origin: srv.url, "X-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "inst-route-check-01", shutdownToken: TEST_TOKEN }),
     });
     expect(ok.status).toBe(200);
     await new Promise((r) => setTimeout(r, 50));
@@ -211,7 +240,6 @@ describe("real launcher lifecycle integration", () => {
 
     await expect(startManagedServer(paths, { env })).rejects.toBeInstanceOf(ForeignPortError);
 
-    // Foreign listener is still alive and answering.
     const stillUp = await fetch(`http://${LOOPBACK_HOST}:${addr.port}/`);
     expect(stillUp.status).toBe(200);
     expect(await stillUp.text()).toBe("foreign-service");

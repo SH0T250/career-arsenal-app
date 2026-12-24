@@ -10,6 +10,7 @@ import {
   startManagedServer,
   StartupTimeoutError,
   stopManagedServer,
+  WorkspaceMismatchError,
 } from "../arsenal/src/desktop/server-control.ts";
 import {
   acquireLauncherLock,
@@ -17,6 +18,9 @@ import {
   removeLauncherState,
   writeLauncherState,
 } from "../arsenal/src/desktop/state.ts";
+
+const TEST_TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TEST_WORKSPACE = "abcdef0123456789abcdef0123456789";
 
 const tempDirs: string[] = [];
 
@@ -34,26 +38,37 @@ afterEach(() => {
 });
 
 describe("probeHealth", () => {
-  it("classifies free, ours, and foreign listeners strictly", async () => {
-    const connRefusedFetch: typeof fetch = async () => {
+  it("classifies free, ours, foreign, rejects redirects, and retries once on timeout", async () => {
+    const connRefusedFetch: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe("error");
       const err = new Error("fetch failed") as Error & { cause?: { code: string } };
       err.cause = { code: "ECONNREFUSED" };
       throw err;
     };
     expect(await probeHealth(7777, { fetchImpl: connRefusedFetch })).toEqual({ kind: "free" });
 
-    const oursFetch: typeof fetch = async () =>
-      new Response(
+    let attempts = 0;
+    const retryTimeoutFetch: typeof fetch = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        const abortErr = new Error("aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      return new Response(
         JSON.stringify({
           ok: true,
           app: "career-arsenal",
           version: "0.1.0",
           instanceId: "inst-12345678",
+          workspaceId: TEST_WORKSPACE,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
-    const ours = await probeHealth(7777, { fetchImpl: oursFetch });
+    };
+    const ours = await probeHealth(7777, { fetchImpl: retryTimeoutFetch });
     expect(ours.kind).toBe("ours");
+    expect(attempts).toBe(2);
 
     const badPayloadFetch: typeof fetch = async () =>
       new Response(JSON.stringify({ ok: true, extra: "nope" }), { status: 200 });
@@ -67,7 +82,7 @@ describe("probeHealth", () => {
 describe("launcher state and single-instance lock", () => {
   it("writes atomically with 0600 permissions and rejects corrupt JSON", () => {
     const dir = makeTempDir();
-    const stateFile = join(dir, ".arsenal", "launcher-state.json");
+    const stateFile = join(dir, ".arsenal", "launcher-state-7777.json");
     expect(readLauncherState(stateFile)).toEqual({ kind: "missing" });
 
     writeLauncherState(stateFile, {
@@ -75,8 +90,10 @@ describe("launcher state and single-instance lock", () => {
       pid: 4242,
       startedAt: "2026-12-24T12:00:00.000Z",
       instanceId: "inst-abcdef12",
+      shutdownToken: TEST_TOKEN,
       port: 7777,
       dataRoot: dir,
+      workspaceId: TEST_WORKSPACE,
     });
     const readBack = readLauncherState(stateFile);
     expect(readBack.kind).toBe("ok");
@@ -91,20 +108,26 @@ describe("launcher state and single-instance lock", () => {
     expect(existsSync(stateFile)).toBe(false);
   });
 
-  it("recovers stale locks and serializes concurrent acquisitions", async () => {
+  it("recovers stale locks, does not break brand-new empty locks, and serializes waiters", async () => {
     const dir = makeTempDir();
-    const lockFile = join(dir, ".arsenal", "launcher.lock");
+    const lockFile = join(dir, ".arsenal", "launcher-7777.lock");
     writeLauncherState(join(dir, ".arsenal", "dummy.json"), {
       version: 1,
       pid: 1,
       startedAt: "2026-12-24T12:00:00.000Z",
       instanceId: "inst-abcdef12",
+      shutdownToken: TEST_TOKEN,
       port: 7777,
       dataRoot: dir,
+      workspaceId: TEST_WORKSPACE,
     });
     writeFileSync(
       lockFile,
-      JSON.stringify({ pid: 999999, acquiredAt: "2026-12-24T12:00:00.000Z" }),
+      JSON.stringify({
+        pid: 999999,
+        acquiredAt: "2026-12-24T12:00:00.000Z",
+        token: "stale-token-1234",
+      }),
       "utf8",
     );
 
@@ -132,12 +155,13 @@ describe("launcher state and single-instance lock", () => {
 });
 
 describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
-  it("starts a server, writes state, and reuses an already running instance", async () => {
+  it("starts a server, writes state, reuses matching workspace, and refuses mismatched workspace", async () => {
     const dir = makeTempDir();
     const paths = resolveDesktopPaths(dir, {}, "linux", dir, 7791);
     let probeCount = 0;
     const startRes = await startManagedServer(paths, {
       uuidFn: () => "inst-start-0001",
+      tokenFn: () => TEST_TOKEN,
       spawnServerFn: () => ({ pid: 5555 }),
       isPidAliveFn: (pid) => pid === 5555,
       sleepFn: async () => {},
@@ -151,6 +175,7 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
             app: "career-arsenal",
             version: "0.1.0",
             instanceId: "inst-start-0001",
+            workspaceId: paths.workspaceId,
           },
         };
       },
@@ -166,10 +191,26 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
           app: "career-arsenal",
           version: "0.1.0",
           instanceId: "inst-start-0001",
+          workspaceId: paths.workspaceId,
         },
       }),
     });
     expect(reuseRes.status).toBe("reused");
+
+    await expect(
+      startManagedServer(paths, {
+        probeHealthFn: async () => ({
+          kind: "ours",
+          health: {
+            ok: true,
+            app: "career-arsenal",
+            version: "0.1.0",
+            instanceId: "inst-start-0001",
+            workspaceId: "00000000000000000000000000000000",
+          },
+        }),
+      }),
+    ).rejects.toBeInstanceOf(WorkspaceMismatchError);
 
     const status = await getDesktopStatus(paths, {
       probeHealthFn: async () => ({
@@ -179,13 +220,14 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
           app: "career-arsenal",
           version: "0.1.0",
           instanceId: "inst-start-0001",
+          workspaceId: paths.workspaceId,
         },
       }),
     });
     expect(status.state).toBe("running_managed");
   });
 
-  it("refuses foreign ports and kills only its own child on startup timeout", async () => {
+  it("refuses foreign ports and distinguishes early exit from startup timeout", async () => {
     const dir = makeTempDir();
     const paths = resolveDesktopPaths(dir, {}, "linux", dir, 7792);
 
@@ -195,11 +237,25 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
       }),
     ).rejects.toBeInstanceOf(ForeignPortError);
 
+    // Early child exit
+    await expect(
+      startManagedServer(paths, {
+        uuidFn: () => "inst-early-0001",
+        tokenFn: () => TEST_TOKEN,
+        spawnServerFn: () => ({ pid: 7770 }),
+        isPidAliveFn: () => false,
+        sleepFn: async () => {},
+        probeHealthFn: async () => ({ kind: "free" }),
+      }),
+    ).rejects.toThrow(/exited before responding/i);
+
+    // Genuine timeout
     const killed: number[] = [];
     let clock = 1_000;
     await expect(
       startManagedServer(paths, {
         uuidFn: () => "inst-timeout-01",
+        tokenFn: () => TEST_TOKEN,
         spawnServerFn: () => ({ pid: 7771 }),
         isPidAliveFn: () => true,
         killPidFn: (pid) => {
@@ -216,7 +272,7 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
     expect(killed).toEqual([7771]);
   });
 
-  it("refuses to stop unmanaged servers, mismatched instances, foreign ports, or reused PIDs", async () => {
+  it("refuses unmanaged/mismatched/reused-PID stops and never blindly kills PID when shutdown fails", async () => {
     const dir = makeTempDir();
     const paths = resolveDesktopPaths(dir, {}, "linux", dir, 7793);
     const killed: number[] = [];
@@ -238,8 +294,10 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
       pid: 8888,
       startedAt: "2026-12-24T12:00:00.000Z",
       instanceId: "inst-recorded-01",
+      shutdownToken: TEST_TOKEN,
       port: 7793,
       dataRoot: paths.dataRoot,
+      workspaceId: paths.workspaceId,
     });
     const mismatch = await stopManagedServer(paths, {
       killPidFn: (pid) => killed.push(pid),
@@ -256,7 +314,25 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
     expect(mismatch.status).toBe("refused_mismatch");
     expect(killed).toEqual([]);
 
-    // 3. State file exists, port is free, PID 8888 is alive (OS reused PID!) -> clear state, NEVER kill!
+    // 3. Shutdown endpoint fails -> stop_failed, state file retained, zero blind PID kills!
+    const failedStop = await stopManagedServer(paths, {
+      killPidFn: (pid) => killed.push(pid),
+      fetchImpl: async () => new Response("denied", { status: 403 }),
+      probeHealthFn: async () => ({
+        kind: "ours",
+        health: {
+          ok: true,
+          app: "career-arsenal",
+          version: "0.1.0",
+          instanceId: "inst-recorded-01",
+        },
+      }),
+    });
+    expect(failedStop.status).toBe("stop_failed");
+    expect(killed).toEqual([]);
+    expect(existsSync(paths.stateFile)).toBe(true);
+
+    // 4. Port is free, PID 8888 alive (reused PID) -> clear state, NEVER kill!
     const stale = await stopManagedServer(paths, {
       isPidAliveFn: () => true,
       killPidFn: (pid) => killed.push(pid),
@@ -267,7 +343,7 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
     expect(existsSync(paths.stateFile)).toBe(false);
   });
 
-  it("stops a matching managed server gracefully via POST /api/desktop/shutdown", async () => {
+  it("stops a matching managed server gracefully with private shutdownToken", async () => {
     const dir = makeTempDir();
     const paths = resolveDesktopPaths(dir, {}, "linux", dir, 7794);
     writeLauncherState(paths.stateFile, {
@@ -275,23 +351,28 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
       pid: 9001,
       startedAt: "2026-12-24T12:00:00.000Z",
       instanceId: "inst-graceful-01",
+      shutdownToken: TEST_TOKEN,
       port: 7794,
       dataRoot: paths.dataRoot,
+      workspaceId: paths.workspaceId,
     });
 
     let shutdownCalled = false;
     let alive = true;
-    const killed: number[] = [];
 
     const stopRes = await stopManagedServer(paths, {
       isPidAliveFn: () => alive,
-      killPidFn: (pid) => killed.push(pid),
       sleepFn: async () => {},
       fetchImpl: async (input, init) => {
         expect(String(input)).toBe("http://127.0.0.1:7794/api/desktop/shutdown");
         expect(init?.method).toBe("POST");
-        const body = JSON.parse(String(init?.body)) as { instanceId: string };
+        expect(init?.redirect).toBe("error");
+        const body = JSON.parse(String(init?.body)) as {
+          instanceId: string;
+          shutdownToken: string;
+        };
         expect(body.instanceId).toBe("inst-graceful-01");
+        expect(body.shutdownToken).toBe(TEST_TOKEN);
         shutdownCalled = true;
         alive = false;
         return new Response(JSON.stringify({ ok: true, stopping: true }), { status: 200 });
@@ -312,7 +393,6 @@ describe("startManagedServer, stopManagedServer, and getDesktopStatus", () => {
 
     expect(stopRes.status).toBe("stopped");
     expect(shutdownCalled).toBe(true);
-    expect(killed).toEqual([]);
     expect(existsSync(paths.stateFile)).toBe(false);
   });
 });

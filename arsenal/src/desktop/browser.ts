@@ -2,6 +2,17 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { LOOPBACK_HOST } from "../server/security.ts";
+import { formatNoBrowserFound } from "./messages.ts";
+import { hasExecutableOnPath } from "./opener.ts";
+
+export class NoBrowserError extends Error {
+  readonly url: string;
+  constructor(url: string) {
+    super(formatNoBrowserFound(url));
+    this.name = "NoBrowserError";
+    this.url = url;
+  }
+}
 
 export interface BrowserLaunchCommand {
   readonly command: string;
@@ -90,6 +101,7 @@ export interface BuildBrowserCommandOptions {
   readonly profileDir: string;
   readonly platform: NodeJS.Platform;
   readonly browserPath: string | null;
+  readonly hasCommand?: ((name: string) => boolean) | undefined;
 }
 
 /**
@@ -140,6 +152,10 @@ export function buildBrowserLaunchCommand(
   }
 
   if (options.platform === "linux") {
+    const check = options.hasCommand ?? hasExecutableOnPath;
+    if (!check("xdg-open")) {
+      throw new NoBrowserError(options.url);
+    }
     return {
       command: "xdg-open",
       args: [options.url],

@@ -4,6 +4,7 @@ import {
   buildBrowserLaunchCommand,
   findAppBrowser,
   launchBrowser,
+  NoBrowserError,
 } from "../src/desktop/browser.ts";
 import { parseLauncherArgs } from "../src/desktop/cli.ts";
 import {
@@ -13,6 +14,10 @@ import {
   formatNotRunning,
   formatShortcutCreated,
   formatShortcutDryRun,
+  formatStatusManaged,
+  formatStatusStale,
+  formatStatusUnmanaged,
+  formatUnmanagedServerRunning,
   formatUnsupportedShortcutPlatform,
   LAUNCHER_USAGE,
 } from "../src/desktop/messages.ts";
@@ -24,6 +29,7 @@ import {
   startManagedServer,
   StartupTimeoutError,
   stopManagedServer,
+  WorkspaceMismatchError,
 } from "../src/desktop/server-control.ts";
 import { installShortcut } from "../src/desktop/shortcut.ts";
 import { repoRootFromImport } from "../src/paths.ts";
@@ -85,7 +91,8 @@ try {
     if (
       result.status === "refused_unmanaged" ||
       result.status === "refused_mismatch" ||
-      result.status === "refused_foreign"
+      result.status === "refused_foreign" ||
+      result.status === "stop_failed"
     ) {
       console.error(result.message);
       process.exit(1);
@@ -98,13 +105,15 @@ try {
     const status = await getDesktopStatus(paths);
     if (status.state === "running_managed") {
       const stopResult = await stopManagedServer(paths);
-      console.log(stopResult.message);
-      process.exit(stopResult.status === "stopped" ? 0 : 1);
+      if (stopResult.status === "stopped") {
+        console.log(stopResult.message);
+        process.exit(0);
+      }
+      console.error(stopResult.message);
+      process.exit(1);
     }
     if (status.state === "running_unmanaged") {
-      console.error(
-        `Career Arsenal is running on port ${paths.port}, but it was not started by the desktop launcher. Stop it from the terminal where it was started.`,
-      );
+      console.error(formatUnmanagedServerRunning(paths.port));
       process.exit(1);
     }
     if (status.state === "foreign_port") {
@@ -120,15 +129,11 @@ try {
   if (opts.command === "status") {
     const status = await getDesktopStatus(paths);
     if (status.state === "running_managed") {
-      console.log(
-        `Career Arsenal is running at ${status.url} (managed by launcher, PID ${status.pid}, version ${status.version}).`,
-      );
+      console.log(formatStatusManaged(status.url, status.pid, status.version));
       process.exit(0);
     }
     if (status.state === "running_unmanaged") {
-      console.log(
-        `Career Arsenal is running at ${status.url} (started outside the desktop launcher, version ${status.version}).`,
-      );
+      console.log(formatStatusUnmanaged(status.url, status.version));
       process.exit(0);
     }
     if (status.state === "foreign_port") {
@@ -136,9 +141,7 @@ try {
       process.exit(1);
     }
     if (status.state === "stale_state") {
-      console.log(
-        `Career Arsenal is not running on port ${status.port} (stale launcher state for PID ${status.pid}).`,
-      );
+      console.log(formatStatusStale(status.port, status.pid));
       process.exit(0);
     }
     console.log(formatNotRunning(status.port));
@@ -151,13 +154,17 @@ try {
       console.error(formatUnsupportedShortcutPlatform(platform));
       process.exit(1);
     }
-    const targetDir = opts.targetDir ? resolve(opts.targetDir) : paths.defaultShortcutDir;
+    const explicitTargetDir = opts.targetDir ? resolve(opts.targetDir) : undefined;
+    const targetDir =
+      supportedPlatform.data === "win32"
+        ? explicitTargetDir
+        : (explicitTargetDir ?? paths.defaultShortcutDir);
     const defaultIcon = supportedPlatform.data === "win32" ? paths.iconIcoPath : paths.iconPngPath;
     const iconPath = opts.iconPath ? resolve(opts.iconPath) : defaultIcon;
     const result = await installShortcut({
       platform: supportedPlatform.data,
       repoRoot: paths.repoRoot,
-      targetDir,
+      ...(targetDir ? { targetDir } : {}),
       iconPath,
       nodePath: process.execPath,
       dryRun: opts.dryRun,
@@ -171,7 +178,12 @@ try {
     process.exit(0);
   }
 } catch (error) {
-  if (error instanceof ForeignPortError || error instanceof StartupTimeoutError) {
+  if (
+    error instanceof ForeignPortError ||
+    error instanceof WorkspaceMismatchError ||
+    error instanceof StartupTimeoutError ||
+    error instanceof NoBrowserError
+  ) {
     console.error(error.message);
     process.exit(1);
   }

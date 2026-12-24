@@ -12,7 +12,12 @@ import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { instanceIdSchema } from "../src/desktop/schema.ts";
+import { computeWorkspaceId } from "../src/desktop/paths.ts";
+import {
+  DEFAULT_APP_VERSION,
+  instanceIdSchema,
+  shutdownTokenSchema,
+} from "../src/desktop/schema.ts";
 import { basename, dirname, resolve } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
@@ -22,15 +27,19 @@ function readAppVersion(root: string): string {
     const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as {
       version?: unknown;
     };
-    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.1.0";
+    return typeof pkg.version === "string" && pkg.version.trim()
+      ? pkg.version.trim()
+      : DEFAULT_APP_VERSION;
   } catch {
-    return "0.1.0";
+    return DEFAULT_APP_VERSION;
   }
 }
 
 const appVersion = readAppVersion(repoRoot);
 const envInstanceId = instanceIdSchema.safeParse(process.env.CAREER_ARSENAL_INSTANCE_ID);
 const instanceId = envInstanceId.success ? envInstanceId.data : randomUUID();
+const envShutdownToken = shutdownTokenSchema.safeParse(process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN);
+const shutdownToken = envShutdownToken.success ? envShutdownToken.data : undefined;
 
 let config;
 try {
@@ -371,7 +380,13 @@ const server = await startServer({
     desktop: {
       instanceId,
       version: appVersion,
-      onShutdown: () => stop("DESKTOP_SHUTDOWN"),
+      workspaceId: computeWorkspaceId(config.dataRoot),
+      ...(shutdownToken
+        ? {
+            shutdownToken,
+            onShutdown: () => stop("DESKTOP_SHUTDOWN"),
+          }
+        : {}),
     },
     actionQueue: {
       db: workspaceDb.db,

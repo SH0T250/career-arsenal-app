@@ -43,7 +43,10 @@ export function parseLauncherArgs(argv: readonly string[]): ParseCliResult {
       }
       const parsedPort = portSchema.safeParse(Number(next));
       if (!parsedPort.success) {
-        return { kind: "error", reason: "Port must be an integer between 1024 and 65535." };
+        return {
+          kind: "error",
+          reason: "Port must be an integer between 1 and 65535 (excluding 80).",
+        };
       }
       port = parsedPort.data;
       i += 1;
@@ -56,7 +59,10 @@ export function parseLauncherArgs(argv: readonly string[]): ParseCliResult {
       }
       const parsedPort = portSchema.safeParse(Number(raw));
       if (!parsedPort.success) {
-        return { kind: "error", reason: "Port must be an integer between 1024 and 65535." };
+        return {
+          kind: "error",
+          reason: "Port must be an integer between 1 and 65535 (excluding 80).",
+        };
       }
       port = parsedPort.data;
       continue;

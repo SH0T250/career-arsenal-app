@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { databasePath } from "../db/database.ts";
+import { canonical, databasePath } from "../db/database.ts";
 import { loadConfig } from "../server/config.ts";
 import { LOOPBACK_HOST } from "../server/security.ts";
 
@@ -8,6 +9,7 @@ export interface DesktopPaths {
   readonly repoRoot: string;
   readonly engineDir: string;
   readonly dataRoot: string;
+  readonly workspaceId: string;
   readonly port: number;
   readonly url: string;
   readonly appUrl: string;
@@ -19,6 +21,21 @@ export interface DesktopPaths {
   readonly defaultShortcutDir: string;
   readonly iconIcoPath: string;
   readonly iconPngPath: string;
+}
+
+/**
+ * Deterministic, path-free fingerprint of a workspace data root so health checks
+ * can verify workspace identity without exposing raw filesystem paths.
+ */
+export function computeWorkspaceId(dataRoot: string): string {
+  let normalized: string;
+  try {
+    normalized = canonical(dataRoot);
+  } catch {
+    normalized = resolve(dataRoot);
+  }
+  const key = process.platform === "win32" ? normalized.toLowerCase() : normalized;
+  return createHash("sha256").update(key, "utf8").digest("hex").slice(0, 32);
 }
 
 export function resolveBrowserProfileDir(
@@ -54,7 +71,8 @@ export function resolveDefaultShortcutDir(
 
 /**
  * Resolves all launcher paths using the same workspace and port rules as serve.ts.
- * State, lock, and log files live in the ignored .arsenal/ directory, never inside engine/.
+ * State and lock files are scoped per port inside the ignored .arsenal/ directory,
+ * never inside engine/.
  */
 export function resolveDesktopPaths(
   repoRoot: string,
@@ -73,13 +91,14 @@ export function resolveDesktopPaths(
     repoRoot: resolve(repoRoot),
     engineDir: config.engineDir,
     dataRoot: config.dataRoot,
+    workspaceId: computeWorkspaceId(config.dataRoot),
     port: config.port,
     url,
     appUrl: `${url}/#overview`,
     stateDir,
-    stateFile: join(stateDir, "launcher-state.json"),
-    lockFile: join(stateDir, "launcher.lock"),
-    logFile: join(stateDir, "launcher.log"),
+    stateFile: join(stateDir, `launcher-state-${config.port}.json`),
+    lockFile: join(stateDir, `launcher-${config.port}.lock`),
+    logFile: join(stateDir, `launcher-${config.port}.log`),
     browserProfileDir: resolveBrowserProfileDir(platform, env, homeDir),
     defaultShortcutDir: resolveDefaultShortcutDir(platform, env, homeDir),
     iconIcoPath: resolve(repoRoot, "arsenal", "assets", "icons", "career-arsenal.ico"),

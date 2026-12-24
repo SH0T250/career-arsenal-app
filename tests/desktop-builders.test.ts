@@ -7,6 +7,7 @@ import {
   candidateBrowserPaths,
   findAppBrowser,
   isLoopbackAppUrl,
+  NoBrowserError,
 } from "../arsenal/src/desktop/browser.ts";
 import { parseLauncherArgs } from "../arsenal/src/desktop/cli.ts";
 import { buildOpenCommand } from "../arsenal/src/desktop/opener.ts";
@@ -19,6 +20,7 @@ import {
   buildLinuxDesktopContent,
   buildMacCommandContent,
   buildWindowsShortcutCommand,
+  escapeDesktopString,
   installShortcut,
   quoteDesktopExecArg,
   quotePosixArg,
@@ -67,7 +69,7 @@ describe("desktop browser command builders", () => {
     ]);
   });
 
-  it("falls back to OS default browser openers without shell interpolation", () => {
+  it("falls back to OS default browser openers without shell interpolation and checks xdg-open on Linux", () => {
     const win = buildBrowserLaunchCommand({
       url: "http://127.0.0.1:7777/#overview",
       profileDir: "C:\\DemoHome\\AppData\\Local\\CareerArsenalApp",
@@ -93,10 +95,21 @@ describe("desktop browser command builders", () => {
       profileDir: "/opt/demo-linux/.config/career-arsenal-app",
       platform: "linux",
       browserPath: null,
+      hasCommand: (name) => name === "xdg-open",
     });
     expect(linux.appMode).toBe(false);
     expect(linux.command).toBe("xdg-open");
     expect(linux.args).toEqual(["http://127.0.0.1:7777/#overview"]);
+
+    expect(() =>
+      buildBrowserLaunchCommand({
+        url: "http://127.0.0.1:7777/#overview",
+        profileDir: "/opt/demo-linux/.config/career-arsenal-app",
+        platform: "linux",
+        browserPath: null,
+        hasCommand: () => false,
+      }),
+    ).toThrow(NoBrowserError);
   });
 
   it("refuses non-loopback URLs", () => {
@@ -130,10 +143,6 @@ describe("desktop opener command builders", () => {
       expect(folder.command).toBe("explorer.exe");
       expect(folder.args).toEqual(["C:\\Data\\My Packet"]);
       expect(folder.acceptExitCodeOne).toBe(true);
-      expect(folder.raiseWindowsWindow).toEqual({
-        targetPath: "C:\\Data\\My Packet",
-        kind: "folder",
-      });
     }
 
     const txt = buildOpenCommand("C:\\Data\\notes.md", "file", "win32");
@@ -141,7 +150,6 @@ describe("desktop opener command builders", () => {
     if (txt.supported) {
       expect(txt.command).toBe("notepad.exe");
       expect(txt.detached).toBe(true);
-      expect(txt.raiseWindowsWindow?.kind).toBe("file");
     }
 
     const pdf = buildOpenCommand("C:\\Data\\cv $(calc).pdf", "file", "win32");
@@ -153,12 +161,19 @@ describe("desktop opener command builders", () => {
     }
   });
 
-  it("builds macOS and Linux openers and returns unsupported when xdg-open is absent or OS is unknown", () => {
-    const mac = buildOpenCommand("/tmp/packet.pdf", "file", "darwin");
-    expect(mac.supported).toBe(true);
-    if (mac.supported) {
-      expect(mac.command).toBe("open");
-      expect(mac.args).toEqual(["/tmp/packet.pdf"]);
+  it("uses Finder explicitly for macOS folders and checks xdg-open on Linux", () => {
+    const macFolder = buildOpenCommand("/tmp/Fake.app", "folder", "darwin");
+    expect(macFolder.supported).toBe(true);
+    if (macFolder.supported) {
+      expect(macFolder.command).toBe("open");
+      expect(macFolder.args).toEqual(["-a", "Finder", "/tmp/Fake.app"]);
+    }
+
+    const macFile = buildOpenCommand("/tmp/packet.pdf", "file", "darwin");
+    expect(macFile.supported).toBe(true);
+    if (macFile.supported) {
+      expect(macFile.command).toBe("open");
+      expect(macFile.args).toEqual(["/tmp/packet.pdf"]);
     }
 
     const linuxOk = buildOpenCommand("/tmp/packet", "folder", "linux", {
@@ -168,6 +183,7 @@ describe("desktop opener command builders", () => {
     if (linuxOk.supported) {
       expect(linuxOk.command).toBe("xdg-open");
       expect(linuxOk.args).toEqual(["/tmp/packet"]);
+      expect(linuxOk.detached).toBe(false);
     }
 
     const linuxMissing = buildOpenCommand("/tmp/packet", "folder", "linux", {
@@ -181,9 +197,12 @@ describe("desktop opener command builders", () => {
 });
 
 describe("desktop shortcut builders", () => {
-  it("quotes POSIX and .desktop arguments safely with spaces and special chars", () => {
+  it("quotes POSIX and .desktop arguments safely including 4-backslash desktop Exec rules", () => {
     expect(quotePosixArg("/tmp/My App's Folder")).toBe("'/tmp/My App'\\''s Folder'");
-    expect(quoteDesktopExecArg('/opt/My "App" $HOME %u')).toBe('"/opt/My \\"App\\" \\$HOME %%u"');
+    expect(escapeDesktopString("/opt/a\\b")).toBe("/opt/a\\\\b");
+    expect(quoteDesktopExecArg('/opt/a\\b "App" $HOME %u')).toBe(
+      '"/opt/a\\\\\\\\b \\\\"App\\\\" \\\\$HOME %%u"',
+    );
   });
 
   it("builds Windows, macOS, and Linux shortcuts cleanly", async () => {
@@ -197,7 +216,18 @@ describe("desktop shortcut builders", () => {
     });
     expect(winCmd.command).toBe("powershell.exe");
     expect(winCmd.env.CA_REPO_ROOT).toBe("C:\\Apps\\Career Arsenal");
+    expect(winCmd.env.CA_SHORTCUT_DIR).toBe("C:\\DemoHome\\Desktop");
     expect(winCmd.shortcutPath).toContain("Career Arsenal.lnk");
+
+    // When targetDir is omitted on Windows, CA_SHORTCUT_DIR is omitted so PowerShell resolves redirected Desktop.
+    const winDefaultCmd = buildWindowsShortcutCommand({
+      platform: "win32",
+      repoRoot: "C:\\Apps\\Career Arsenal",
+      iconPath: "C:\\Apps\\Career Arsenal\\arsenal\\assets\\icons\\career-arsenal.ico",
+      nodePath: "C:\\Program Files\\nodejs\\node.exe",
+      dryRun: true,
+    });
+    expect(winDefaultCmd.env.CA_SHORTCUT_DIR).toBeUndefined();
 
     const macText = buildMacCommandContent({
       platform: "darwin",
@@ -281,7 +311,7 @@ describe("desktop CLI parser and paths", () => {
     expect(parseLauncherArgs(["start", "--port", "80"]).kind).toBe("error");
   });
 
-  it("resolves per-OS profile/shortcut dirs and keeps state outside engine/", () => {
+  it("resolves per-port state files outside engine/", () => {
     expect(resolveBrowserProfileDir("win32", { LOCALAPPDATA: "C:\\Local" }, "C:\\Home")).toContain(
       "CareerArsenalApp",
     );
@@ -296,10 +326,13 @@ describe("desktop CLI parser and paths", () => {
     ).toBe(join("/tmp/share", "applications"));
 
     const repoRoot = makeTempDir();
-    const paths = resolveDesktopPaths(repoRoot, {}, "linux", "/opt/demo-linux", 7799);
-    expect(paths.port).toBe(7799);
-    expect(paths.url).toBe("http://127.0.0.1:7799");
-    expect(paths.stateDir).not.toContain(join(repoRoot, "engine"));
-    expect(paths.stateDir).toBe(join(repoRoot, ".arsenal"));
+    const p1 = resolveDesktopPaths(repoRoot, {}, "linux", "/opt/demo-linux", 7799);
+    const p2 = resolveDesktopPaths(repoRoot, {}, "linux", "/opt/demo-linux", 7800);
+    expect(p1.port).toBe(7799);
+    expect(p1.url).toBe("http://127.0.0.1:7799");
+    expect(p1.stateDir).not.toContain(join(repoRoot, "engine"));
+    expect(p1.stateDir).toBe(join(repoRoot, ".arsenal"));
+    expect(p1.stateFile).not.toBe(p2.stateFile);
+    expect(p1.lockFile).not.toBe(p2.lockFile);
   });
 });

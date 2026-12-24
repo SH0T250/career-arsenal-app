@@ -16,10 +16,6 @@ export interface OpenCommandSpec {
   readonly env?: Readonly<Record<string, string>>;
   readonly detached: boolean;
   readonly acceptExitCodeOne: boolean;
-  readonly raiseWindowsWindow?: {
-    readonly targetPath: string;
-    readonly kind: OpenTargetKind;
-  };
 }
 
 export interface UnsupportedOpenSpec {
@@ -54,22 +50,10 @@ export function hasExecutableOnPath(name: string, env: NodeJS.ProcessEnv = proce
 }
 
 /**
- * Fixed PowerShell snippet that brings an existing Explorer or Notepad window
- * matching $env:CA_OPEN_TARGET to the foreground on Windows. Never interpolates
- * any path into the script body.
- */
-export const WINDOWS_RAISE_SCRIPT = [
-  "$target = $env:CA_OPEN_TARGET",
-  "if (-not $target) { exit 0 }",
-  "$leaf = Split-Path -Leaf $target",
-  `Add-Type -Namespace CA -Name Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);'`,
-  "$procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.MainWindowTitle.IndexOf($leaf, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }",
-  "foreach ($p in $procs) { [CA.Win32]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null; [CA.Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; break }",
-].join("; ");
-
-/**
  * Pure command builder for opening a confined folder or allowlisted document file
  * on Windows, macOS, and Linux without shell interpolation.
+ * On macOS, folders explicitly target Finder (-a Finder) so a directory ending
+ * in .app is never launched as an application bundle.
  */
 export function buildOpenCommand(
   targetPath: string,
@@ -85,7 +69,6 @@ export function buildOpenCommand(
         args: [targetPath],
         detached: false,
         acceptExitCodeOne: true,
-        raiseWindowsWindow: { targetPath, kind },
       };
     }
 
@@ -97,7 +80,6 @@ export function buildOpenCommand(
         args: [targetPath],
         detached: true,
         acceptExitCodeOne: false,
-        raiseWindowsWindow: { targetPath, kind },
       };
     }
 
@@ -120,7 +102,7 @@ export function buildOpenCommand(
     return {
       supported: true,
       command: "open",
-      args: [targetPath],
+      args: kind === "folder" ? ["-a", "Finder", targetPath] : [targetPath],
       detached: false,
       acceptExitCodeOne: false,
     };
@@ -138,7 +120,7 @@ export function buildOpenCommand(
       supported: true,
       command: "xdg-open",
       args: [targetPath],
-      detached: true,
+      detached: false,
       acceptExitCodeOne: false,
     };
   }
@@ -147,23 +129,6 @@ export function buildOpenCommand(
     supported: false,
     reason: `Opening folders and files is not supported on platform "${platform}".`,
   };
-}
-
-/** Best-effort foreground raise on Windows; never fails the primary open call. */
-async function tryRaiseWindowsWindow(targetPath: string): Promise<void> {
-  try {
-    await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_RAISE_SCRIPT],
-      {
-        windowsHide: true,
-        timeout: 4_000,
-        env: { ...process.env, CA_OPEN_TARGET: targetPath },
-      },
-    );
-  } catch {
-    // Raising an existing window is best-effort only.
-  }
 }
 
 export async function executeOpenCommand(spec: OpenCommandSpec): Promise<void> {
@@ -182,22 +147,19 @@ export async function executeOpenCommand(spec: OpenCommandSpec): Promise<void> {
         resolveLaunch();
       });
     });
-  } else {
-    try {
-      await execFileAsync(spec.command, [...spec.args], {
-        windowsHide: true,
-        timeout: 15_000,
-        ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
-      });
-    } catch (error: unknown) {
-      const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : null;
-      if (!(spec.acceptExitCodeOne && code === 1)) {
-        throw error;
-      }
-    }
+    return;
   }
 
-  if (spec.raiseWindowsWindow) {
-    await tryRaiseWindowsWindow(spec.raiseWindowsWindow.targetPath);
+  try {
+    await execFileAsync(spec.command, [...spec.args], {
+      windowsHide: true,
+      timeout: 15_000,
+      ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
+    });
+  } catch (error: unknown) {
+    const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : null;
+    if (!(spec.acceptExitCodeOne && code === 1)) {
+      throw error;
+    }
   }
 }

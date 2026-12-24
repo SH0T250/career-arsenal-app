@@ -15,7 +15,7 @@ export const LAUNCHER_USAGE = [
   "  shortcut  Create a per-user desktop or application shortcut.",
   "",
   "Options:",
-  "  --port <port>        Override the loopback port (1024 to 65535).",
+  "  --port <port>        Override the loopback port (1 to 65535, excluding 80).",
   "  --headless           Do not open a browser window (for open or toggle).",
   "  --dry-run            Print the shortcut output without writing files.",
   "  --target-dir <dir>   Write the shortcut into a specific folder.",
@@ -37,8 +37,16 @@ export function formatBrowserOpened(url: string, appMode: boolean): string {
     : `Opened Career Arsenal in your default browser at ${url}.`;
 }
 
+export function formatNoBrowserFound(url: string): string {
+  return `No supported browser or xdg-open was found. Open ${url} manually in your browser.`;
+}
+
 export function formatServerStopped(port: number): string {
   return `Career Arsenal on port ${port} has stopped.`;
+}
+
+export function formatStopFailed(port: number, pid: number): string {
+  return `Career Arsenal on port ${port} (PID ${pid}) did not stop within the grace period. Launcher state was kept; stop the process manually or retry.`;
 }
 
 export function formatNotRunning(port: number): string {
@@ -57,6 +65,10 @@ export function formatInstanceMismatchRefused(port: number): string {
   return `Refused to stop the server on port ${port} because its instance ID does not match the launcher state file.`;
 }
 
+export function formatWorkspaceMismatch(port: number): string {
+  return `Another Career Arsenal instance is already running on port ${port} for a different workspace. Stop it or set PORT to a free port.`;
+}
+
 export function formatForeignPort(port: number, reason?: string): string {
   const detail = reason ? ` (${reason})` : "";
   return `Port ${port} on 127.0.0.1 is already in use by another program${detail}. Stop the other program or set PORT to a free port.`;
@@ -71,6 +83,29 @@ export function formatStartupTimeout(port: number, logTail: string): string {
     lines.push("", "Recent launcher log:", logTail.trim());
   }
   return lines.join("\n");
+}
+
+export function formatEarlyExit(port: number, logTail: string): string {
+  const lines = [
+    `Career Arsenal exited before responding on 127.0.0.1:${port}.`,
+    "Check the launcher log below for startup errors.",
+  ];
+  if (logTail.trim()) {
+    lines.push("", "Recent launcher log:", logTail.trim());
+  }
+  return lines.join("\n");
+}
+
+export function formatStatusManaged(url: string, pid: number, version: string): string {
+  return `Career Arsenal is running at ${url} (managed by launcher, PID ${pid}, version ${version}).`;
+}
+
+export function formatStatusUnmanaged(url: string, version: string): string {
+  return `Career Arsenal is running at ${url} (started outside the desktop launcher, version ${version}).`;
+}
+
+export function formatStatusStale(port: number, pid: number): string {
+  return `Career Arsenal is not running on port ${port} (stale launcher state for PID ${pid}).`;
 }
 
 export function formatShortcutCreated(shortcutPath: string): string {

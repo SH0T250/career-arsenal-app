@@ -23,7 +23,12 @@ import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
-import { APP_IDENTITY, healthResponseSchema, shutdownRequestSchema } from "../desktop/schema.ts";
+import {
+  APP_IDENTITY,
+  DEFAULT_APP_VERSION,
+  healthResponseSchema,
+  shutdownRequestSchema,
+} from "../desktop/schema.ts";
 
 /**
  * Where the browser asks for the logo. The one copy lives in docs/assets and is
@@ -36,6 +41,8 @@ const BRAND_MARK_FILE = "career-arsenal-mark.svg";
 export interface DesktopRouteOptions {
   readonly instanceId: string;
   readonly version: string;
+  readonly workspaceId?: string;
+  readonly shutdownToken?: string;
   readonly onShutdown?: () => void;
 }
 
@@ -111,8 +118,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   const healthPayload = healthResponseSchema.parse({
     ok: true,
     app: APP_IDENTITY,
-    version: options.desktop?.version ?? "0.1.0",
+    version: options.desktop?.version ?? DEFAULT_APP_VERSION,
     instanceId: options.desktop?.instanceId ?? randomUUID(),
+    ...(options.desktop?.workspaceId ? { workspaceId: options.desktop.workspaceId } : {}),
   });
 
   const routes: Route[] = [
@@ -216,9 +224,11 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
     routes.push(...readyRoutes(options.ready));
   }
   const triggerShutdown = options.desktop?.onShutdown;
-  if (options.desktop && triggerShutdown) {
+  const expectedShutdownToken = options.desktop?.shutdownToken;
+  if (options.desktop && triggerShutdown && expectedShutdownToken) {
     const desktopOpts = options.desktop;
-    const expectedBuf = Buffer.from(desktopOpts.instanceId, "utf8");
+    const expectedIdBuf = Buffer.from(desktopOpts.instanceId, "utf8");
+    const expectedTokenBuf = Buffer.from(expectedShutdownToken, "utf8");
     routes.push({
       method: "POST",
       path: "/api/desktop/shutdown",
@@ -228,15 +238,19 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
         if (!parsed.success) {
           throw new HttpError(400, "invalid_request", "Shutdown request body is not valid.");
         }
-        const providedBuf = Buffer.from(parsed.data.instanceId, "utf8");
-        if (
-          providedBuf.length !== expectedBuf.length ||
-          !timingSafeEqual(providedBuf, expectedBuf)
-        ) {
+        const providedIdBuf = Buffer.from(parsed.data.instanceId, "utf8");
+        const providedTokenBuf = Buffer.from(parsed.data.shutdownToken, "utf8");
+        const idOk =
+          providedIdBuf.length === expectedIdBuf.length &&
+          timingSafeEqual(providedIdBuf, expectedIdBuf);
+        const tokenOk =
+          providedTokenBuf.length === expectedTokenBuf.length &&
+          timingSafeEqual(providedTokenBuf, expectedTokenBuf);
+        if (!idOk || !tokenOk) {
           throw new HttpError(
             403,
-            "instance_mismatch",
-            "Shutdown instance ID does not match this server.",
+            "shutdown_unauthorized",
+            "Shutdown credentials do not match this server.",
           );
         }
         sendJson(res, 200, { ok: true, stopping: true });
