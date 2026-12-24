@@ -12,13 +12,20 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parseDocument } from "yaml";
 import {
+  extractTrackerTableRows,
   readConfinedRegularFileDetails,
   resolveConfinedTrackerPath,
 } from "../applications/readers.ts";
 import type { Database } from "../db/database.ts";
-import { buildScansPayload, readAiSortCounts } from "../scans/store.ts";
+import {
+  buildSourceHealth,
+  cleanSourceHealthNotes,
+  parsePortalHealthLedger,
+  parseRunLog,
+  readAiSortCounts,
+} from "../scans/store.ts";
 import type { AiSortCounts, ScansResponse } from "../scans/schema.ts";
 import {
   TOOL_IDS,
@@ -42,6 +49,10 @@ const HOUR_MS = 3_600_000;
 const MAX_JSON_BYTES = 256 * 1024;
 const MAX_TRACKER_BYTES = 4 * 1024 * 1024;
 const MAX_PORTALS_BYTES = 2 * 1024 * 1024;
+const MAX_PORTAL_HEALTH_BYTES = 8 * 1024 * 1024;
+const MAX_SCAN_LOG_BYTES = 4 * 1024 * 1024;
+const MAX_SCAN_LOG_TAIL_CHARS = 600 * 1024;
+const MAX_SOURCE_NOTES_BYTES = 512 * 1024;
 const MAX_NOTE_LEN = 200;
 const RETRY_DELAYS_MS = [15, 35, 75, 150] as const;
 const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
@@ -49,8 +60,13 @@ const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REPLACE_RE = /[\u0000-\u001f\u007f]/g;
+const AUTH_SCHEME_RE =
+  /\b(authorization|proxy-authorization)(\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;"']+/gi;
+const BEARER_RE = /\b(bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 const SECRET_LIKE_RE =
-  /\b(?:Bearer\s+[A-Za-z0-9._~+/-]{8,}|(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]{4,})/gi;
+  /\b(?:(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}|(?:api[_-]?key|token|secret|password|passwd|pwd)\s*[:=]\s*[^\s,;]{4,})/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
+const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 
 const LIGHTS = new Set<ToolStatus>(["green", "yellow", "red", "gray"]);
 
@@ -200,8 +216,12 @@ function cap(value: unknown, max = 220): string {
 /** Redact accidental credential-like strings before returning or caching diagnostics. */
 export function sanitizeDiagnostic(value: unknown, max = 220): string {
   return cap(value, max * 2)
+    .replace(/https?:\/\/[^@\s/]+@/gi, "https://[redacted]@")
+    .replace(AUTH_SCHEME_RE, "$1$2[redacted]")
+    .replace(BEARER_RE, "$1 [redacted]")
     .replace(SECRET_LIKE_RE, "[redacted]")
-    .replace(/https?:\/\/[^@\s]+@/gi, "https://[redacted]@")
+    .replace(JWT_RE, "[redacted]")
+    .replace(AWS_KEY_RE, "[redacted]")
     .slice(0, max);
 }
 
@@ -417,6 +437,26 @@ async function writeConfinedJsonAtomic(
   const tmpPath = join(realDir, tmpName);
 
   let fd: number | null = null;
+  let committed = false;
+  const parentStillVerified = (): boolean => {
+    try {
+      const st = lstatSync(dir, { bigint: true });
+      if (st.isSymbolicLink() || !st.isDirectory() || hasSymlinkSegment(realRoot, dir)) {
+        return false;
+      }
+      if (
+        dirStatBefore.ino !== 0n &&
+        st.ino !== 0n &&
+        (dirStatBefore.dev !== st.dev || dirStatBefore.ino !== st.ino)
+      ) {
+        return false;
+      }
+      const realNow = realpathSync.native(dir);
+      return realNow === realDir && isWithinRoot(realRoot, realNow);
+    } catch {
+      return false;
+    }
+  };
   try {
     fd = openSync(
       tmpPath,
@@ -434,19 +474,44 @@ async function writeConfinedJsonAtomic(
     closeSync(fd);
     fd = null;
 
-    // Re-verify parent folder identity and confinement immediately before rename.
-    const dirStatAfter = lstatSync(dir, { bigint: true });
-    if (
-      dirStatAfter.isSymbolicLink() ||
-      !dirStatAfter.isDirectory() ||
-      hasSymlinkSegment(realRoot, dir) ||
-      (dirStatBefore.ino !== 0n &&
-        dirStatAfter.ino !== 0n &&
-        (dirStatBefore.dev !== dirStatAfter.dev || dirStatBefore.ino !== dirStatAfter.ino))
-    ) {
-      throw new ToolsStoreError(400, "symlink_refused", "Target directory changed before commit.");
-    }
-    await retryTransientFs(() => renameSync(tmpPath, target));
+    // Re-verify parent folder, temporary file, and destination before every rename
+    // attempt, because a Windows retry can run after the directory changed.
+    const verifyBeforeRename = (): void => {
+      if (!parentStillVerified()) {
+        throw new ToolsStoreError(
+          400,
+          "symlink_refused",
+          "Target directory changed before commit.",
+        );
+      }
+      assertNotInsideEngine(realDir, engineDir);
+      const tmpStat = lstatSync(tmpPath, { bigint: true });
+      if (tmpStat.isSymbolicLink() || !tmpStat.isFile()) {
+        throw new ToolsStoreError(400, "symlink_refused", "Temporary file changed before commit.");
+      }
+      try {
+        const destStat = lstatSync(target);
+        if (destStat.isSymbolicLink() || !destStat.isFile()) {
+          throw new ToolsStoreError(
+            400,
+            "symlink_refused",
+            "Refusing to overwrite a non-regular file.",
+          );
+        }
+      } catch (error) {
+        if (error instanceof ToolsStoreError) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT") {
+          throw new ToolsStoreError(500, "write_failed", "Could not verify destination file.");
+        }
+      }
+    };
+
+    await retryTransientFs(() => {
+      verifyBeforeRename();
+      renameSync(tmpPath, target);
+    });
+    committed = true;
   } catch (error) {
     if (fd !== null) {
       try {
@@ -455,10 +520,13 @@ async function writeConfinedJsonAtomic(
         // ignore
       }
     }
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // ignore
+    // Only clean up the temp file while the parent folder is still the verified one.
+    if (!committed && parentStillVerified()) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
     }
     if (error instanceof ToolsStoreError) throw error;
     throw new ToolsStoreError(500, "write_failed", "Could not save tools state.");
@@ -609,26 +677,46 @@ export function mapAlertsStatus(alertsRaw: unknown, checkedIso: string): CheckRe
   }
 }
 
-export function mapTrackerStatus(readResult: ConfinedReadResult, checkedIso: string): CheckResult {
+/**
+ * True when the text holds a tracker table the applications reader recognizes:
+ * a parsed tracker row, or a Markdown header row followed by a separator row.
+ */
+export function hasTrackerTable(text: string): boolean {
+  const lines = text.split(/\r?\n/);
+  if (extractTrackerTableRows(lines).rows.length > 0) return true;
+  const separatorRe = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/;
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = (lines[i] ?? "").trim();
+    if (!separatorRe.test(line)) continue;
+    const prev = (lines[i - 1] ?? "").trim();
+    if (prev.includes("|") && /[A-Za-z#]/.test(prev)) return true;
+  }
+  return false;
+}
+
+export function mapTrackerStatus(
+  readResult: ConfinedReadResult,
+  checkedIso: string,
+  label = "data/applications.md",
+): CheckResult {
   if (readResult.kind === "missing") {
-    return makeResult("red", "data/applications.md is missing.", checkedIso);
+    return makeResult("red", `${label} is missing.`, checkedIso);
   }
   if (readResult.kind === "invalid") {
     return makeResult("red", `Tracker could not be read: ${readResult.reason}`, checkedIso);
   }
-  const hasTable = /^\|[^\n]+\|\s*$/m.test(readResult.text);
-  if (!hasTable) {
+  if (!hasTrackerTable(readResult.text)) {
     return makeResult(
       "yellow",
-      "data/applications.md exists but does not contain a tracker table yet.",
+      `${label} exists but does not contain a tracker table yet.`,
       checkedIso,
     );
   }
-  const rows = (readResult.text.match(/^\|\s*\d+\s*\|/gm) ?? []).length;
+  const rows = extractTrackerTableRows(readResult.text.split(/\r?\n/)).rows.length;
   const when = formatShortWhen(readResult.mtimeMs);
   return makeResult(
     "green",
-    `Tracker reads OK: ${rows} ${rows === 1 ? "row" : "rows"}, last saved ${when}.`,
+    `Tracker reads OK (${label}): ${rows} ${rows === 1 ? "row" : "rows"}, last saved ${when}.`,
     checkedIso,
   );
 }
@@ -646,13 +734,15 @@ export function mapTargetingStatus(
   if (!readResult.text.trim()) {
     return makeResult("yellow", "portals.yml is empty.", checkedIso);
   }
-  try {
-    const parsed: unknown = parseYaml(readResult.text);
-    if (!parsed || typeof parsed !== "object") {
-      return makeResult("yellow", "portals.yml does not define a YAML mapping.", checkedIso);
-    }
-  } catch {
+  // parseDocument with silent logging keeps YAML warnings (which quote source
+  // lines) off stderr.
+  const doc = parseDocument(readResult.text, { logLevel: "silent" });
+  if (doc.errors.length > 0) {
     return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
+  }
+  const parsed: unknown = doc.toJS();
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return makeResult("yellow", "portals.yml does not define a YAML mapping.", checkedIso);
   }
   const lineCount = readResult.text.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
   const when = formatShortWhen(readResult.mtimeMs);
@@ -790,6 +880,34 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
   let running = false;
   const runningIds = new Set<ToolId>();
 
+  function readTextOrEmpty(relPath: string, maxBytes: number): string {
+    const read = readConfinedFile(options.dataRoot, relPath, maxBytes);
+    return read.kind === "ok" ? read.text : "";
+  }
+
+  /** Source health from the scan ledger, run log, and notes, without touching SQLite. */
+  function readSourceHealth(nowMs: number): ScansResponse["sourceHealth"] {
+    const ledgerText = readTextOrEmpty("data/portal-health.tsv", MAX_PORTAL_HEALTH_BYTES);
+    const logFull = readTextOrEmpty("data/scheduled-scan.log", MAX_SCAN_LOG_BYTES);
+    const logText =
+      logFull.length > MAX_SCAN_LOG_TAIL_CHARS ? logFull.slice(-MAX_SCAN_LOG_TAIL_CHARS) : logFull;
+    const notesText = readTextOrEmpty("data/source-health-notes.json", MAX_SOURCE_NOTES_BYTES);
+    let notesRaw: unknown = null;
+    if (notesText) {
+      try {
+        notesRaw = JSON.parse(notesText) as unknown;
+      } catch {
+        notesRaw = null;
+      }
+    }
+    return buildSourceHealth({
+      ledger: parsePortalHealthLedger(ledgerText),
+      runLog: parseRunLog(logText),
+      notes: cleanSourceHealthNotes(notesRaw),
+      now: nowMs,
+    });
+  }
+
   function runSingleCheckSafe(id: ToolId, nowMs: number, checkedIso: string): CheckResult {
     try {
       return runSingleCheck(id, nowMs, checkedIso);
@@ -830,15 +948,25 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
             checkedIso,
           );
         }
-        if (!resolved.exists) {
-          return makeResult("red", "data/applications.md is missing.", checkedIso);
-        }
         const rel = relative(resolve(options.dataRoot), resolved.path);
+        const label = rel.split(sep).join("/") || "data/applications.md";
+        if (!resolved.exists) {
+          return makeResult("red", `${label} is missing.`, checkedIso);
+        }
         const read = readConfinedFile(options.dataRoot, rel, MAX_TRACKER_BYTES);
-        return mapTrackerStatus(read, checkedIso);
+        return mapTrackerStatus(read, checkedIso, label);
       }
       case "scan": {
-        const scans = buildScansPayload(options.db, options.dataRoot, { now: nowMs });
+        // Read source-health inputs directly so an unrelated job_leads query
+        // failure cannot turn the Daily job scan row red.
+        const scans: ScansResponse = {
+          schedule: null,
+          runs: [],
+          sourceHealth: readSourceHealth(nowMs),
+          boards: [],
+          scanLog: [],
+          aiSort: { careerTrack: 0, offTarget: 0, unsorted: 0, total: 0 },
+        };
         return mapScanStatus(scans, nowMs, checkedIso);
       }
       case "ai-sort": {
@@ -878,7 +1006,8 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
         ? toIsoOrNull((connRaw as Record<string, unknown>).updated)
         : null;
 
-    let effectiveUpdated = cache.updated;
+    // Last full check is only the persisted full-recheck timestamp; never "now".
+    const effectiveUpdated = cache.updated;
 
     const tools: ToolItem[] = TOOLS_CATALOG.map((meta) => {
       const pref = prefs.rows[meta.id] ?? {};
@@ -904,7 +1033,6 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
             );
       } else if (!result) {
         result = runSingleCheckSafe(meta.id, nowMs, checkedIso);
-        if (!effectiveUpdated) effectiveUpdated = checkedIso;
       }
 
       let status = result.status;

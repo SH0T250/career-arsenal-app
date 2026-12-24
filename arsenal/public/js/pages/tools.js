@@ -87,8 +87,18 @@ function restoreFocusKey(root, key) {
   } else if (key.startsWith("det:")) {
     target = root.querySelector(`details[data-tl-det="${key.slice(4)}"] > summary`);
   }
-  if (target instanceof HTMLButtonElement && target.disabled) return;
-  if (target && !target.hidden) target.focus({ preventScroll: true });
+  if (target && !target.hidden) {
+    // A temporarily disabled control (busy during a recheck) keeps its place;
+    // focus returns to it when the recheck finishes.
+    if (!(target instanceof HTMLButtonElement && target.disabled)) {
+      target.focus({ preventScroll: true });
+    }
+    return;
+  }
+  // The focused control disappeared (for example its row left the active filter):
+  // fall back to the active filter pill so keyboard focus is not dropped.
+  const fallback = root.querySelector('button[data-filter][aria-pressed="true"]');
+  if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
 }
 
 /**
@@ -206,6 +216,29 @@ export function mountTools(doc) {
   const openDetails = new Set();
   let destroyed = false;
   let requestSeq = 0;
+  // Bumped when a recheck starts and when it finishes, so a GET that was in
+  // flight across a recheck can never overwrite the newer recheck result.
+  let mutationSeq = 0;
+
+  /** @param {number} mutationAtStart */
+  function isStaleRead(mutationAtStart) {
+    return pending.size > 0 || mutationAtStart !== mutationSeq;
+  }
+
+  /**
+   * After a recheck, keep focus where the user moved it. Only return focus to the
+   * button that started the check when focus was dropped to the page body.
+   * @param {string} initiatingKey
+   * @returns {string | null}
+   */
+  function focusKeyAfterRecheck(initiatingKey) {
+    const active = doc.activeElement;
+    if (active instanceof HTMLElement && section.contains(active)) {
+      return captureFocusKey(doc, section);
+    }
+    if (!active || active === doc.body || active === doc.documentElement) return initiatingKey;
+    return null;
+  }
   /** @type {number | null} */
   let noticeTimer = null;
   /** @type {number | null} */
@@ -356,7 +389,10 @@ export function mountTools(doc) {
     recheckBtn.type = "button";
     recheckBtn.dataset.tlRe = item.id;
     recheckBtn.disabled = busy;
-    recheckBtn.setAttribute("aria-label", `${actionLabel} ${item.name}`);
+    recheckBtn.setAttribute(
+      "aria-label",
+      busy ? `Checking... ${item.name}` : `${actionLabel} ${item.name}`,
+    );
     recheckBtn.title = item.connector
       ? "Reads the latest status from data/connector-status.json."
       : `Run the ${item.name} check now`;
@@ -424,15 +460,16 @@ export function mountTools(doc) {
 
   async function loadTools() {
     const seq = ++requestSeq;
+    const mutationAtStart = mutationSeq;
     try {
       const response = await fetch("/api/tools", { cache: "no-store" });
-      if (destroyed || seq !== requestSeq) return;
+      if (destroyed || seq !== requestSeq || isStaleRead(mutationAtStart)) return;
       if (!response.ok) {
         setNotice(`Could not load tool status (HTTP ${response.status}).`, "error");
         return;
       }
       const raw = await response.json();
-      if (destroyed || seq !== requestSeq) return;
+      if (destroyed || seq !== requestSeq || isStaleRead(mutationAtStart)) return;
       const parsed = parseToolsPayload(raw);
       if (!parsed) {
         setNotice("Tool status response had an unexpected format.", "error");
@@ -450,7 +487,8 @@ export function mountTools(doc) {
   /** @param {string} id */
   async function runRecheck(id) {
     if (pending.has(id) || pending.has("all")) return;
-    const focusKey = id === "all" ? "id:tlAll" : `re:${id}`;
+    const initiatingKey = id === "all" ? "id:tlAll" : `re:${id}`;
+    mutationSeq += 1;
     pending.add(id);
     render();
     try {
@@ -489,7 +527,8 @@ export function mountTools(doc) {
       setNotice("The local server did not answer the check request.", "error");
     } finally {
       pending.delete(id);
-      if (!destroyed) render(focusKey);
+      mutationSeq += 1;
+      if (!destroyed) render(focusKeyAfterRecheck(initiatingKey));
     }
   }
 

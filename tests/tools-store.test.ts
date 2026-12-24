@@ -6,6 +6,7 @@ import { openDatabase, type Database } from "../arsenal/src/db/database.ts";
 import { migrate } from "../arsenal/src/db/migrate.ts";
 import {
   cleanPrefs,
+  hasTrackerTable,
   connectorFor,
   createToolsStore,
   mapAiSortStatus,
@@ -194,6 +195,66 @@ describe("tools pure mappers", () => {
     expect(sanitizeDiagnostic("https://user:pass@example.test/api")).not.toContain("user:pass");
   });
 
+  it("redacts full Authorization and Bearer credentials, JWTs, and AWS keys", () => {
+    const auth = sanitizeDiagnostic("Authorization: Bearer abcdef123456");
+    expect(auth).not.toContain("abcdef123456");
+    expect(auth).toContain("[redacted]");
+    expect(sanitizeDiagnostic("authorization=Basic dXNlcjpwYXNz")).not.toContain("dXNlcjpwYXNz");
+    expect(sanitizeDiagnostic("Bearer zzzz9999aaaa failed")).not.toContain("zzzz9999aaaa");
+    expect(sanitizeDiagnostic("jwt eyJhbGciOi.eyJzdWIiOi.sig_x here")).not.toContain("eyJzdWIiOi");
+    expect(sanitizeDiagnostic("key AKIAIOSFODNN7EXAMPLE end")).not.toContain(
+      "AKIAIOSFODNN7EXAMPLE",
+    );
+    expect(sanitizeDiagnostic("normal text with basic checks")).toBe(
+      "normal text with basic checks",
+    );
+    const items = readConnectorItems({
+      items: [{ name: "Gmail", status: "red", reason: "Authorization: Bearer abcdef123456" }],
+    });
+    expect(items[0]?.reason).not.toContain("abcdef123456");
+  });
+
+  it("requires a real tracker table and a YAML mapping for targeting", () => {
+    expect(hasTrackerTable("| just one line |\n")).toBe(false);
+    expect(hasTrackerTable("| # | Date | Company |\n")).toBe(false);
+    expect(
+      hasTrackerTable(
+        "| # | Date | Company | Role | Score | Status |\n|---|---|---|---|---|---|\n",
+      ),
+    ).toBe(true);
+    expect(
+      mapTrackerStatus({ kind: "ok", text: "| just one line |", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("yellow");
+    const labeled = mapTrackerStatus({ kind: "missing" }, nowIso, "applications.md");
+    expect(labeled.reason).toBe("applications.md is missing.");
+
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "- a\n- b\n", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("yellow");
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "portals:\n  - name: Acme\n", mtimeMs: nowMs }, nowIso)
+        .status,
+    ).toBe("green");
+  });
+
+  it("parses YAML with warnings without printing source lines to stderr", () => {
+    const warnings: unknown[] = [];
+    const original = process.emitWarning;
+    process.emitWarning = ((warning: unknown) => {
+      warnings.push(warning);
+    }) as typeof process.emitWarning;
+    try {
+      const result = mapTargetingStatus(
+        { kind: "ok", text: "a: !foo SECRETLINE\nb: 1\n", mtimeMs: nowMs },
+        nowIso,
+      );
+      expect(result.status).toBe("green");
+    } finally {
+      process.emitWarning = original;
+    }
+    expect(warnings).toEqual([]);
+  });
+
   it("cleans read-only preferences safely", () => {
     const cleaned = cleanPrefs({
       rows: { bogus: { hidden: true }, node: { note: "ok", hidden: true } },
@@ -268,6 +329,43 @@ describe("createToolsStore", () => {
     const staleNode = staleView.tools.find((t) => t.id === "node");
     expect(staleNode?.status).toBe("yellow");
     expect(staleNode?.reason).toContain("Stale check:");
+  });
+
+  it("leaves Last full check null until a full recheck has been saved", async () => {
+    const { dataRoot, db } = makeTempWorkspace();
+    let nowMs = Date.parse("2026-12-23T18:00:00.000Z");
+    const store = createToolsStore({ dataRoot, repoRoot: process.cwd(), db, now: () => nowMs });
+    expect(store.view().updated).toBeNull();
+    nowMs += 60_000;
+    expect(store.view().updated).toBeNull();
+    const one = await store.recheck("node");
+    expect(one.updated).toBeNull();
+    const all = await store.recheck("all");
+    expect(all.updated).toBe("2026-12-23T18:01:00.000Z");
+  });
+
+  it("keeps the Daily job scan row independent of the job_leads table", () => {
+    const { dataRoot, db } = makeTempWorkspace();
+    writeFileSync(
+      join(dataRoot, "data", "portal-health.tsv"),
+      [
+        "checked_at\tportal\tstatus",
+        "2026-12-23T17:30:00.000Z\tNorthwind Grid\treachable",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    db.exec("DROP TABLE job_leads");
+    const store = createToolsStore({
+      dataRoot,
+      repoRoot: process.cwd(),
+      db,
+      now: () => Date.parse("2026-12-23T18:00:00.000Z"),
+    });
+    const tools = store.view().tools;
+    expect(tools.find((t) => t.id === "scan")?.status).not.toBe("red");
+    expect(tools.find((t) => t.id === "scan")?.reason).toContain("1 of 1 board OK");
+    expect(tools.find((t) => t.id === "ai-sort")?.status).toBe("red");
   });
 
   it("refuses writes inside engineDir even when engineDir option is omitted", async () => {
