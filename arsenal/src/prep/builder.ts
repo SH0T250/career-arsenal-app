@@ -89,6 +89,31 @@ function formatOutcome(outcome: string): string {
  */
 export const PREP_NOTES_END_MARKER = "<!-- prep-notes-end -->";
 
+/**
+ * Hidden markers written before sections 7 and 8 so sync finds the generated sections even
+ * when a source excerpt or the notes repeat a managed heading or the notes end marker.
+ */
+export const PREP_CHECKLIST_START_MARKER = "<!-- prep-checklist-start -->";
+export const PREP_NOTES_START_MARKER = "<!-- prep-notes-start -->";
+
+const PREP_MARKERS: ReadonlySet<string> = new Set([
+  PREP_NOTES_END_MARKER,
+  PREP_CHECKLIST_START_MARKER,
+  PREP_NOTES_START_MARKER,
+]);
+
+function isPrepMarkerLine(line: string): boolean {
+  return PREP_MARKERS.has(line.trim());
+}
+
+/** Removes prep marker lines from copied source text so excerpts cannot pose as managed sections. */
+function stripPrepMarkerLines(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !isPrepMarkerLine(line))
+    .join("\n");
+}
+
 const CHECKLIST_HEADING_RE = /^##\s+7\.\s+Prep [Cc]hecklist\s*$/;
 const NOTES_HEADING_RE = /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/;
 
@@ -183,14 +208,14 @@ function extractReportHighlights(reportText: string): string[] {
   const bullets: string[] = [];
   for (const raw of lines) {
     const trimmed = raw.trim();
-    if (!trimmed) continue;
+    if (!trimmed || isPrepMarkerLine(trimmed)) continue;
     if (/^[-*]\s+/.test(trimmed) || /^#{2,3}\s+/.test(trimmed)) {
       bullets.push(trimmed);
       if (bullets.length >= 18) break;
     }
   }
   if (bullets.length > 0) return bullets;
-  return [truncateBlock(redactContacts(reportText), 1800)];
+  return [truncateBlock(stripPrepMarkerLines(redactContacts(reportText)), 1800)];
 }
 
 /**
@@ -200,14 +225,14 @@ export function renderDynamicPrepSections(
   checklist: readonly PrepChecklistItem[],
   customNotes: string,
 ): { checklistSection: string; notesSection: string } {
-  const checklistLines = ["## 7. Prep checklist", ""];
+  const checklistLines = [PREP_CHECKLIST_START_MARKER, "## 7. Prep checklist", ""];
   for (const item of checklist) {
     checklistLines.push(`- [${item.done ? "x" : " "}] ${cleanLine(item.label)}`);
   }
   const notesBody = customNotes
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .filter((line) => line.trim() !== PREP_NOTES_END_MARKER)
+    .filter((line) => !isPrepMarkerLine(line))
     .join("\n")
     .trim();
   const notesText =
@@ -215,6 +240,7 @@ export function renderDynamicPrepSections(
     "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.";
   const notesCloser = unclosedFenceCloser(notesText);
   const notesLines = [
+    PREP_NOTES_START_MARKER,
     "## 8. Personal prep notes",
     "",
     notesText,
@@ -251,60 +277,155 @@ export function syncChecklistAndNotesInMarkdown(
   const checklistLines = checklistSection.split("\n");
   const notesLines = notesSection.split("\n");
 
-  const notesHeadings = findHeadingsOutsideFences(lines, NOTES_HEADING_RE);
-  const checklistHeadings = findHeadingsOutsideFences(lines, CHECKLIST_HEADING_RE);
-
-  // The generated notes section is the one closed by the notes end marker. Source excerpts
-  // copied into earlier sections (for example a linked report) can repeat the notes heading,
-  // so when a marker exists the managed notes start at the last notes heading above it.
-  let marker = -1;
-  for (let i = (notesHeadings[0] ?? -1) + 1; i < lines.length; i += 1) {
-    if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
-      marker = i;
-      break;
+  const markerLines = (markerText: string): number[] => {
+    const found: number[] = [];
+    for (let k = 0; k < lines.length; k += 1) {
+      if ((lines[k] ?? "").trim() === markerText) found.push(k);
     }
-  }
-  let start8 = notesHeadings[0] ?? -1;
-  if (marker !== -1) {
-    const above = notesHeadings.filter((i) => i < marker);
-    if (above.length > 0) start8 = above[above.length - 1] ?? start8;
-  }
-  // Likewise, the managed checklist is the last checklist heading above the managed notes,
-  // or the first one below the notes in older packs whose notes sit above the checklist.
-  let start7 = checklistHeadings[0] ?? -1;
-  if (start8 !== -1 && checklistHeadings.length > 0) {
-    const above = checklistHeadings.filter((i) => i < start8);
-    start7 =
-      above.length > 0 ? (above[above.length - 1] ?? start7) : (checklistHeadings[0] ?? start7);
-  }
+    return found;
+  };
+  const checklistStarts = markerLines(PREP_CHECKLIST_START_MARKER);
+  const notesStarts = markerLines(PREP_NOTES_START_MARKER);
+  const notesEnds = markerLines(PREP_NOTES_END_MARKER);
 
-  let end8 = lines.length;
-  if (start8 !== -1) {
-    // The marker is matched even inside a fence, so a fence left open above it can never
-    // hide the boundary and cause content below the notes to be replaced.
-    if (marker !== -1) {
-      end8 = marker + 1;
-    } else if (start7 > start8) {
-      // Older pack whose notes heading sits above the checklist: stop at section 7.
-      end8 = start7;
-    }
-  }
-
+  let start7 = -1;
   let end7 = lines.length;
-  if (start7 !== -1) {
-    if (start8 > start7) end7 = start8;
-    const fences = makeFenceTracker();
-    for (let i = start7 + 1; i < end7; i += 1) {
-      const line = lines[i] ?? "";
-      // The notes end marker always closes section 7, even when an open fence hides later headings.
-      if (line.trim() === PREP_NOTES_END_MARKER) {
-        end7 = i + 1;
+  let start8 = -1;
+  let end8: number;
+
+  if (notesStarts.length > 0 && notesEnds.some((k) => k > (notesStarts[0] ?? 0))) {
+    // Marked pack: the managed sections are delimited by their own markers, so headings or
+    // marker text repeated in excerpts or notes can never move a boundary.
+    start8 = notesStarts[notesStarts.length - 1] ?? -1;
+    end8 = notesEnds.find((k) => k > start8) ?? lines.length;
+    if (end8 !== lines.length) end8 += 1;
+    const before = checklistStarts.filter((k) => k < start8);
+    if (before.length > 0) {
+      start7 = before[before.length - 1] ?? -1;
+      // Stop at the notes start marker, unless an earlier heading (for example a section a
+      // user placed between the checklist and the notes) ends the checklist first.
+      end7 = start8;
+      const fences = makeFenceTracker();
+      let passedChecklistHeading = false;
+      for (let k = start7 + 1; k < start8; k += 1) {
+        const line = lines[k] ?? "";
+        if (isPrepMarkerLine(line)) {
+          end7 = k;
+          break;
+        }
+        if (fences.step(line)) continue;
+        if (!fences.inside() && /^##\s+/.test(line)) {
+          // The checklist's own heading directly follows its start marker.
+          if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(line)) {
+            passedChecklistHeading = true;
+            continue;
+          }
+          end7 = k;
+          break;
+        }
+      }
+    } else {
+      const after = checklistStarts.filter((k) => k > start8);
+      if (after.length > 0) {
+        start7 = after[0] ?? -1;
+        // Older layout with the checklist below the notes: keep sections that follow it.
+        const fences = makeFenceTracker();
+        let passedChecklistHeading = false;
+        for (let k = start7 + 1; k < lines.length; k += 1) {
+          const line = lines[k] ?? "";
+          if (isPrepMarkerLine(line)) {
+            end7 = k;
+            break;
+          }
+          if (fences.step(line)) continue;
+          if (!fences.inside() && /^##\s+/.test(line)) {
+            if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(line)) {
+              passedChecklistHeading = true;
+              continue;
+            }
+            end7 = k;
+            break;
+          }
+        }
+      }
+    }
+  } else {
+    const notesHeadings = findHeadingsOutsideFences(lines, NOTES_HEADING_RE);
+    const checklistHeadings = findHeadingsOutsideFences(lines, CHECKLIST_HEADING_RE);
+
+    // The generated notes section is the one closed by the notes end marker. Source excerpts
+    // copied into earlier sections (for example a linked report) can repeat the notes heading,
+    // so when a marker exists the managed notes start at the last notes heading above it.
+    // Packs built before the start markers existed. The real notes end marker is the last one,
+    // because copied source excerpts can repeat the marker line earlier in the pack.
+    let marker = -1;
+    for (let i = lines.length - 1; i > (notesHeadings[0] ?? -1); i -= 1) {
+      if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
+        marker = i;
         break;
       }
-      if (fences.step(line)) continue;
-      if (!fences.inside() && /^##\s+/.test(line)) {
-        end7 = i;
-        break;
+    }
+    const heads = [
+      ...notesHeadings.map((i) => ({ i, notes: true })),
+      ...checklistHeadings.map((i) => ({ i, notes: false })),
+    ]
+      .filter((h) => marker === -1 || h.i < marker)
+      .sort((a, b) => a.i - b.i);
+    start8 = -1;
+    let lastChecklist = -1;
+    let firstNotes = -1;
+    let checklistBeforeNotes = -1;
+    for (const h of heads) {
+      if (h.notes) {
+        if (firstNotes === -1) firstNotes = h.i;
+        if (start8 === -1 && lastChecklist !== -1) {
+          // Generated order is checklist then notes: the managed notes are the first notes
+          // heading after a checklist heading, so notes text repeating the heading is ignored.
+          start8 = h.i;
+          checklistBeforeNotes = lastChecklist;
+        }
+      } else {
+        lastChecklist = h.i;
+      }
+    }
+    if (start8 !== -1) {
+      start7 = checklistBeforeNotes;
+    } else if (firstNotes !== -1) {
+      // Older layout with the notes above the checklist, or a pack without a checklist heading.
+      start8 = firstNotes;
+      start7 = checklistHeadings.find((i) => i > firstNotes && (marker === -1 || i < marker)) ?? -1;
+    } else {
+      start7 = lastChecklist;
+    }
+
+    end8 = lines.length;
+    if (start8 !== -1) {
+      // The marker is matched even inside a fence, so a fence left open above it can never
+      // hide the boundary and cause content below the notes to be replaced.
+      if (marker !== -1) {
+        end8 = marker + 1;
+      } else if (start7 > start8) {
+        // Older pack whose notes heading sits above the checklist: stop at section 7.
+        end8 = start7;
+      }
+    }
+
+    end7 = lines.length;
+    if (start7 !== -1) {
+      if (start8 > start7) end7 = start8;
+      const fences = makeFenceTracker();
+      for (let i = start7 + 1; i < end7; i += 1) {
+        const line = lines[i] ?? "";
+        // The notes end marker always closes section 7, even when an open fence hides later headings.
+        if (line.trim() === PREP_NOTES_END_MARKER) {
+          end7 = i + 1;
+          break;
+        }
+        if (fences.step(line)) continue;
+        if (!fences.inside() && /^##\s+/.test(line)) {
+          end7 = i;
+          break;
+        }
       }
     }
   }
@@ -439,7 +560,7 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
   sections.push("");
   if (jdText && jdText.trim()) {
     sources.push("Archived job description");
-    sections.push(truncateBlock(redactContacts(jdText), 3200));
+    sections.push(truncateBlock(stripPrepMarkerLines(redactContacts(jdText)), 3200));
     sections.push("");
   } else {
     sections.push(
@@ -454,7 +575,7 @@ export function buildPrepMarkdown(input: BuildPrepMarkdownInput): BuiltPrepPack 
   if (storyBankText && storyBankText.trim()) {
     sources.push("Story bank");
     sections.push("### From your story bank");
-    sections.push(truncateBlock(redactContacts(storyBankText), 2400));
+    sections.push(truncateBlock(stripPrepMarkerLines(redactContacts(storyBankText)), 2400));
     sections.push("");
   }
   if (answers.length > 0) {

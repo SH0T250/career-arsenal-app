@@ -15,7 +15,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import {
   buildPrepMarkdown,
+  PREP_CHECKLIST_START_MARKER,
   PREP_NOTES_END_MARKER,
+  PREP_NOTES_START_MARKER,
   syncChecklistAndNotesInMarkdown,
 } from "../arsenal/src/prep/builder.ts";
 import {
@@ -790,5 +792,109 @@ describe("createPrepStore", () => {
     expect(backups.length).toBeGreaterThan(0);
     const backup = readFileSync(join(dataRoot, "data", "prep-backups", backups[0] ?? ""));
     expect(backup.equals(withBom)).toBe(true);
+  });
+
+  it("replaces notes cleanly when the notes repeat a managed heading", () => {
+    const built = buildPrepMarkdown({
+      application: {
+        id: "42",
+        num: 42,
+        company: "Northstar Systems",
+        role: "Engineer",
+        location: "Remote",
+        url: "",
+        scoreText: "",
+        statusRaw: "Interview",
+        appliedDate: null,
+        notes: "",
+        reportFile: null,
+        reportText: null,
+      },
+      interviews: [],
+      answers: [],
+      jdText: null,
+      storyBankText: null,
+      profileHighlights: [],
+      checklist: DEFAULT_CHECKLIST,
+      customNotes: "",
+      builtAtIso: "2026-12-24T12:00:00.000Z",
+    });
+    const stripStartMarkers = (md: string): string =>
+      md
+        .split("\n")
+        .filter((line) => line !== PREP_CHECKLIST_START_MARKER && line !== PREP_NOTES_START_MARKER)
+        .join("\n");
+    for (const start of [built.markdown, stripStartMarkers(built.markdown)]) {
+      let md = start;
+      const sequence = [
+        "Intro line\n## 8. Personal prep notes\nSecond part",
+        "Intro line changed\n## 8. Personal prep notes\nSecond part",
+        "Final line\n## 7. Prep checklist\nTail",
+      ];
+      for (const notes of sequence) {
+        md = syncChecklistAndNotesInMarkdown(md, DEFAULT_CHECKLIST, notes);
+        expect(syncChecklistAndNotesInMarkdown(md, DEFAULT_CHECKLIST, notes)).toBe(md);
+      }
+      expect(md).not.toContain("Intro line");
+      expect(md).not.toContain("Second part");
+      expect(md).toContain("Final line\n## 7. Prep checklist\nTail");
+      expect(md.match(/^## 7\. Prep checklist$/gm)?.length).toBe(2);
+      const cleared = syncChecklistAndNotesInMarkdown(md, DEFAULT_CHECKLIST, "");
+      expect(cleared).not.toContain("Final line");
+      expect(cleared).not.toContain("Tail");
+    }
+  });
+
+  it("keeps every section when excerpts repeat a managed heading and the notes end marker", () => {
+    const built = buildPrepMarkdown({
+      application: {
+        id: "42",
+        num: 42,
+        company: "Northstar Systems",
+        role: "Engineer",
+        location: "Remote",
+        url: "",
+        scoreText: "",
+        statusRaw: "Interview",
+        appliedDate: null,
+        notes: "",
+        reportFile: "r.md",
+        reportText: "## Summary\n- Strong match\n## 8. Personal prep notes\n- Call the recruiter",
+      },
+      interviews: [],
+      answers: [],
+      jdText: "JD body",
+      storyBankText: `Story text\n${PREP_NOTES_END_MARKER}\nMore story text`,
+      profileHighlights: [],
+      checklist: DEFAULT_CHECKLIST,
+      customNotes: "Notes",
+      builtAtIso: "2026-12-24T12:00:00.000Z",
+    });
+    expect(built.markdown).toContain("More story text");
+    expect(built.markdown.split("\n").filter((line) => line === PREP_NOTES_END_MARKER).length).toBe(
+      1,
+    );
+    // Also cover a pack built before the start markers existed, with the marker copied in by hand.
+    const older = built.markdown
+      .split("\n")
+      .filter((line) => line !== PREP_CHECKLIST_START_MARKER && line !== PREP_NOTES_START_MARKER)
+      .join("\n")
+      .replace("Story text", `Story text\n${PREP_NOTES_END_MARKER}`);
+    for (const start of [built.markdown, older]) {
+      const saved = syncChecklistAndNotesInMarkdown(start, DEFAULT_CHECKLIST, "Notes changed");
+      for (const heading of [
+        "## 4. Job description snapshot",
+        "## 5. Story bank and saved answers",
+        "## 6. Likely questions and questions to ask",
+        "## 7. Prep checklist",
+      ]) {
+        expect(saved).toContain(heading);
+      }
+      expect(saved).toContain("More story text");
+      expect(saved).toContain("Notes changed");
+      expect(syncChecklistAndNotesInMarkdown(saved, DEFAULT_CHECKLIST, "Notes changed")).toBe(
+        saved,
+      );
+    }
   });
 });
