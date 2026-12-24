@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("Tools and connectors page (#tools)", () => {
-  test("renders desktop table, status lights, filters, and recheck with zero CSP violations", async ({
+  test("renders desktop table, status lights, filters, recheck with focus preservation, and zero CSP violations", async ({
     page,
   }) => {
     const cspErrors: string[] = [];
@@ -30,15 +30,37 @@ test.describe("Tools and connectors page (#tools)", () => {
     await page.locator('.tl-pill[data-filter="all"]').click();
     await expect(page.locator("#tlBody tr")).toHaveCount(10);
 
-    // Recheck all
+    // Recheck all and verify button re-enables and keeps focus
     await page.locator("#tlAll").click();
     await expect(page.locator(".tl-notice")).toContainText("Checked all tools.");
+    await expect(page.locator("#tlAll")).toBeEnabled();
 
-    // Single row recheck
-    await page.locator('button[data-tl-re="node"]').click();
+    // Single row recheck preserves keyboard focus on that button
+    const nodeBtn = page.locator('button[data-tl-re="node"]');
+    await nodeBtn.focus();
+    await nodeBtn.click();
     await expect(page.locator(".tl-notice")).toContainText("Checked Node server.");
+    await expect(nodeBtn).toBeEnabled();
+    await expect(nodeBtn).toBeFocused();
+
+    // Connector row Reload reports "Reloaded Email Sweep."
+    await page.locator('button[data-tl-re="email-sweep"]').click();
+    await expect(page.locator(".tl-notice")).toContainText("Reloaded Email Sweep.");
 
     expect(cspErrors).toEqual([]);
+  });
+
+  test("re-enables controls immediately after recheck even when SSE is disconnected", async ({
+    page,
+  }) => {
+    await page.route("**/api/events", (route) => route.abort());
+    await page.goto("/#tools");
+    await expect(page.locator("#tlBody tr")).toHaveCount(10);
+
+    await page.locator("#tlAll").click();
+    await expect(page.locator(".tl-notice")).toContainText("Checked all tools.");
+    await expect(page.locator("#tlAll")).toBeEnabled();
+    await expect(page.locator('button[data-tl-re="node"]')).toBeEnabled();
   });
 
   test("renders mobile 390px layout with zero horizontal overflow", async ({ page }) => {

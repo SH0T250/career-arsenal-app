@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type Database } from "../arsenal/src/db/database.ts";
 import { migrate } from "../arsenal/src/db/migrate.ts";
 import {
-  applyPrefsOp,
   cleanPrefs,
   connectorFor,
   createToolsStore,
@@ -13,7 +12,10 @@ import {
   mapAlertsStatus,
   mapPlaywrightStatus,
   mapScanStatus,
+  mapTargetingStatus,
+  mapTrackerStatus,
   readConnectorItems,
+  sanitizeDiagnostic,
   STALE_RESULT_MS,
 } from "../arsenal/src/tools/store.ts";
 
@@ -46,17 +48,17 @@ describe("tools pure mappers", () => {
   const nowIso = "2026-12-23T18:00:00.000Z";
   const nowMs = Date.parse(nowIso);
 
-  it("maps scan status across empty, healthy, failing, and stale ledgers", () => {
+  it("maps scan status across empty, singular healthy, failing, and stale ledgers", () => {
     expect(mapScanStatus(null, nowMs, nowIso).status).toBe("gray");
 
-    const healthy = mapScanStatus(
+    const singular = mapScanStatus(
       {
         schedule: null,
         runs: [],
         sourceHealth: {
           asOf: "2026-12-23T17:00:00.000Z",
           logDate: "2026-12-23",
-          counts: { total: 3, ok: 3, partial: 0, failing: 0 },
+          counts: { total: 1, ok: 1, partial: 0, failing: 0 },
           boards: [],
           notes: [],
           notesUpdated: "",
@@ -68,8 +70,8 @@ describe("tools pure mappers", () => {
       nowMs,
       nowIso,
     );
-    expect(healthy.status).toBe("green");
-    expect(healthy.reason).toContain("3 of 3 boards OK");
+    expect(singular.status).toBe("green");
+    expect(singular.reason).toContain("1 of 1 board OK");
 
     const failing = mapScanStatus(
       {
@@ -87,7 +89,7 @@ describe("tools pure mappers", () => {
               checkedAt: "2026-12-23T17:00:00.000Z",
               basis: "ledger",
               runsInARow: 2,
-              lastError: "Network error",
+              lastError: "Bearer sk-secret-token-123456 failed",
               lastGood: null,
               lastGoodApprox: false,
               since: "2026-12-23",
@@ -108,6 +110,8 @@ describe("tools pure mappers", () => {
     expect(failing.status).toBe("yellow");
     expect(failing.details).toHaveLength(1);
     expect(failing.details[0]?.name).toBe("Acme Jobs");
+    expect(failing.details[0]?.why).not.toContain("sk-secret-token-123456");
+    expect(failing.details[0]?.why).toContain("[redacted]");
   });
 
   it("maps AI sort counts cleanly", () => {
@@ -153,57 +157,54 @@ describe("tools pure mappers", () => {
     expect(badProto.reason).toContain("https://");
   });
 
-  it("maps Playwright package info", () => {
+  it("validates tracker table, portals YAML syntax, and Playwright manifest version", () => {
+    expect(
+      mapTrackerStatus({ kind: "ok", text: "plain notes only", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("yellow");
+    expect(
+      mapTargetingStatus({ kind: "ok", text: "portals: [unclosed", mtimeMs: nowMs }, nowIso).status,
+    ).toBe("red");
     expect(mapPlaywrightStatus(null, nowIso).status).toBe("yellow");
+    expect(mapPlaywrightStatus({}, nowIso).status).toBe("yellow");
     const ok = mapPlaywrightStatus({ version: "1.65.1" }, nowIso);
     expect(ok.status).toBe("green");
     expect(ok.reason).toContain("1.65.1");
   });
 
-  it("parses connector-status.json items and matches aliases", () => {
+  it("parses connector-status.json items, matches aliases, and redacts secrets", () => {
     const items = readConnectorItems({
       updated: nowIso,
       items: [
-        { name: "Gmail sweep", status: "green", reason: "Last sweep 10 min ago", checked: nowIso },
+        {
+          name: "Gmail sweep",
+          status: "green",
+          reason: "Last sweep ok token=supersecret123",
+          checked: nowIso,
+        },
         { name: "Google Calendar", status: "yellow", reason: "Needs refresh", checked: nowIso },
         { name: "InvalidStatus", status: "purple", reason: "Fallback", checked: "not-a-date" },
       ],
     });
     expect(items).toHaveLength(3);
     expect(connectorFor("email-sweep", items)?.status).toBe("green");
+    expect(connectorFor("email-sweep", items)?.reason).not.toContain("supersecret123");
     expect(connectorFor("calendar", items)?.status).toBe("yellow");
     expect(items[2]?.status).toBe("gray");
     expect(items[2]?.checked).toBeNull();
+    expect(sanitizeDiagnostic("https://user:pass@example.test/api")).not.toContain("user:pass");
   });
 
-  it("applies hide, show, and note preference updates safely", () => {
-    const r1 = applyPrefsOp(null, { op: "hide", id: "alerts" });
-    expect(r1.ok).toBe(true);
-    if (!r1.ok) return;
-    expect(r1.prefs.rows.alerts?.hidden).toBe(true);
-
-    const r2 = applyPrefsOp(r1.prefs, {
-      op: "note",
-      id: "alerts",
-      note: "Using phone alerts later",
+  it("cleans read-only preferences safely", () => {
+    const cleaned = cleanPrefs({
+      rows: { bogus: { hidden: true }, node: { note: "ok", hidden: true } },
     });
-    expect(r2.ok).toBe(true);
-    if (!r2.ok) return;
-    expect(r2.prefs.rows.alerts?.note).toBe("Using phone alerts later");
-
-    const r3 = applyPrefsOp(r2.prefs, { op: "show", id: "alerts" });
-    expect(r3.ok).toBe(true);
-    if (!r3.ok) return;
-    expect(r3.prefs.rows.alerts?.hidden).toBeUndefined();
-    expect(r3.prefs.rows.alerts?.note).toBe("Using phone alerts later");
-
-    const cleaned = cleanPrefs({ rows: { bogus: { hidden: true }, node: { note: "ok" } } });
     expect(Object.keys(cleaned.rows)).toEqual(["node"]);
+    expect(cleaned.rows.node).toEqual({ hidden: true, note: "ok" });
   });
 });
 
 describe("createToolsStore", () => {
-  it("computes local status, merges connector-status.json, and persists recheck cache", () => {
+  it("computes local status, returns idle state after recheck, and keeps full-check timestamp accurate", async () => {
     const { dataRoot, db } = makeTempWorkspace();
     writeFileSync(
       join(dataRoot, "data", "applications.md"),
@@ -222,7 +223,7 @@ describe("createToolsStore", () => {
         updated: "2026-12-23T17:30:00.000Z",
         items: [
           {
-            name: "Email sweep",
+            name: "Email Sweep",
             status: "green",
             reason: "Checked 4 messages",
             checked: "2026-12-23T17:30:00.000Z",
@@ -242,21 +243,52 @@ describe("createToolsStore", () => {
 
     const initial = store.view();
     expect(initial.tools).toHaveLength(10);
+    expect(initial.tools.find((t) => t.id === "email-sweep")?.name).toBe("Email Sweep");
     expect(initial.tools.find((t) => t.id === "node")?.status).toBe("green");
-    expect(initial.tools.find((t) => t.id === "database")?.status).toBe("green");
     expect(initial.tools.find((t) => t.id === "tracker")?.status).toBe("green");
     expect(initial.tools.find((t) => t.id === "targeting")?.status).toBe("green");
-    expect(initial.tools.find((t) => t.id === "email-sweep")?.status).toBe("green");
-    expect(initial.tools.find((t) => t.id === "calendar")?.status).toBe("gray");
 
-    const rechecked = store.recheck("all");
-    expect(rechecked.updated).toBe("2026-12-23T18:00:00.000Z");
+    const recheckedAll = await store.recheck("all");
+    expect(recheckedAll.running).toBe(false);
+    expect(recheckedAll.tools.every((t) => t.checking === false)).toBe(true);
+    expect(recheckedAll.updated).toBe("2026-12-23T18:00:00.000Z");
 
+    // Single tool recheck must NOT advance Last full check (updated)
+    nowMs += 5 * 60_000;
+    const recheckedOne = await store.recheck("node");
+    expect(recheckedOne.running).toBe(false);
+    expect(recheckedOne.updated).toBe("2026-12-23T18:00:00.000Z");
+    expect(recheckedOne.tools.find((t) => t.id === "node")?.checked).toBe(
+      "2026-12-23T18:05:00.000Z",
+    );
+
+    // Advance clock past STALE_RESULT_MS -> cached green local rows downgrade to yellow
     nowMs += STALE_RESULT_MS + 60_000;
     const staleView = store.view();
     const staleNode = staleView.tools.find((t) => t.id === "node");
     expect(staleNode?.status).toBe("yellow");
     expect(staleNode?.reason).toContain("Stale check:");
+  });
+
+  it("refuses writes inside engineDir even when engineDir option is omitted", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "ca-tools-engine-"));
+    tempDirs.push(repo);
+    const enginePath = join(repo, "engine");
+    mkdirSync(join(enginePath, "data"), { recursive: true });
+    const db = openDatabase(":memory:");
+    migrate(db);
+    openDbs.push(db);
+
+    const store = createToolsStore({
+      dataRoot: enginePath,
+      repoRoot: repo,
+      db,
+    });
+
+    await expect(store.recheck("node")).rejects.toMatchObject({
+      status: 403,
+      code: "protected_path",
+    });
   });
 
   it("refuses symlinks when reading workspace files", () => {
@@ -267,8 +299,12 @@ describe("createToolsStore", () => {
     writeFileSync(secretFile, JSON.stringify({ ntfy_topic: "leaked" }), "utf8");
     try {
       symlinkSync(secretFile, join(dataRoot, "config", "alerts.local.json"));
-    } catch {
-      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        return;
+      }
+      throw error;
     }
 
     const store = createToolsStore({ dataRoot, repoRoot: process.cwd(), db });

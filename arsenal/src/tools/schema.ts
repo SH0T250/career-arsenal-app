@@ -93,37 +93,3 @@ export const recheckResponseSchema = z
   .strict();
 
 export type RecheckResponse = z.infer<typeof recheckResponseSchema>;
-
-export const prefsOpBodySchema = z.discriminatedUnion("op", [
-  z
-    .object({
-      op: z.literal("hide"),
-      id: toolIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal("show"),
-      id: toolIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal("note"),
-      id: toolIdSchema,
-      note: z.string().max(400),
-    })
-    .strict(),
-]);
-
-export type PrefsOpBody = z.infer<typeof prefsOpBodySchema>;
-
-export const prefsResponseSchema = z
-  .object({
-    ok: z.literal(true),
-    label: z.string(),
-    data: toolsResponseSchema,
-  })
-  .strict();
-
-export type PrefsResponse = z.infer<typeof prefsResponseSchema>;

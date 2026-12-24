@@ -6,20 +6,22 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { resolveConfinedTrackerPath } from "../applications/readers.ts";
+import { parse as parseYaml } from "yaml";
+import {
+  readConfinedRegularFileDetails,
+  resolveConfinedTrackerPath,
+} from "../applications/readers.ts";
 import type { Database } from "../db/database.ts";
 import { buildScansPayload, readAiSortCounts } from "../scans/store.ts";
 import type { AiSortCounts, ScansResponse } from "../scans/schema.ts";
 import {
   TOOL_IDS,
-  type PrefsOpBody,
   type ToolDetail,
   type ToolId,
   type ToolItem,
@@ -41,11 +43,14 @@ const MAX_JSON_BYTES = 256 * 1024;
 const MAX_TRACKER_BYTES = 4 * 1024 * 1024;
 const MAX_PORTALS_BYTES = 2 * 1024 * 1024;
 const MAX_NOTE_LEN = 200;
+const RETRY_DELAYS_MS = [15, 35, 75, 150] as const;
+const TRANSIENT_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
-const NONBLOCK_FLAG = typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REPLACE_RE = /[\u0000-\u001f\u007f]/g;
+const SECRET_LIKE_RE =
+  /\b(?:Bearer\s+[A-Za-z0-9._~+/-]{8,}|(?:sk|pk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|fc|pplx|or)[-_][A-Za-z0-9_-]{8,}|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]{4,})/gi;
 
 const LIGHTS = new Set<ToolStatus>(["green", "yellow", "red", "gray"]);
 
@@ -105,7 +110,7 @@ export const TOOLS_CATALOG: readonly ToolCatalogEntry[] = Object.freeze([
     id: "playwright",
     name: "Playwright",
     where: "This PC",
-    purpose: "Local browser automation used for end-to-end checks and form workflows.",
+    purpose: "Local browser automation package for end-to-end checks and form workflows.",
     connector: false,
   }),
   Object.freeze({
@@ -117,7 +122,7 @@ export const TOOLS_CATALOG: readonly ToolCatalogEntry[] = Object.freeze([
   }),
   Object.freeze({
     id: "email-sweep",
-    name: "Email sweep",
+    name: "Email Sweep",
     where: "Connector",
     purpose: "External mail connector that files replies, rejections, and interview invites.",
     connector: true,
@@ -189,6 +194,14 @@ function cap(value: unknown, max = 220): string {
     .replace(CONTROL_CHAR_REPLACE_RE, " ")
     .replace(/\s+/g, " ")
     .trim()
+    .slice(0, max);
+}
+
+/** Redact accidental credential-like strings before returning or caching diagnostics. */
+export function sanitizeDiagnostic(value: unknown, max = 220): string {
+  return cap(value, max * 2)
+    .replace(SECRET_LIKE_RE, "[redacted]")
+    .replace(/https?:\/\/[^@\s]+@/gi, "https://[redacted]@")
     .slice(0, max);
 }
 
@@ -270,65 +283,31 @@ function readConfinedFile(rootDir: string, relPath: string, maxBytes: number): C
     return { kind: "invalid", reason: "Target is not a regular file." };
   }
 
-  let fd: number | null = null;
   try {
-    fd = openSync(candidate, constants.O_RDONLY | NOFOLLOW_FLAG | NONBLOCK_FLAG);
-    const fstat = fstatSync(fd, { bigint: true });
-    if (!fstat.isFile()) {
-      return { kind: "invalid", reason: "Target is not a regular file." };
+    const details = readConfinedRegularFileDetails(realRoot, candidate, maxBytes);
+    // Re-verify the original pathname has no symlink segments after open.
+    if (hasSymlinkSegment(realRoot, candidate)) {
+      return { kind: "invalid", reason: "Symlinks are not allowed." };
     }
-    if (fstat.dev !== lstatBefore.dev || fstat.ino !== lstatBefore.ino) {
-      return { kind: "invalid", reason: "File changed during open." };
+    const statAfter = lstatSync(candidate, { bigint: true });
+    if (statAfter.isSymbolicLink() || !statAfter.isFile()) {
+      return { kind: "invalid", reason: "File changed during read." };
     }
-
-    let realCandidate: string;
-    try {
-      realCandidate = realpathSync.native(candidate);
-    } catch {
-      return { kind: "invalid", reason: "Could not resolve file path." };
+    if (
+      statAfter.ino !== 0n &&
+      details.ino !== 0n &&
+      (statAfter.dev !== details.dev || statAfter.ino !== details.ino)
+    ) {
+      return { kind: "invalid", reason: "File changed during read." };
     }
-    if (!isWithinRoot(realRoot, realCandidate)) {
-      return { kind: "invalid", reason: "Path escapes the workspace root." };
-    }
-    const statAfter = lstatSync(realCandidate, { bigint: true });
-    if (statAfter.isSymbolicLink() || statAfter.dev !== fstat.dev || statAfter.ino !== fstat.ino) {
-      return { kind: "invalid", reason: "File changed during verification." };
-    }
-
-    if (fstat.size > BigInt(maxBytes)) {
-      return { kind: "invalid", reason: "File exceeds maximum allowed size." };
-    }
-
-    const expected = Number(fstat.size);
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const buf = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(4096, expected + 1)));
-    for (;;) {
-      const bytesRead = readSync(fd, buf, 0, buf.length, null);
-      if (bytesRead <= 0) break;
-      total += bytesRead;
-      if (total > maxBytes) {
-        return { kind: "invalid", reason: "File exceeds maximum allowed size." };
-      }
-      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-    }
-    const text = Buffer.concat(chunks, total)
-      .toString("utf8")
-      .replace(/^\uFEFF/, "");
-    const mtimeMs = Number(fstat.mtimeNs / 1_000_000n);
+    const text = details.buffer.toString("utf8").replace(/^\uFEFF/, "");
+    const mtimeMs = Number(statAfter.mtimeNs / 1_000_000n);
     return { kind: "ok", text, mtimeMs };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
-    return { kind: "invalid", reason: "Could not read file." };
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close error
-      }
-    }
+    if (code === "EFBIG") return { kind: "invalid", reason: "File exceeds maximum allowed size." };
+    return { kind: "invalid", reason: "Could not read file safely." };
   }
 }
 
@@ -342,25 +321,47 @@ function readConfinedJson(rootDir: string, relPath: string): unknown {
   }
 }
 
-function assertNotInsideEngine(realTarget: string, engineDir?: string): void {
-  if (!engineDir) return;
+function isInsideEngine(realTarget: string, engineDir: string): boolean {
   let realEngine: string;
   try {
     realEngine = realpathSync.native(engineDir);
   } catch {
     realEngine = resolve(engineDir);
   }
-  if (isWithinRoot(realEngine, realTarget)) {
+  return isWithinRoot(realEngine, realTarget);
+}
+
+function assertNotInsideEngine(realTarget: string, engineDir: string): void {
+  if (isInsideEngine(realTarget, engineDir)) {
     throw new ToolsStoreError(403, "protected_path", "Refusing to write inside the engine folder.");
   }
 }
 
-function writeConfinedJsonAtomic(
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
+}
+
+async function retryTransientFs<T>(fn: () => T): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code ?? "";
+      const delay = RETRY_DELAYS_MS[attempt];
+      if (!TRANSIENT_FS_CODES.has(code) || delay === undefined) {
+        throw error;
+      }
+      await sleep(delay);
+    }
+  }
+}
+
+async function writeConfinedJsonAtomic(
   dataRoot: string,
   relPath: string,
   payload: unknown,
-  engineDir?: string,
-): void {
+  engineDir: string,
+): Promise<void> {
   let realRoot: string;
   try {
     realRoot = realpathSync.native(dataRoot);
@@ -385,12 +386,15 @@ function writeConfinedJsonAtomic(
   mkdirSync(dir, { recursive: true });
 
   const realDir = realpathSync.native(dir);
-  if (!isWithinRoot(realRoot, realDir)) {
+  if (!isWithinRoot(realRoot, realDir) || hasSymlinkSegment(realRoot, dir)) {
     throw new ToolsStoreError(400, "invalid_path", "Target directory escapes the workspace root.");
   }
   assertNotInsideEngine(realDir, engineDir);
+  const dirStatBefore = lstatSync(realDir, { bigint: true });
+  if (dirStatBefore.isSymbolicLink() || !dirStatBefore.isDirectory()) {
+    throw new ToolsStoreError(400, "symlink_refused", "Target directory is not a regular folder.");
+  }
 
-  // Refuse replacing a symlink at the destination path.
   try {
     const existing = lstatSync(target);
     if (existing.isSymbolicLink() || !existing.isFile()) {
@@ -419,13 +423,30 @@ function writeConfinedJsonAtomic(
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAG,
       0o600,
     );
+    const tmpStat = fstatSync(fd, { bigint: true });
+    if (!tmpStat.isFile()) {
+      throw new ToolsStoreError(500, "write_failed", "Temporary file is not a regular file.");
+    }
     let offset = 0;
     while (offset < content.length) {
       offset += writeSync(fd, content, offset, content.length - offset);
     }
     closeSync(fd);
     fd = null;
-    renameSync(tmpPath, target);
+
+    // Re-verify parent folder identity and confinement immediately before rename.
+    const dirStatAfter = lstatSync(dir, { bigint: true });
+    if (
+      dirStatAfter.isSymbolicLink() ||
+      !dirStatAfter.isDirectory() ||
+      hasSymlinkSegment(realRoot, dir) ||
+      (dirStatBefore.ino !== 0n &&
+        dirStatAfter.ino !== 0n &&
+        (dirStatBefore.dev !== dirStatAfter.dev || dirStatBefore.ino !== dirStatAfter.ino))
+    ) {
+      throw new ToolsStoreError(400, "symlink_refused", "Target directory changed before commit.");
+    }
+    await retryTransientFs(() => renameSync(tmpPath, target));
   } catch (error) {
     if (fd !== null) {
       try {
@@ -454,12 +475,12 @@ function makeResult(
 ): CheckResult {
   return {
     status,
-    reason: cap(reason, 220),
+    reason: sanitizeDiagnostic(reason, 220),
     checked,
     details: details.slice(0, 50).map((d) => ({
-      name: cap(d.name, 80),
-      status: cap(d.status, 40),
-      why: cap(d.why, 180),
+      name: sanitizeDiagnostic(d.name, 80),
+      status: sanitizeDiagnostic(d.status, 40),
+      why: sanitizeDiagnostic(d.why, 180),
     })),
   };
 }
@@ -479,13 +500,14 @@ export function mapScanStatus(
   const when = Number.isNaN(asOfMs) ? sh.asOf : formatShortWhen(asOfMs);
   const names = failing
     .slice(0, 4)
-    .map((b) => b.name.replace(/ \(Firecrawl\)$/, ""))
+    .map((b) => sanitizeDiagnostic(b.name.replace(/ \(Firecrawl\)$/, ""), 60))
     .join(", ");
-  const text = `${sh.counts.ok} of ${sh.counts.total} boards OK, ${failing.length} failing, ${sh.counts.partial} partly read (latest ledger ${when})`;
+  const boardWord = sh.counts.total === 1 ? "board" : "boards";
+  const text = `${sh.counts.ok} of ${sh.counts.total} ${boardWord} OK, ${failing.length} failing, ${sh.counts.partial} partly read (latest ledger ${when})`;
   const details: ToolDetail[] = failing.map((b) => ({
-    name: b.name,
+    name: sanitizeDiagnostic(b.name, 80),
     status: "failing",
-    why: cap(b.lastError, 160),
+    why: sanitizeDiagnostic(b.lastError, 160),
   }));
 
   if (ageMs > 36 * HOUR_MS) {
@@ -577,7 +599,6 @@ export function mapAlertsStatus(alertsRaw: unknown, checkedIso: string): CheckRe
     if (parsed.protocol !== "https:") {
       return makeResult("yellow", "Topic is set, but ntfy_server must use https://.", checkedIso);
     }
-    // Never expose the topic secret string; only report the server host.
     return makeResult(
       "green",
       `Topic is configured for ${parsed.host}. No test alert was sent.`,
@@ -594,6 +615,14 @@ export function mapTrackerStatus(readResult: ConfinedReadResult, checkedIso: str
   }
   if (readResult.kind === "invalid") {
     return makeResult("red", `Tracker could not be read: ${readResult.reason}`, checkedIso);
+  }
+  const hasTable = /^\|[^\n]+\|\s*$/m.test(readResult.text);
+  if (!hasTable) {
+    return makeResult(
+      "yellow",
+      "data/applications.md exists but does not contain a tracker table yet.",
+      checkedIso,
+    );
   }
   const rows = (readResult.text.match(/^\|\s*\d+\s*\|/gm) ?? []).length;
   const when = formatShortWhen(readResult.mtimeMs);
@@ -614,14 +643,22 @@ export function mapTargetingStatus(
   if (readResult.kind === "invalid") {
     return makeResult("red", `portals.yml could not be read: ${readResult.reason}`, checkedIso);
   }
-  const lineCount = readResult.text.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
-  if (lineCount === 0) {
+  if (!readResult.text.trim()) {
     return makeResult("yellow", "portals.yml is empty.", checkedIso);
   }
+  try {
+    const parsed: unknown = parseYaml(readResult.text);
+    if (!parsed || typeof parsed !== "object") {
+      return makeResult("yellow", "portals.yml does not define a YAML mapping.", checkedIso);
+    }
+  } catch {
+    return makeResult("red", "portals.yml has a YAML syntax error.", checkedIso);
+  }
+  const lineCount = readResult.text.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
   const when = formatShortWhen(readResult.mtimeMs);
   return makeResult(
     "green",
-    `portals.yml reads OK (${lineCount} non-empty ${lineCount === 1 ? "line" : "lines"}, updated ${when}).`,
+    `portals.yml is valid YAML (${lineCount} non-empty ${lineCount === 1 ? "line" : "lines"}, updated ${when}).`,
     checkedIso,
   );
 }
@@ -632,11 +669,10 @@ export function mapPlaywrightStatus(pkgRaw: unknown, checkedIso: string): CheckR
   }
   const rec = pkgRaw as Record<string, unknown>;
   const version = typeof rec.version === "string" ? cap(rec.version, 40) : "";
-  return makeResult(
-    "green",
-    version ? `Playwright v${version} is installed locally.` : "Playwright is installed locally.",
-    checkedIso,
-  );
+  if (!version) {
+    return makeResult("yellow", "Playwright package manifest is missing a version.", checkedIso);
+  }
+  return makeResult("green", `Playwright v${version} package is installed locally.`, checkedIso);
 }
 
 // ---------------------------------------------------------------- connector file & prefs
@@ -653,9 +689,9 @@ export function readConnectorItems(raw: unknown): ConnectorItem[] {
     const rawStatus = typeof obj.status === "string" ? (obj.status as ToolStatus) : "gray";
     const status: ToolStatus = LIGHTS.has(rawStatus) ? rawStatus : "gray";
     out.push({
-      name: cap(obj.name, 60),
+      name: sanitizeDiagnostic(obj.name, 60),
       status,
-      reason: cap(obj.reason, 220),
+      reason: sanitizeDiagnostic(obj.reason, 220),
       checked: toIsoOrNull(obj.checked),
     });
   }
@@ -685,42 +721,12 @@ export function cleanPrefs(raw: unknown): ToolsPrefs {
     const entry: ToolPrefRow = {};
     if (obj.hidden === true) entry.hidden = true;
     if (typeof obj.note === "string") {
-      const cleaned = cap(obj.note, MAX_NOTE_LEN);
+      const cleaned = sanitizeDiagnostic(obj.note, MAX_NOTE_LEN);
       if (cleaned) entry.note = cleaned;
     }
     if (entry.hidden || entry.note) rows[id] = entry;
   }
   return { version: 1, rows };
-}
-
-export function applyPrefsOp(
-  saved: unknown,
-  op: PrefsOpBody,
-): { ok: true; prefs: ToolsPrefs; label: string } | { ok: false; error: string } {
-  const cur = cleanPrefs(saved);
-  const meta = CATALOG_BY_ID.get(op.id);
-  if (!meta) return { ok: false, error: "That tool is not in the list." };
-  const row: ToolPrefRow = { ...(cur.rows[meta.id] ?? {}) };
-  let label: string;
-  if (op.op === "hide") {
-    row.hidden = true;
-    label = `Hid the ${meta.name} row in Tools and connectors.`;
-  } else if (op.op === "show") {
-    delete row.hidden;
-    label = `Showed the ${meta.name} row in Tools and connectors.`;
-  } else {
-    const cleaned = cap(op.note, MAX_NOTE_LEN + 1);
-    if (cleaned.length > MAX_NOTE_LEN) {
-      return { ok: false, error: `Keep the note under ${MAX_NOTE_LEN} characters.` };
-    }
-    if (cleaned) row.note = cleaned;
-    else delete row.note;
-    label = cleaned ? `Saved note on ${meta.name}.` : `Cleared note on ${meta.name}.`;
-  }
-  const rows: Partial<Record<ToolId, ToolPrefRow>> = { ...cur.rows };
-  if (row.hidden || row.note) rows[meta.id] = row;
-  else delete rows[meta.id];
-  return { ok: true, prefs: { version: 1, rows }, label };
 }
 
 function cleanCache(raw: unknown): ToolsCache {
@@ -739,7 +745,7 @@ function cleanCache(raw: unknown): ToolsCache {
       typeof obj.status === "string" && LIGHTS.has(obj.status as ToolStatus)
         ? (obj.status as ToolStatus)
         : "gray";
-    const reason = cap(obj.reason, 220);
+    const reason = sanitizeDiagnostic(obj.reason, 220);
     const checked = toIsoOrNull(obj.checked);
     const rawDetails = Array.isArray(obj.details) ? obj.details : [];
     const details: ToolDetail[] = [];
@@ -748,9 +754,9 @@ function cleanCache(raw: unknown): ToolsCache {
       const dObj = d as Record<string, unknown>;
       if (typeof dObj.name !== "string" || !dObj.name.trim()) continue;
       details.push({
-        name: cap(dObj.name, 80),
-        status: cap(dObj.status, 40),
-        why: cap(dObj.why, 180),
+        name: sanitizeDiagnostic(dObj.name, 80),
+        status: sanitizeDiagnostic(dObj.status, 40),
+        why: sanitizeDiagnostic(dObj.why, 180),
       });
     }
     results[id] = { status, reason, checked, details: details.slice(0, 50) };
@@ -774,15 +780,23 @@ export interface ToolsStoreOptions {
 
 export interface ToolsStore {
   view(): ToolsResponse;
-  recheck(target: "all" | ToolId): ToolsResponse;
-  updatePrefs(op: PrefsOpBody): { label: string; data: ToolsResponse };
+  recheck(target: "all" | ToolId): Promise<ToolsResponse>;
   isRunning(): boolean;
 }
 
 export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
   const nowFn = options.now ?? (() => Date.now());
+  const engineDir = options.engineDir ?? resolve(options.repoRoot, "engine");
   let running = false;
   const runningIds = new Set<ToolId>();
+
+  function runSingleCheckSafe(id: ToolId, nowMs: number, checkedIso: string): CheckResult {
+    try {
+      return runSingleCheck(id, nowMs, checkedIso);
+    } catch {
+      return makeResult("red", "Check failed due to a local workspace read error.", checkedIso);
+    }
+  }
 
   function runSingleCheck(id: ToolId, nowMs: number, checkedIso: string): CheckResult {
     switch (id) {
@@ -792,26 +806,22 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
         if (!options.db.isOpen) {
           return makeResult("red", "SQLite workspace database is closed.", checkedIso);
         }
-        try {
-          const appsRow = options.db.prepare("SELECT COUNT(*) AS count FROM applications").get() as
-            { count?: number } | undefined;
-          const leadsRow = options.db.prepare("SELECT COUNT(*) AS count FROM job_leads").get() as
-            { count?: number } | undefined;
-          const apps = Number(appsRow?.count ?? 0);
-          const leads = Number(leadsRow?.count ?? 0);
-          return makeResult(
-            "green",
-            `SQLite index is open and ready (${apps} ${apps === 1 ? "application" : "applications"}, ${leads} job ${leads === 1 ? "lead" : "leads"}).`,
-            checkedIso,
-          );
-        } catch {
-          return makeResult("red", "SQLite workspace query failed.", checkedIso);
-        }
+        const appsRow = options.db.prepare("SELECT COUNT(*) AS count FROM applications").get() as
+          { count?: number } | undefined;
+        const leadsRow = options.db.prepare("SELECT COUNT(*) AS count FROM job_leads").get() as
+          { count?: number } | undefined;
+        const apps = Number(appsRow?.count ?? 0);
+        const leads = Number(leadsRow?.count ?? 0);
+        return makeResult(
+          "green",
+          `SQLite index is open and ready (${apps} ${apps === 1 ? "application" : "applications"}, ${leads} job ${leads === 1 ? "lead" : "leads"}).`,
+          checkedIso,
+        );
       }
       case "tracker": {
         const resolved = resolveConfinedTrackerPath({
           dataRoot: options.dataRoot,
-          engineDir: options.engineDir ?? join(options.repoRoot, "engine"),
+          engineDir,
         });
         if (resolved.kind !== "ok") {
           return makeResult(
@@ -828,9 +838,7 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
         return mapTrackerStatus(read, checkedIso);
       }
       case "scan": {
-        const scans = buildScansPayload(options.db, options.dataRoot, {
-          now: nowMs,
-        });
+        const scans = buildScansPayload(options.db, options.dataRoot, { now: nowMs });
         return mapScanStatus(scans, nowMs, checkedIso);
       }
       case "ai-sort": {
@@ -853,10 +861,8 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
         return mapAlertsStatus(cfg, checkedIso);
       }
       case "email-sweep":
-      case "calendar": {
-        // Connectors are read from data/connector-status.json in buildView().
+      case "calendar":
         return makeResult("gray", "Reads status from data/connector-status.json.", checkedIso);
-      }
     }
   }
 
@@ -897,8 +903,7 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
               null,
             );
       } else if (!result) {
-        // Compute fresh read-only local check without mutating disk on GET.
-        result = runSingleCheck(meta.id, nowMs, checkedIso);
+        result = runSingleCheckSafe(meta.id, nowMs, checkedIso);
         if (!effectiveUpdated) effectiveUpdated = checkedIso;
       }
 
@@ -913,7 +918,7 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
         !runningIds.has(meta.id);
       if (isStale && status === "green") {
         status = "yellow";
-        reason = cap(`Stale check: ${reason}`, 220);
+        reason = sanitizeDiagnostic(`Stale check: ${reason}`, 220);
       }
 
       return {
@@ -952,7 +957,7 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
     return buildView();
   }
 
-  function recheck(target: "all" | ToolId): ToolsResponse {
+  async function recheck(target: "all" | ToolId): Promise<ToolsResponse> {
     if (running) {
       throw new ToolsStoreError(
         409,
@@ -967,6 +972,7 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
       target === "all" ? TOOLS_CATALOG.filter((t) => !t.connector).map((t) => t.id) : [target];
 
     for (const id of targets) runningIds.add(id);
+    let nextCache: ToolsCache | undefined;
     try {
       const existing = cleanCache(readConfinedJson(options.dataRoot, CACHE_REL_PATH));
       const results: Partial<Record<ToolId, CheckResult>> = { ...existing.results };
@@ -975,42 +981,30 @@ export function createToolsStore(options: ToolsStoreOptions): ToolsStore {
       for (const id of targets) {
         const meta = CATALOG_BY_ID.get(id);
         if (!meta || meta.connector) continue;
-        results[id] = runSingleCheck(id, nowMs, checkedIso);
+        results[id] = runSingleCheckSafe(id, nowMs, checkedIso);
         wroteLocal = true;
       }
 
-      const nextCache: ToolsCache = {
+      // Only advance Last full check when rechecking all tools.
+      nextCache = {
         version: 1,
-        updated: wroteLocal ? checkedIso : existing.updated,
+        updated: target === "all" ? checkedIso : existing.updated,
         results,
       };
       if (wroteLocal) {
-        writeConfinedJsonAtomic(options.dataRoot, CACHE_REL_PATH, nextCache, options.engineDir);
+        await writeConfinedJsonAtomic(options.dataRoot, CACHE_REL_PATH, nextCache, engineDir);
       }
-      return buildView(nextCache);
     } finally {
       for (const id of targets) runningIds.delete(id);
       running = false;
     }
-  }
-
-  function updatePrefs(op: PrefsOpBody): { label: string; data: ToolsResponse } {
-    const saved = readConfinedJson(options.dataRoot, PREFS_REL_PATH);
-    const applied = applyPrefsOp(saved, op);
-    if (!applied.ok) {
-      throw new ToolsStoreError(400, "invalid_pref", applied.error);
-    }
-    writeConfinedJsonAtomic(options.dataRoot, PREFS_REL_PATH, applied.prefs, options.engineDir);
-    return {
-      label: applied.label,
-      data: buildView(),
-    };
+    // Build view AFTER clearing running/runningIds so the response reflects the idle finished state.
+    return buildView(nextCache);
   }
 
   return {
     view,
     recheck,
-    updatePrefs,
     isRunning: () => running,
   };
 }

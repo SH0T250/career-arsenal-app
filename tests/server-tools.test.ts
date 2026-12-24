@@ -65,7 +65,7 @@ describe("tools API routes", () => {
     expect(res.status).toBe(400);
   });
 
-  it("POST /api/tools/recheck rechecks all or one tool and rejects bad inputs", async () => {
+  it("POST /api/tools/recheck rechecks and returns idle state, rejecting bad inputs", async () => {
     const badMedia = await rawRequest(port, {
       method: "POST",
       path: "/api/tools/recheck",
@@ -93,51 +93,13 @@ describe("tools API routes", () => {
     const body = JSON.parse(ok.body) as {
       ok: boolean;
       started: string;
-      data: { tools: unknown[] };
+      data: { running: boolean; tools: { checking: boolean }[] };
     };
     expect(body.ok).toBe(true);
     expect(body.started).toBe("node");
+    expect(body.data.running).toBe(false);
     expect(body.data.tools).toHaveLength(10);
-  });
-
-  it("POST /api/tools/prefs hides/shows rows and saves notes", async () => {
-    const saveNote = await rawRequest(port, {
-      method: "POST",
-      path: "/api/tools/prefs",
-      headers: writeHeaders(port),
-      body: JSON.stringify({ op: "note", id: "alerts", note: "Enable next week" }),
-    });
-    expect(saveNote.status).toBe(200);
-    const noteBody = JSON.parse(saveNote.body) as {
-      ok: boolean;
-      data: { tools: { id: string; note: string; hidden: boolean }[] };
-    };
-    expect(noteBody.ok).toBe(true);
-    expect(noteBody.data.tools.find((t) => t.id === "alerts")?.note).toBe("Enable next week");
-
-    const hide = await rawRequest(port, {
-      method: "POST",
-      path: "/api/tools/prefs",
-      headers: writeHeaders(port),
-      body: JSON.stringify({ op: "hide", id: "alerts" }),
-    });
-    expect(hide.status).toBe(200);
-    const hideBody = JSON.parse(hide.body) as {
-      data: { tools: { id: string; hidden: boolean }[] };
-    };
-    expect(hideBody.data.tools.find((t) => t.id === "alerts")?.hidden).toBe(true);
-
-    const show = await rawRequest(port, {
-      method: "POST",
-      path: "/api/tools/prefs",
-      headers: writeHeaders(port),
-      body: JSON.stringify({ op: "show", id: "alerts" }),
-    });
-    expect(show.status).toBe(200);
-    const showBody = JSON.parse(show.body) as {
-      data: { tools: { id: string; hidden: boolean }[] };
-    };
-    expect(showBody.data.tools.find((t) => t.id === "alerts")?.hidden).toBe(false);
+    expect(body.data.tools.every((t) => t.checking === false)).toBe(true);
   });
 
   it("returns 503 when database is closed", async () => {

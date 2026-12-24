@@ -21,6 +21,8 @@ import {
 /** @typedef {import("../tools-model.js").ToolItem} ToolItem */
 /** @typedef {import("../tools-model.js").ToolsPayload} ToolsPayload */
 
+const NOTICE_CLEAR_MS = 8000;
+
 /**
  * @template {keyof HTMLElementTagNameMap} K
  * @param {Document} doc
@@ -39,20 +41,54 @@ function el(doc, tag, className, text) {
 /**
  * @param {Document} doc
  * @param {import("../tools-model.js").ToolStatus} status
- * @param {boolean} decorative
  * @returns {HTMLElement}
  */
-function createLight(doc, status, decorative) {
+function createLight(doc, status) {
   const dot = el(doc, "span", `tl-dot ${status}`);
-  if (decorative) {
-    dot.setAttribute("aria-hidden", "true");
-  } else {
-    const word = STATUS_WORDS[status];
-    dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", word);
-    dot.title = word;
-  }
+  dot.setAttribute("aria-hidden", "true");
   return dot;
+}
+
+/**
+ * Capture a stable focus target key inside the page before rebuilding rows.
+ * @param {Document} doc
+ * @param {HTMLElement} root
+ * @returns {string | null}
+ */
+function captureFocusKey(doc, root) {
+  const active = doc.activeElement;
+  if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+  if (active.id === "tlAll") return "id:tlAll";
+  if (active.dataset.tlRe) return `re:${active.dataset.tlRe}`;
+  if (active.dataset.filter) return `filter:${active.dataset.filter}`;
+  if (active.classList.contains("tl-hidden-toggle")) return "hidden-toggle";
+  const detEl = active.closest("details.tl-det");
+  if (detEl instanceof HTMLElement && detEl.dataset.tlDet) return `det:${detEl.dataset.tlDet}`;
+  return null;
+}
+
+/**
+ * Restore keyboard focus after a redraw if the element still exists and is enabled.
+ * @param {HTMLElement} root
+ * @param {string | null} key
+ */
+function restoreFocusKey(root, key) {
+  if (!key) return;
+  /** @type {HTMLElement | null} */
+  let target = null;
+  if (key === "id:tlAll") {
+    target = root.querySelector("#tlAll");
+  } else if (key.startsWith("re:")) {
+    target = root.querySelector(`button[data-tl-re="${key.slice(3)}"]`);
+  } else if (key.startsWith("filter:")) {
+    target = root.querySelector(`button[data-filter="${key.slice(7)}"]`);
+  } else if (key === "hidden-toggle") {
+    target = root.querySelector(".tl-hidden-toggle");
+  } else if (key.startsWith("det:")) {
+    target = root.querySelector(`details[data-tl-det="${key.slice(4)}"] > summary`);
+  }
+  if (target instanceof HTMLButtonElement && target.disabled) return;
+  if (target && !target.hidden) target.focus({ preventScroll: true });
 }
 
 /**
@@ -130,12 +166,17 @@ export function mountTools(doc) {
   const table = el(doc, "table", "tl-tbl");
   const thead = el(doc, "thead");
   const headRow = el(doc, "tr");
-  for (const heading of ["Status", "Tool", "What it is for", "Reason", "Last check", ""]) {
+  for (const heading of ["Status", "Tool", "What it is for", "Reason", "Last check"]) {
     const th = el(doc, "th", "", heading);
     th.scope = "col";
     headRow.append(th);
   }
+  const actTh = el(doc, "th", "tl-col-act");
+  actTh.scope = "col";
+  actTh.append(el(doc, "span", "sr-only", "Actions"));
+  headRow.append(actTh);
   thead.append(headRow);
+
   const tbody = el(doc, "tbody");
   tbody.id = "tlBody";
   table.append(thead, tbody);
@@ -161,14 +202,29 @@ export function mountTools(doc) {
   let showHidden = false;
   /** @type {Set<string>} */
   const pending = new Set();
+  /** @type {Set<string>} */
+  const openDetails = new Set();
   let destroyed = false;
   let requestSeq = 0;
+  /** @type {number | null} */
+  let noticeTimer = null;
+  /** @type {number | null} */
+  let refreshTimer = null;
+  let refreshMinutes = 0;
+
+  function clearNoticeTimer() {
+    if (noticeTimer !== null) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+  }
 
   /**
    * @param {string} message
    * @param {"ok" | "error" | "none"} kind
    */
   function setNotice(message, kind) {
+    clearNoticeTimer();
     if (kind === "none" || !message) {
       notice.textContent = "";
       notice.hidden = true;
@@ -178,6 +234,27 @@ export function mountTools(doc) {
     notice.textContent = message;
     notice.dataset.kind = kind;
     notice.hidden = false;
+    if (kind === "ok") {
+      noticeTimer = window.setTimeout(() => {
+        noticeTimer = null;
+        if (!destroyed && notice.dataset.kind === "ok") {
+          setNotice("", "none");
+        }
+      }, NOTICE_CLEAR_MS);
+    }
+  }
+
+  /** @param {number} minutes */
+  function ensureRefreshTimer(minutes) {
+    const clamped = Math.max(1, Math.min(120, Math.round(minutes || 30)));
+    if (refreshTimer !== null && refreshMinutes === clamped) return;
+    if (refreshTimer !== null) window.clearInterval(refreshTimer);
+    refreshMinutes = clamped;
+    refreshTimer = window.setInterval(() => {
+      if (!destroyed && doc.visibilityState !== "hidden") {
+        void loadTools();
+      }
+    }, clamped * 60_000);
   }
 
   function syncFilterButtons() {
@@ -203,7 +280,7 @@ export function mountTools(doc) {
     tdStatus.dataset.label = "Status";
     const statusWrap = el(doc, "span", "tl-status-cell");
     statusWrap.append(
-      createLight(doc, item.status, false),
+      createLight(doc, item.status),
       el(doc, "span", "tl-word", STATUS_WORDS[item.status]),
     );
     tdStatus.append(statusWrap);
@@ -229,6 +306,12 @@ export function mountTools(doc) {
     tdReason.append(el(doc, "span", "tl-reason-text", item.reason));
     if (item.details.length > 0) {
       const details = el(doc, "details", "tl-det");
+      details.dataset.tlDet = item.id;
+      if (openDetails.has(item.id)) details.open = true;
+      details.addEventListener("toggle", () => {
+        if (details.open) openDetails.add(item.id);
+        else openDetails.delete(item.id);
+      });
       const summary = el(
         doc,
         "summary",
@@ -273,6 +356,7 @@ export function mountTools(doc) {
     recheckBtn.type = "button";
     recheckBtn.dataset.tlRe = item.id;
     recheckBtn.disabled = busy;
+    recheckBtn.setAttribute("aria-label", `${actionLabel} ${item.name}`);
     recheckBtn.title = item.connector
       ? "Reads the latest status from data/connector-status.json."
       : `Run the ${item.name} check now`;
@@ -282,7 +366,9 @@ export function mountTools(doc) {
     return tr;
   }
 
-  function render() {
+  /** @param {string | null} [explicitFocusKey] */
+  function render(explicitFocusKey = null) {
+    const focusKey = explicitFocusKey ?? captureFocusKey(doc, section);
     syncFilterButtons();
     if (!currentData) {
       recheckAllBtn.disabled = pending.has("all");
@@ -291,6 +377,8 @@ export function mountTools(doc) {
     }
 
     const data = currentData;
+    ensureRefreshTimer(data.nextRefreshMinutes);
+
     const allBusy = data.running || pending.has("all");
     recheckAllBtn.disabled = allBusy;
     recheckAllBtn.textContent = allBusy ? "Checking..." : "Recheck all";
@@ -299,7 +387,7 @@ export function mountTools(doc) {
     sumBar.replaceChildren();
     for (const part of summaryParts(data.counts)) {
       const span = el(doc, "span", `tl-count ${part.status}`);
-      span.append(createLight(doc, part.status, true), doc.createTextNode(part.text));
+      span.append(createLight(doc, part.status), doc.createTextNode(part.text));
       sumBar.append(span);
     }
     const whenText = `Last full check ${formatFullTimestamp(data.updated)}. Connectors last updated ${data.connectorUpdated ? formatFullTimestamp(data.connectorUpdated) : "never"}.`;
@@ -330,6 +418,8 @@ export function mountTools(doc) {
         tbody.append(buildRow(item, data.running));
       }
     }
+
+    restoreFocusKey(section, focusKey);
   }
 
   async function loadTools() {
@@ -360,6 +450,7 @@ export function mountTools(doc) {
   /** @param {string} id */
   async function runRecheck(id) {
     if (pending.has(id) || pending.has("all")) return;
+    const focusKey = id === "all" ? "id:tlAll" : `re:${id}`;
     pending.add(id);
     render();
     try {
@@ -385,15 +476,20 @@ export function mountTools(doc) {
       if (parsed) {
         currentData = parsed;
       }
-      const targetName =
-        id === "all" ? "all tools" : (currentData?.tools.find((t) => t.id === id)?.name ?? id);
-      setNotice(`Checked ${targetName}.`, "ok");
+      const tool = id === "all" ? null : (currentData?.tools.find((t) => t.id === id) ?? null);
+      if (id === "all") {
+        setNotice("Checked all tools.", "ok");
+      } else if (tool?.connector) {
+        setNotice(`Reloaded ${tool.name}.`, "ok");
+      } else {
+        setNotice(`Checked ${tool?.name ?? id}.`, "ok");
+      }
     } catch {
       if (destroyed) return;
       setNotice("The local server did not answer the check request.", "error");
     } finally {
       pending.delete(id);
-      if (!destroyed) render();
+      if (!destroyed) render(focusKey);
     }
   }
 
@@ -441,6 +537,11 @@ export function mountTools(doc) {
     },
     destroy() {
       destroyed = true;
+      clearNoticeTimer();
+      if (refreshTimer !== null) {
+        window.clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
       section.removeEventListener("click", onSectionClick);
     },
   };

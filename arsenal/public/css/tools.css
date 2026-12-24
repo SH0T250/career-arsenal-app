@@ -1,8 +1,23 @@
 /* Tools and connectors page (#tools). Uses War Room tokens from tokens.css. */
 
 .tl-page {
+  --tl-ok: #2ee59d;
+  --tl-bad: #ff6b6b;
+  --tl-idle: #69737a;
   display: grid;
   gap: var(--space-4);
+}
+
+.tl-page .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .tl-head {
@@ -49,7 +64,7 @@
 }
 
 .tl-notice[data-kind="error"] {
-  border-color: rgb(255 107 107 / 50%);
+  border-color: color-mix(in srgb, var(--tl-bad) 50%, var(--line));
 }
 
 .tl-notice[data-kind="ok"] {
@@ -194,15 +209,15 @@
   height: 10px;
   border-radius: 50%;
   flex: none;
-  background: #69737a;
-  box-shadow: 0 0 0 3px rgb(105 115 122 / 20%);
+  background: var(--tl-idle);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tl-idle) 20%, transparent);
 }
 
 .tl-dot.green {
-  background: var(--accent);
+  background: var(--tl-ok);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
-    0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+    0 0 0 3px color-mix(in srgb, var(--tl-ok) 22%, transparent),
+    0 0 10px color-mix(in srgb, var(--tl-ok) 45%, transparent);
 }
 
 .tl-dot.yellow {
@@ -211,10 +226,10 @@
 }
 
 .tl-dot.red {
-  background: #ff6b6b;
+  background: var(--tl-bad);
   box-shadow:
-    0 0 0 3px rgb(255 107 107 / 22%),
-    0 0 10px rgb(255 107 107 / 40%);
+    0 0 0 3px color-mix(in srgb, var(--tl-bad) 22%, transparent),
+    0 0 10px color-mix(in srgb, var(--tl-bad) 40%, transparent);
 }
 
 .tl-count .tl-dot {
@@ -253,8 +268,9 @@
   border-bottom: 0;
 }
 
+/* Full contrast preserved on hidden rows; distinguished by subtle ground tint + Hidden chip. */
 .tl-tbl tr.tl-hidden {
-  opacity: 0.58;
+  background: color-mix(in srgb, var(--ground) 55%, var(--surface));
 }
 
 .tl-status-cell {
@@ -379,7 +395,11 @@
   }
 
   .tl-tbl thead {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .tl-tbl,
@@ -400,9 +420,18 @@
   }
 
   .tl-tbl td {
-    padding: 4px 0;
+    padding: 5px 0;
     border: 0;
     max-width: none;
+  }
+
+  .tl-tbl td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--text-small);
+    font-weight: 600;
+    color: var(--faint);
+    margin-bottom: 2px;
   }
 
   .tl-col-act {
