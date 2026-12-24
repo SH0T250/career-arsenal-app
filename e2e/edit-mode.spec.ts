@@ -319,6 +319,35 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 
+  test("choosing an application in the picker is not treated as an unsaved draft", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    try {
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#overview");
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.getByTestId("edit-mode-toggle").click();
+      await page.getByTestId("edit-tab-row").click();
+      const pickSelect = page.locator('form[data-ed-pick-app] select[name="appId"]');
+      await expect(pickSelect.locator("option")).not.toHaveCount(1);
+      const firstVal = await pickSelect.locator("option").nth(1).getAttribute("value");
+      await pickSelect.selectOption(firstVal!);
+      await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
+      await expect(page.locator('form[data-ed-app-save="' + firstVal + '"]')).toBeVisible();
+      let dialogSeen = false;
+      page.on("dialog", (dialog) => {
+        dialogSeen = true;
+        void dialog.dismiss();
+      });
+      await page.getByTestId("edit-done-button").click();
+      await expect(page.getByTestId("edit-drawer")).toBeHidden();
+      expect(dialogSeen).toBe(false);
+    } finally {
+      await srv.close();
+    }
+  });
+
   test("mobile 390px viewport opens drawer cleanly with zero horizontal overflow", async ({
     page,
   }) => {

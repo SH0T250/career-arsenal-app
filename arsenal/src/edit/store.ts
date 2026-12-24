@@ -908,16 +908,44 @@ function parseBackupRecord(raw: unknown): BackupRecord | null {
   // A record that claims the file existed must carry its prior contents, or Undo
   // would delete the file instead of restoring it.
   if (r.existed ? typeof r.before !== "string" : r.before !== null) return null;
+  return buildBackupRecord(r, committed);
+}
+
+/**
+ * Parses a backup that is still marked uncommitted, so readers and Undo can check
+ * whether its target write actually landed when the commit marker write failed.
+ */
+function parseUncommittedBackup(raw: unknown): BackupRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.committed !== false || r.undone !== false) return null;
+  if (
+    typeof r.id !== "string" ||
+    typeof r.at !== "string" ||
+    typeof r.file !== "string" ||
+    typeof r.label !== "string" ||
+    typeof r.existed !== "boolean" ||
+    typeof r.afterHash !== "string" ||
+    !ALLOWED_EDIT_FILES.has(r.file)
+  ) {
+    return null;
+  }
+  if (r.existed ? typeof r.before !== "string" : r.before !== null) return null;
+  return buildBackupRecord(r, false);
+}
+
+function buildBackupRecord(r: Record<string, unknown>, committed: boolean): BackupRecord {
   return {
-    id: r.id,
-    at: r.at,
-    file: r.file,
-    label: r.label,
-    existed: r.existed,
-    before: r.before,
-    afterHash: r.afterHash,
+    id: r.id as string,
+    at: r.at as string,
+    file: r.file as string,
+    label: r.label as string,
+    existed: r.existed as boolean,
+    before: r.before as string | null,
+    afterHash: r.afterHash as string,
     committed,
-    undone: r.undone,
+    undone: r.undone as boolean,
+    ...(r.undoing === true ? { undoing: true } : {}),
   };
 }
 
@@ -1039,6 +1067,54 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     historyClean = !unresolved;
   }
 
+  /**
+   * Reads one history entry for display or Undo without writing. A record whose
+   * commit marker failed counts as committed when its target already holds the
+   * edit, and a record whose undone marker failed counts as undone when its file
+   * already holds the restored contents.
+   */
+  function effectiveRecord(filename: string): { filename: string; record: BackupRecord } | null {
+    const raw = readConfinedJsonSafe(
+      options.dataRoot,
+      `${HISTORY_REL_DIR}/${filename}`,
+      MAX_BACKUP_BYTES,
+    );
+    const parsed = parseBackupRecord(raw);
+    if (parsed) {
+      if (parsed.committed && !parsed.undone && parsed.undoing === true) {
+        const current = readTargetQuietly(parsed.file);
+        if (current && currentHashMatchesBefore(parsed, current)) {
+          return { filename, record: { ...parsed, undone: true, undoing: false } };
+        }
+      }
+      return { filename, record: parsed };
+    }
+    const pending = parseUncommittedBackup(raw);
+    if (!pending) return null;
+    const current = readTargetQuietly(pending.file);
+    if (!current) return null;
+    const currentHash = sha256(current.existed ? current.text : null);
+    if (currentHash !== pending.afterHash) return null;
+    return { filename, record: { ...pending, committed: true } };
+  }
+
+  function readTargetQuietly(file: string): { existed: boolean; text: string | null } | null {
+    try {
+      return readConfinedTextStrict(options.dataRoot, file, MAX_JSON_BYTES);
+    } catch {
+      return null;
+    }
+  }
+
+  function currentHashMatchesBefore(
+    record: BackupRecord,
+    current: { existed: boolean; text: string | null },
+  ): boolean {
+    return record.existed
+      ? typeof record.before === "string" && current.existed && current.text === record.before
+      : !current.existed;
+  }
+
   function readHistoryRecords(
     limit = HISTORY_VISIBLE,
   ): Array<{ filename: string; record: BackupRecord }> {
@@ -1046,13 +1122,8 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     const items: Array<{ filename: string; record: BackupRecord }> = [];
     for (const filename of files) {
       if (items.length >= limit) break;
-      const raw = readConfinedJsonSafe(
-        options.dataRoot,
-        `${HISTORY_REL_DIR}/${filename}`,
-        MAX_BACKUP_BYTES,
-      );
-      const parsed = parseBackupRecord(raw);
-      if (parsed) items.push({ filename, record: parsed });
+      const entry = effectiveRecord(filename);
+      if (entry) items.push(entry);
     }
     return items;
   }
@@ -1062,6 +1133,9 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     // Scan every retained record: uncommitted or unreadable records are skipped,
     // never treated as the end of the undo chain.
     for (const filename of files) {
+      const entry = effectiveRecord(filename);
+      if (entry && !entry.record.undone) return entry;
+      if (entry) continue;
       const raw = readConfinedJsonSafe(
         options.dataRoot,
         `${HISTORY_REL_DIR}/${filename}`,
@@ -1097,7 +1171,17 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   async function pruneHistory(): Promise<void> {
-    const files = listHistoryFiles(options.dataRoot);
+    // Count and prune only valid backup records whose id matches the file name,
+    // so unrelated files in the history folder are never deleted or counted.
+    const files = listHistoryFiles(options.dataRoot).filter((filename) => {
+      const raw = readConfinedJsonSafe(
+        options.dataRoot,
+        `${HISTORY_REL_DIR}/${filename}`,
+        MAX_BACKUP_BYTES,
+      );
+      const parsed = parseBackupRecord(raw) ?? parseUncommittedBackup(raw);
+      return parsed !== null && filename === `${parsed.id}.json`;
+    });
     if (files.length <= HISTORY_KEEP) return;
     const stale = files.slice(HISTORY_KEEP);
     for (const filename of stale) {
@@ -1295,13 +1379,24 @@ export function createEditStore(options: EditStoreOptions): EditStore {
             "A newer edit was saved in another tab. Refresh and try again.",
           );
         }
-        const current = await readConfinedTextForWrite(
-          options.dataRoot,
-          record.file,
-          MAX_JSON_BYTES,
-        );
-        const currentHash = sha256(current.existed ? current.text : null);
-        if (currentHash === record.afterHash) {
+        let blocked: boolean;
+        try {
+          const current = await readConfinedTextForWrite(
+            options.dataRoot,
+            record.file,
+            MAX_JSON_BYTES,
+          );
+          blocked = sha256(current.existed ? current.text : null) !== record.afterHash;
+        } catch (error) {
+          // A file replaced by a link, invalid UTF-8, or an oversized file cannot be
+          // undone either, so it counts as blocked. Transient errors still propagate.
+          const code = error instanceof EditStoreError ? error.code : "";
+          if (code !== "symlink_refused" && code !== "corrupt_file" && code !== "file_too_large") {
+            throw error;
+          }
+          blocked = true;
+        }
+        if (!blocked) {
           throw new EditStoreError(
             409,
             "undo_available",

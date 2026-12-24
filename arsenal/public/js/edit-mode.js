@@ -522,7 +522,14 @@ export function mountEditMode(doc, options = {}) {
               : data && typeof data.error === "string"
                 ? data.error
                 : `HTTP ${res.status}`;
-        if (res.status === 409 && url === "/api/edit/undo" && errCode === "file_changed") {
+        if (
+          res.status === 409 &&
+          url === "/api/edit/undo" &&
+          (errCode === "file_changed" ||
+            errCode === "corrupt_file" ||
+            errCode === "file_too_large" ||
+            errCode === "symlink_refused")
+        ) {
           const sentId =
             body && typeof body === "object" && typeof body.id === "string" ? body.id : null;
           blockedUndoId = sentId;
@@ -1086,7 +1093,10 @@ export function mountEditMode(doc, options = {}) {
       return null;
     }
     if (!field.name || field.type === "hidden" || field.type === "submit") return null;
-    const fk = formKeyOf(field.form);
+    const form = field.form;
+    // The application picker is navigation, not an editable value.
+    if (form instanceof HTMLFormElement && form.hasAttribute("data-ed-pick-app")) return null;
+    const fk = formKeyOf(form);
     return fk ? fk + "|" + field.name : null;
   }
 
@@ -1610,7 +1620,11 @@ export function mountEditMode(doc, options = {}) {
 
   /** @param {Event} e */
   function onDocumentInput(e) {
-    if (e.target instanceof Element && drawer.contains(e.target)) {
+    if (
+      e.target instanceof Element &&
+      drawer.contains(e.target) &&
+      !e.target.closest("form[data-ed-pick-app]")
+    ) {
       dirty = true;
       const key = fieldKeyOf(e.target);
       rememberFormBase(e.target);

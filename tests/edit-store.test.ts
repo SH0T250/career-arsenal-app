@@ -1,8 +1,8 @@
 import {
   existsSync,
+  readdirSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -234,7 +234,7 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
-        // Windows without Developer Mode cannot create file symlinks; covered by the junction test.
+        // Windows without Developer Mode cannot create file symlinks; the junction test below covers reparse points.
       } else {
         throw error;
       }
@@ -315,8 +315,12 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     // A fresh store models the next server start after an interrupted commit.
     const restarted = createEditStore({ dataRoot: root });
 
-    // Reads stay read-only; Undo reconciles inside the write queue first.
-    expect(restarted.getState().history.length).toBe(0);
+    // Reads show the landed edit without writing; the marker is promoted by the next write.
+    expect(restarted.getState().history.length).toBe(1);
+    expect(restarted.getState().nextUndo?.id).toBe(rec.id);
+    expect(
+      (JSON.parse(readFileSync(join(dir, name!), "utf8")) as Record<string, unknown>).committed,
+    ).toBe(false);
     const undone = await restarted.undoLast();
     expect(undone.file).toBe(TOOLS_PREFS_REL_PATH);
     expect(existsSync(join(root, TOOLS_PREFS_REL_PATH))).toBe(false);
@@ -470,5 +474,25 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
     const id = store.getState().nextUndo!.id;
     await expect(store.dismissBlockedUndo(id)).rejects.toMatchObject({ code: "undo_available" });
+  });
+
+  it("refuses a data folder or history folder that is a junction or directory link", async () => {
+    for (const linked of ["data", HISTORY_REL_DIR]) {
+      const root = mkdtempSync(join(tmpdir(), "ca-edit-store-"));
+      tempDirs.push(root);
+      const outside = mkdtempSync(join(tmpdir(), "ca-edit-outside-"));
+      tempDirs.push(outside);
+      if (linked === "data") {
+        symlinkSync(outside, join(root, "data"), "junction");
+      } else {
+        mkdirSync(join(root, "data"), { recursive: true });
+        symlinkSync(outside, join(root, HISTORY_REL_DIR), "junction");
+      }
+      const store = createEditStore({ dataRoot: root });
+      await expect(
+        store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
+      ).rejects.toThrow(EditStoreError);
+      expect(readdirSync(outside)).toEqual([]);
+    }
   });
 });
