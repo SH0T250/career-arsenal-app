@@ -309,9 +309,23 @@ export function mountTargeting(doc) {
    * @param {boolean} [ok]
    */
   function showToast(message, ok = true) {
-    toast.textContent = message;
+    // Error toasts carry a text cue, so they stay distinct from success toasts in every accent.
+    toast.textContent = ok || /^error\b/i.test(message) ? message : "Error: " + message;
     toast.className = "tg-toast " + (ok ? "tg-toast-ok" : "tg-toast-err");
     toast.hidden = false;
+    refreshWarning = null;
+  }
+
+  /** Which data the visible "last loaded version" warning refers to, or null. */
+  /** @type {"presets" | "rules" | null} */
+  let refreshWarning = null;
+
+  /** Hides a stale refresh warning once the data it described loads again. */
+  /** @param {"presets" | "rules"} source */
+  function clearRefreshWarning(source) {
+    if (refreshWarning !== source) return;
+    refreshWarning = null;
+    toast.hidden = true;
   }
 
   function syncEditorError() {
@@ -765,7 +779,8 @@ export function mountTargeting(doc) {
         if (destroyed) return;
         // Only a name collision offers overwrite; other conflicts show their real reason.
         if (conflict.code !== "preset_exists") {
-          presetError = conflict.message;
+          // Only show the inline error while the field still holds the submitted name.
+          if (presetNameDraft.trim() === trimmed) presetError = conflict.message;
           showToast(conflict.message, false);
           await loadSummaryAndRules();
           return;
@@ -801,7 +816,7 @@ export function mountTargeting(doc) {
       }
       if (!res.ok) {
         const info = await readErrorInfo(res, "Could not save the preset.");
-        presetError = info.message;
+        if (presetNameDraft.trim() === trimmed) presetError = info.message;
         showToast(info.message, false);
         await loadSummaryAndRules();
         return;
@@ -820,8 +835,9 @@ export function mountTargeting(doc) {
       showToast('Saved preset "' + trimmed + '".', true);
       await loadSummaryAndRules();
     } catch {
-      presetError = "Could not reach the server to save the preset.";
-      showToast(presetError, false);
+      const networkError = "Could not reach the server to save the preset.";
+      if (presetNameDraft.trim() === trimmed) presetError = networkError;
+      showToast(networkError, false);
     } finally {
       busy = false;
       if (!destroyed) {
@@ -843,10 +859,25 @@ export function mountTargeting(doc) {
       showToast("Reload the Targeting page before switching presets.", false);
       return;
     }
-    const switchNote =
-      'Switching to "' +
-      displayName +
-      '" first saves your current files to the active preset, then loads the selected preset. Use Reset Live Files to Active Preset first if you want to discard the current files.';
+    const activeSlug = shownActive();
+    const activeMatch =
+      activeSlug && presetsData && presetsData.ok === true
+        ? presetsData.presets.find((item) => item.slug === activeSlug)
+        : undefined;
+    const activeName = activeMatch
+      ? activeMatch.name
+      : activeSlug
+        ? formatProfileIdLabel(activeSlug)
+        : null;
+    const switchNote = activeName
+      ? 'Switch to "' +
+        displayName +
+        '"? Your current files will be saved to "' +
+        activeName +
+        '" first. To discard them instead, cancel and use Reset Live Files to Active Preset.'
+      : 'Switch to "' +
+        displayName +
+        '"? No preset is active, so your current files will not be saved to a preset. To keep them, cancel and use Save Current as Preset first.';
     if (
       !win.confirm(
         editor.dirty
@@ -998,14 +1029,6 @@ export function mountTargeting(doc) {
 
     const kv = el(doc, "dl", "tg-kv");
     if (!params) kv.hidden = true;
-    leftPanel.append(
-      el(
-        doc,
-        "p",
-        "tg-hint tg-workspace-note",
-        "Compensation, location, search queries, company boards, and target roles come from your workspace settings and apply across all presets.",
-      ),
-    );
     /** @type {[string, string][]} */
     const rows = [
       ["Comp Target", params?.comp ?? "Not set"],
@@ -1020,6 +1043,14 @@ export function mountTargeting(doc) {
       kv.append(el(doc, "dt", "", label), el(doc, "dd", "", value));
     }
     leftPanel.append(kv);
+    leftPanel.append(
+      el(
+        doc,
+        "p",
+        "tg-hint tg-workspace-note",
+        "Compensation, location, and target roles come from your workspace profile and stay the same for every preset. Search queries and company boards come from the Portals file, which is saved with each preset.",
+      ),
+    );
 
     if (!params) {
       leftPanel.append(
@@ -1038,7 +1069,8 @@ export function mountTargeting(doc) {
       leftPanel.append(el(doc, "div", "tg-sel-sub tg-mt", "Target Roles"));
       const chips = el(doc, "div", "tg-chips");
       for (const role of params.target_roles) {
-        chips.append(el(doc, "span", "tg-chip", formatChipLabel(role)));
+        const label = formatChipLabel(role);
+        if (label) chips.append(el(doc, "span", "tg-chip", label));
       }
       leftPanel.append(chips);
     }
@@ -1170,7 +1202,7 @@ export function mountTargeting(doc) {
           doc,
           "span",
           "tg-chip tg-chip-ghost",
-          q.name ? formatChipLabel(q.name.replace(/[\u2013\u2014]/g, "-")) : q.query,
+          (q.name ? formatChipLabel(q.name.replace(/[\u2013\u2014]/g, "-")) : "") || q.query,
         );
         chip.title = q.query;
         queryChips.append(chip);
@@ -1278,7 +1310,7 @@ export function mountTargeting(doc) {
         doc,
         "p",
         "tg-hint",
-        "Search profiles filter what you see in the workspace. The active preset decides what the scanner looks for.",
+        "Search profiles list the titles and companies shown below. The active preset decides what the scanner looks for.",
       ),
     );
     if (data.profiles.length > 0) {
@@ -1290,7 +1322,8 @@ export function mountTargeting(doc) {
             "h3",
             "",
             pf.label === pf.id || /_/.test(pf.label)
-              ? formatProfileIdLabel(pf.label) || pf.label
+              ? formatProfileIdLabel(pf.label) ||
+                  (/[\p{L}\p{N}]/u.test(pf.label) ? pf.label : "Untitled Profile")
               : pf.label,
           ),
         );
@@ -1314,7 +1347,8 @@ export function mountTargeting(doc) {
           sec.append(el(doc, "div", "tg-sel-sub tg-mt-sm", "Never"));
           const chips = el(doc, "div", "tg-chips");
           for (const kw of pf.title_exclude) {
-            chips.append(el(doc, "span", "tg-chip tg-chip-no", formatChipLabel(kw)));
+            const label = formatChipLabel(kw);
+            if (label) chips.append(el(doc, "span", "tg-chip tg-chip-no", label));
           }
           sec.append(chips);
         }
@@ -1322,7 +1356,8 @@ export function mountTargeting(doc) {
           sec.append(el(doc, "div", "tg-sel-sub tg-mt-sm", "Always, by company"));
           const chips = el(doc, "div", "tg-chips");
           for (const kw of pf.company_keywords) {
-            chips.append(el(doc, "span", "tg-chip tg-chip-ghost", formatChipLabel(kw)));
+            const label = formatChipLabel(kw);
+            if (label) chips.append(el(doc, "span", "tg-chip tg-chip-ghost", label));
           }
           sec.append(chips);
         }
@@ -1410,6 +1445,7 @@ export function mountTargeting(doc) {
     if (presetsRes.ok && presetsBody && presetsBody.ok === true) {
       presetsData = /** @type {PresetsPayload} */ (presetsRes.body);
       presetsLoadError = null;
+      clearRefreshWarning("presets");
     } else if (presetsData === undefined || presetsData === null) {
       presetsData = null;
       presetsLoadError = presetsRes.message;
@@ -1420,12 +1456,14 @@ export function mountTargeting(doc) {
           : "Could not refresh presets. Showing the last loaded version.",
         false,
       );
+      refreshWarning = "presets";
     }
 
     const rulesBody = /** @type {{ ok?: unknown } | null} */ (rulesRes.body);
     if (rulesRes.ok && rulesBody && rulesBody.ok === true) {
       rulesData = /** @type {RulesPayload} */ (rulesRes.body);
       rulesLoadError = null;
+      clearRefreshWarning("rules");
     } else if (rulesData === undefined || rulesData === null) {
       rulesData = null;
       rulesLoadError = rulesRes.message;
@@ -1436,6 +1474,7 @@ export function mountTargeting(doc) {
           : "Could not refresh grading rules. Showing the last loaded version.",
         false,
       );
+      refreshWarning = "rules";
     }
 
     renderSummary();

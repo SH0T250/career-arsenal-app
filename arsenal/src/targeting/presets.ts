@@ -1187,17 +1187,20 @@ export async function savePreset(
       // An overwrite confirmation is bound to the destination snapshot the page showed when
       // the collision was reported, so an ABA switch that updates the destination meanwhile
       // cannot be overwritten by a stale confirmation. null means it was not listed.
-      // Reviewed destination snapshot bytes, captured when the overwrite check passes, so
-      // planning cannot adopt a later outside edit as the expected previous state.
       // Capture the destination snapshot bytes once; the revision check and the write plan
       // both use these same bytes, so an outside edit made afterwards is detected.
       const reviewedSnapshot = await readSnapshotBuffers(dataRoot, slug);
       if (overwrite && options.expectedSnapshotRevision !== undefined) {
         const listed = Object.hasOwn(manifest.presets, slug) ? manifest.presets[slug] : undefined;
         const folderExists = reviewedSnapshot.some((buf) => buf !== null);
-        const currentRevision =
-          listed || folderExists ? snapshotRevisionFromBuffers(listed, reviewedSnapshot) : null;
-        if (currentRevision !== options.expectedSnapshotRevision) {
+        // Use the same revision rule as the collision response, which hashes an unlisted
+        // folder even when it holds no preset files (for example only notes.txt). A null
+        // reviewed revision means the page saw no destination, which only matches when
+        // nothing is listed and the folder holds no preset files.
+        const currentRevision = snapshotRevisionFromBuffers(listed, reviewedSnapshot);
+        const reviewedAbsent =
+          options.expectedSnapshotRevision === null && !listed && !folderExists;
+        if (!reviewedAbsent && currentRevision !== options.expectedSnapshotRevision) {
           throw new TargetingError(
             409,
             "preset_changed",

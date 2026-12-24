@@ -46,9 +46,20 @@ const BRIEF_DISPLAY_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/`?\b_brief\.md`?/gi, "the Triage Brief"],
   [/`?\b_profile\.md`?/gi, "the Profile file"],
   [
+    /\(\s*`?config\/profile\.yml`?\s*(?:\u2192|->)\s*`?pipeline\.triage_threshold`?\s*\)/gi,
+    "(the triage threshold)",
+  ],
+  [
     /\s*\(?\s*`?config\/profile\.yml`?\s*(?:\u2192|->)\s*`?pipeline\.triage_threshold`?\s*,?\s*/gi,
     " the triage threshold ",
   ],
+  // Plain words for template shorthand shown in the read-only grading rules.
+  [/\bDQ\b/g, "Disqualification"],
+  [/\bshown to user as\b/gi, "shown as"],
+  [/\bcomps?\b/g, "compensation"],
+  [/\bComp\b/g, "Compensation"],
+  [/\bcerts?\b/g, "certification"],
+  [/\bCerts?\b/g, "Certification"],
   [/,?\s*which is\s+`?TRIAGE_PASS_MIN`?\s+in\s+`?lib\/score-action\.mjs`?\)?/gi, ""],
   [/`?\bpipeline\.triage_threshold`?/gi, "triage threshold"],
   [/`?\btriage_threshold`?/gi, "triage threshold"],
@@ -97,7 +108,8 @@ const TABLE_HEADER_CELL_RE =
 
 /**
  * Parses the triage brief's scoring sections into { title, lines[] }.
- * Markdown tables become "cell: cell" lines with every column kept; capped at 200 lines per section.
+ * Markdown tables become readable lines: a leading row number is dropped, the first cell is
+ * followed by ": ", and later cells are joined with " - ". Capped at 200 lines per section.
  * Skips nested excluded subsections inside allowed headings.
  */
 export function briefRules(md: string | null | undefined): BriefRuleSection[] {
@@ -147,6 +159,13 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
       excludedDepth = EXCLUDED_HEADING_TEXT_RE.test(headingForExclusionCheck(subheading[2] ?? ""))
         ? level
         : null;
+      // Keep an ordinary nested heading as its own line, so the rules under it keep their scope.
+      if (excludedDepth === null) {
+        const headingLine = displayBriefText(plainMarkdown(subheading[2] ?? "").trim());
+        if (headingLine && current.lines.length < MAX_LINES_PER_SECTION) {
+          current.lines.push(headingLine);
+        }
+      }
       continue;
     }
     if (excludedDepth !== null) {
@@ -165,13 +184,25 @@ export function briefRules(md: string | null | undefined): BriefRuleSection[] {
 
     if (line.startsWith("|")) {
       // Drop only empty boundary cells, so a row without a trailing pipe keeps its last cell.
-      const cells = line.split("|").map((cell) => plainMarkdown(cell));
+      // Escaped pipes (\|) are cell text, not separators.
+      const cells = line
+        .replace(/\\\|/g, "\uE000")
+        .split("|")
+        .map((cell) => plainMarkdown(cell.replace(/\uE000/g, "|")));
       if (cells.length > 0 && cells[0] === "") cells.shift();
       if (cells.length > 0 && cells[cells.length - 1] === "" && /\|\s*$/.test(line)) cells.pop();
       if (cells.length > 0 && cells.every((cell) => TABLE_HEADER_CELL_RE.test(cell))) {
         continue;
       }
-      const joined = cells.filter(Boolean).join(": ");
+      const kept = cells.filter(Boolean);
+      if (kept.length > 1 && /^\d+[.)]?$/.test(kept[0] ?? "")) kept.shift();
+      const [firstCell, ...restCells] = kept;
+      const joined =
+        firstCell === undefined
+          ? ""
+          : restCells.length > 0
+            ? firstCell + ": " + restCells.join(" - ")
+            : firstCell;
       if (joined && current.lines.length < MAX_LINES_PER_SECTION) current.lines.push(joined);
       lastKind = "table";
       lastDropped = false;
@@ -273,13 +304,13 @@ export function aiSortLanes(): AiSortLane[] {
     {
       id: "off_target",
       label: "Off-Target",
-      description: "Roles that fall outside your target criteria or meet a deal-breaker.",
+      description: "Roles that fall outside your target criteria or meet a deal breaker.",
     },
     {
       id: "unsorted",
       label: "Not Sorted",
       description:
-        "Freshly scanned postings waiting for AI sort or manual triage under the active preset.",
+        "Newly scanned postings that have not been sorted or reviewed yet under the active preset.",
     },
   ];
 }

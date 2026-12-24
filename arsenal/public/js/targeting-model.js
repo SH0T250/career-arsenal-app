@@ -203,7 +203,7 @@ function daysInMonth(year, month) {
  * @returns {string}
  */
 export function cleanKeyword(keyword) {
-  return String(keyword ?? "").replace(/^(word|stem):/, "");
+  return String(keyword ?? "").replace(/^\s*(word|stem):/i, "");
 }
 
 /**
@@ -215,6 +215,27 @@ export function formatSavedLabel(iso) {
   if (!iso) return "Not saved";
   return "Saved " + formatShortDate(iso);
 }
+
+/** Product names whose canonical casing is restored even when typed with mixed case. */
+const CHIP_CANONICAL_MIXED_CASE = new Map(
+  Object.entries({
+    github: "GitHub",
+    gitlab: "GitLab",
+    javascript: "JavaScript",
+    typescript: "TypeScript",
+    devops: "DevOps",
+    linkedin: "LinkedIn",
+    wordpress: "WordPress",
+    postgresql: "PostgreSQL",
+    mysql: "MySQL",
+    mongodb: "MongoDB",
+    graphql: "GraphQL",
+    "node.js": "Node.js",
+    "asp.net": "ASP.NET",
+    ios: "iOS",
+    macos: "macOS",
+  }),
+);
 
 /** Display casing for known acronyms and product names typed in lowercase. */
 const CHIP_CASING = new Map(
@@ -266,6 +287,7 @@ const CHIP_CASING = new Map(
     b2c: "B2C",
     mlops: "MLOps",
     ".net": ".NET",
+    "asp.net": "ASP.NET",
     "c#": "C#",
     "r&d": "R&D",
     llms: "LLMs",
@@ -325,7 +347,16 @@ const CHIP_CASING = new Map(
     openai: "OpenAI",
     chatgpt: "ChatGPT",
     fp: "FP",
-    stem: "STEM",
+    pmp: "PMP",
+    osha: "OSHA",
+    hvac: "HVAC",
+    mep: "MEP",
+    bim: "BIM",
+    leed: "LEED",
+    phd: "PhD",
+    mba: "MBA",
+    cpa: "CPA",
+    rn: "RN",
   }),
 );
 
@@ -407,6 +438,9 @@ const PRONOUN_IT_PREVIOUS_WORDS = new Set([
   "to",
 ]);
 
+/** True while formatting a chip whose text mentions API, so "rest api" reads "REST API". */
+let phraseHasApi = false;
+
 /**
  * Capitalizes one word typed entirely in lowercase. Words that already contain
  * an uppercase letter (SRE, DevOps, iOS) are left unchanged.
@@ -414,9 +448,15 @@ const PRONOUN_IT_PREVIOUS_WORDS = new Set([
  * @returns {string}
  */
 function capitalizeChipWord(word) {
+  // Known product names typed with nonstandard casing ("Github") use their canonical form.
+  const canonical = CHIP_CANONICAL_MIXED_CASE.get(word.toLowerCase());
+  if (canonical && word !== word.toLowerCase() && word !== word.toUpperCase()) return canonical;
   if (!word || word !== word.toLowerCase()) return word;
-  // "rest" is an ordinary word ("Rest of World"); only rest joined with api reads REST.
-  if (word === "rest") return "Rest";
+  // "rest" is an ordinary word ("Rest of World"); it reads REST only next to API.
+  if (word === "rest") return phraseHasApi ? "REST" : "Rest";
+  // "stem" and "us" are ambiguous inside a phrase ("Stem Cell Scientist", "Work with Us").
+  if (word === "stem") return "Stem";
+  if (word === "us") return "Us";
   const known = CHIP_CASING.get(word);
   if (known) return known;
   const first = word.search(/\p{L}/u);
@@ -434,7 +474,7 @@ function capitalizeChipWord(word) {
  */
 function capitalizeChipCore(core, isFirstWord, isLastWord) {
   const known = core === core.toLowerCase() ? CHIP_CASING.get(core) : undefined;
-  if (known && core !== "rest") return known;
+  if (known && core !== "rest" && core !== "stem" && core !== "us") return known;
   if (/[/&+]/.test(core)) {
     const parts = core.split(/([/&+])/);
     const isSep = (/** @type {string} */ p) => p === "/" || p === "&" || p === "+";
@@ -448,6 +488,8 @@ function capitalizeChipCore(core, isFirstWord, isLastWord) {
           return "IT";
         }
         if (bare === "rest" && words.some((w) => w.toLowerCase() === "api")) return "REST";
+        // "us/canada" names the country.
+        if (bare === "us" && part === part.toLowerCase() && words.length > 1) return "US";
         return capitalizeChipCore(
           part,
           isFirstWord && wordIndex === 0,
@@ -464,8 +506,13 @@ function capitalizeChipCore(core, isFirstWord, isLastWord) {
         if (!part) return part;
         const first = isFirstWord && i === 0;
         const edge = isLastWord && i === last;
-        if (!first && !edge && part === part.toLowerCase() && CHIP_MINOR_WORDS.has(part)) {
-          return part;
+        if (
+          !first &&
+          !edge &&
+          (part === part.toLowerCase() || /^\p{Lu}\p{Ll}+$/u.test(part)) &&
+          CHIP_MINOR_WORDS.has(part.toLowerCase())
+        ) {
+          return part.toLowerCase();
         }
         if (part === "it" && isItAcronym(part, parts[i - 1] ?? "", first, edge)) {
           return "IT";
@@ -510,6 +557,23 @@ function capitalizeChipToken(token, isFirstWord, isLastWord) {
         if (!part) return part;
         const bare = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
         if (bare === "it" && part === part.toLowerCase()) return part.replace(/it/i, "IT");
+        // "us/canada" names the country.
+        if (
+          bare === "us" &&
+          part === part.toLowerCase() &&
+          parts.filter((q) => q !== "").length > 1
+        )
+          return part.replace(/us/i, "US");
+        const slashFirst = isFirstWord && i === 0;
+        const slashLast = isLastWord && i === parts.length - 1;
+        if (
+          !slashFirst &&
+          !slashLast &&
+          (bare === part.toLowerCase() || /^\p{Lu}\p{Ll}+$/u.test(bare)) &&
+          CHIP_MINOR_WORDS.has(bare)
+        ) {
+          return part.toLowerCase();
+        }
         return capitalizeChipToken(
           part,
           isFirstWord && i === 0,
@@ -555,16 +619,13 @@ function isItAcronym(bare, previousWord, isFirst, isLast) {
  * @returns {string}
  */
 export function formatChipLabel(keyword) {
-  const cleaned = cleanKeyword(keyword)
-    .trim()
-    // Other matching prefixes such as "STEM:" are stripped for display too.
-    .replace(/^[\p{L}][\p{L}\p{N}]*:(?!\/\/)/u, "")
-    .replace(/_+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = cleanKeyword(keyword).trim().replace(/_+/g, " ").replace(/\s+/g, " ").trim();
   if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return "";
   // "it" alone is the IT acronym; inside a phrase it may be an ordinary word.
   if (cleaned === "it") return "IT";
+  if (cleaned === "stem") return "STEM";
+  if (cleaned === "us") return "US";
+  phraseHasApi = /(^|[^\p{L}\p{N}])api(?=$|[^\p{L}\p{N}])/iu.test(cleaned);
   const pieces = cleaned.split(/(\s+)/);
   const tokens = pieces.filter((piece) => piece.trim() !== "");
   const tokenCount = tokens.length;
@@ -625,11 +686,13 @@ export function formatChipLabel(keyword) {
  * @returns {string}
  */
 export function formatProfileIdLabel(id) {
-  // Dots inside known technology names such as node.js stay; other dots separate words,
-  // so platform.ops reads "Platform Ops".
+  // Dots inside known technology names such as node.js and .net stay; other dots separate
+  // words, so platform.ops reads "Platform Ops" and asp.net reads "ASP.NET".
   const words = String(id ?? "")
+    .replace(/\.net(?![a-z])/gi, "\uE000")
     .replace(/[_-]+/g, " ")
     .replace(/\.(?!js\b)/gi, " ")
+    .replace(/\uE000/g, ".net")
     .replace(/\s+/g, " ")
     .trim();
   return words ? formatChipLabel(words) : "";

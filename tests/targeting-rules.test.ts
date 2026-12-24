@@ -41,9 +41,14 @@ describe("briefRules", () => {
     ].join("\n");
 
     const sections = briefRules(md);
-    expect(sections.map((s) => s.title)).toEqual(["Target Archetypes", "Comp Strategy", "Hard DQ"]);
+    expect(sections.map((s) => s.title)).toEqual([
+      "Target Archetypes",
+      "Compensation Strategy",
+      "Hard Disqualification",
+    ]);
     expect(sections[0]?.lines).toEqual([
-      "1: Platform Engineer: Cloud reliability",
+      "Platform Engineer: Cloud reliability",
+      "Core Signals",
       "Distributed systems ownership",
     ]);
     expect(sections[1]?.lines).toEqual(["Target $150k+ base"]);
@@ -62,7 +67,7 @@ describe("briefRules", () => {
     ].join("\n");
     const sections = briefRules(md);
     expect(sections).toHaveLength(1);
-    expect(sections[0]?.lines).toEqual(["Platform Engineer", "Visible signal"]);
+    expect(sections[0]?.lines).toEqual(["Platform Engineer", "Signals", "Visible signal"]);
   });
 
   it("removes multiline HTML comments", () => {
@@ -244,16 +249,22 @@ describe("grading rules display from review round 14", () => {
     const nested = briefRules(
       "## Hard DQ\n- No travel\n### Compensation\nMinimum base applies.\n### Location\nRemote only.",
     );
-    expect(nested[0]?.lines).toEqual(["No travel", "Minimum base applies.", "Remote only."]);
+    expect(nested[0]?.lines).toEqual([
+      "No travel",
+      "Compensation",
+      "Minimum base applies.",
+      "Location",
+      "Remote only.",
+    ]);
     const stack = briefRules("## Hard DQ\n- No travel\n### Stack requirements\n- Python required");
-    expect(stack[0]?.lines).toEqual(["No travel", "Python required"]);
+    expect(stack[0]?.lines).toEqual(["No travel", "Stack requirements", "Python required"]);
   });
 
-  it("keeps every table column", () => {
+  it("keeps every table column and drops the leading row number", () => {
     const sections = briefRules(
       "## Target Archetypes\n| 1 | Platform Engineer | Cloud reliability |",
     );
-    expect(sections[0]?.lines).toEqual(["1: Platform Engineer: Cloud reliability"]);
+    expect(sections[0]?.lines).toEqual(["Platform Engineer: Cloud reliability"]);
   });
 
   it("uses the Job Leads lane vocabulary in Title Case", () => {

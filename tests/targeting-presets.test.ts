@@ -962,6 +962,34 @@ describe("overwrite binding from review round 14", () => {
     expect(readFileSync(join(folder, "_brief.md"), "utf8")).toBe("Added later");
   });
 
+  it("lets a confirmed overwrite replace an unlisted folder that holds only non-preset files", async () => {
+    const root = makeWorkspace();
+    writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");
+    await savePreset(root, "Preset A");
+    const folder = join(root, "data", "presets", "side-notes");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "notes.txt"), "Not a preset file", "utf8");
+
+    let reported: string | undefined;
+    try {
+      await savePreset(root, "Side Notes", { expectedActive: "preset-a" });
+    } catch (error) {
+      reported = (error as { snapshotRevision?: string }).snapshotRevision;
+      expect(error).toMatchObject({ status: 409, code: "preset_exists" });
+    }
+    expect(reported).toMatch(/^[0-9a-f]{32}$/);
+
+    await expect(
+      savePreset(root, "Side Notes", {
+        overwrite: true,
+        expectedActive: "preset-a",
+        expectedSnapshotRevision: reported ?? null,
+      }),
+    ).resolves.toBeDefined();
+    expect(readFileSync(join(folder, "_profile.md"), "utf8")).toBe("A-profile");
+    expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("Not a preset file");
+  });
+
   it("refuses a preset list that is not valid UTF-8 instead of rewriting damaged names", async () => {
     const root = makeWorkspace();
     writeFileSync(join(root, "modes", "_profile.md"), "A-profile", "utf8");

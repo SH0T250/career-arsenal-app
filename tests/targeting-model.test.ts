@@ -245,3 +245,46 @@ describe("targeting chip and date edge cases from review round 14", () => {
     expect(formatShortDate("2026-02-28")).toBe("Feb 28");
   });
 });
+
+describe("targeting chip and profile id fixes from review round 15", () => {
+  it("keeps REST next to API, and treats stem and us as ordinary words inside a phrase", () => {
+    expect(formatChipLabel("rest api engineer")).toBe("REST API Engineer");
+    expect(formatChipLabel("rest-api developer")).toBe("REST-API Developer");
+    expect(formatChipLabel("rest of world")).toBe("Rest of World");
+    expect(formatChipLabel("stem cell scientist")).toBe("Stem Cell Scientist");
+    expect(formatChipLabel("stem")).toBe("STEM");
+    expect(formatChipLabel("work with us")).toBe("Work with Us");
+    expect(formatChipLabel("us")).toBe("US");
+    expect(formatChipLabel("us/canada")).toBe("US/Canada");
+  });
+
+  it("uppercases common construction, finance, and healthcare acronyms", () => {
+    expect(formatChipLabel("pmp certified")).toBe("PMP Certified");
+    expect(formatChipLabel("osha trainer")).toBe("OSHA Trainer");
+    expect(formatChipLabel("hvac technician")).toBe("HVAC Technician");
+    expect(formatChipLabel("mep engineer")).toBe("MEP Engineer");
+    expect(formatChipLabel("bim coordinator")).toBe("BIM Coordinator");
+    expect(formatChipLabel("leed consultant")).toBe("LEED Consultant");
+    expect(formatChipLabel("phd researcher")).toBe("PhD Researcher");
+    expect(formatChipLabel("mba graduate")).toBe("MBA Graduate");
+    expect(formatChipLabel("cpa")).toBe("CPA");
+    expect(formatChipLabel("rn")).toBe("RN");
+  });
+
+  it("strips only word and stem matching prefixes and cases compounds consistently", () => {
+    expect(formatChipLabel("Remote: Senior PM")).toBe("Remote: Senior PM");
+    expect(formatChipLabel("Security: Cloud Engineering")).toBe("Security: Cloud Engineering");
+    expect(formatChipLabel("STEM: data")).toBe("Data");
+    expect(formatChipLabel("stem:data")).toBe("Data");
+    expect(formatChipLabel("research and/development lead")).toBe("Research and/Development Lead");
+    expect(formatChipLabel("end-To-end developer")).toBe("End-to-End Developer");
+    expect(formatChipLabel("Github")).toBe("GitHub");
+  });
+
+  it("keeps .NET in profile ids", () => {
+    expect(formatProfileIdLabel(".net_devs")).toBe(".NET Devs");
+    expect(formatProfileIdLabel("asp.net")).toBe("ASP.NET");
+    expect(formatProfileIdLabel("platform.ops")).toBe("Platform Ops");
+    expect(formatProfileIdLabel("node.js_engineers")).toBe("Node.js Engineers");
+  });
+});

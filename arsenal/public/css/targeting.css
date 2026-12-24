@@ -581,9 +581,12 @@
   overflow-wrap: normal;
 }
 
-.tg-editor-error,
-.tg-preset-error {
+.tg-editor-error {
   margin: 0;
+}
+
+.tg-preset-error {
+  margin: 8px 0 0;
 }
 
 .tg-show-more {
@@ -602,5 +605,5 @@
 }
 
 .tg-workspace-note {
-  margin-top: 8px;
+  margin: -6px 0 14px;
 }
