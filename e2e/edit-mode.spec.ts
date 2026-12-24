@@ -379,6 +379,40 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 
+  test("a late applications list reload keeps the picker choice made before Load row", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    try {
+      // Opening the Job row tab reloads the applications list and forces a redraw
+      // when it arrives. Hold that reload so it lands after the user picks a row.
+      let listCalls = 0;
+      await page.route(/\/api\/applications\?/, async (route) => {
+        listCalls += 1;
+        if (listCalls >= 2) await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.continue();
+      });
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#overview");
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.getByTestId("edit-mode-toggle").click();
+      await page.getByTestId("edit-tab-row").click();
+      const pickSelect = page.locator('form[data-ed-pick-app] select[name="appId"]');
+      await expect(pickSelect.locator("option")).not.toHaveCount(1);
+      const firstVal = await pickSelect.locator("option").nth(1).getAttribute("value");
+      expect(firstVal).toBeTruthy();
+      await pickSelect.selectOption(firstVal!);
+      await expect.poll(() => listCalls).toBeGreaterThanOrEqual(2);
+      // Give the held reload time to arrive and redraw the Job row tab.
+      await page.waitForTimeout(2200);
+      await expect(pickSelect).toHaveValue(firstVal!);
+      await page.locator('form[data-ed-pick-app] button[type="submit"]').click();
+      await expect(page.locator('form[data-ed-app-save="' + firstVal + '"]')).toBeVisible();
+    } finally {
+      await srv.close();
+    }
+  });
+
   test("mobile 390px viewport opens drawer cleanly with zero horizontal overflow", async ({
     page,
   }) => {

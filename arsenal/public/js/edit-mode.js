@@ -771,6 +771,13 @@ export function mountEditMode(doc, options = {}) {
     select.name = "appId";
     select.setAttribute("aria-label", "Pick an application");
 
+    // Keep a choice the user made in the picker but has not loaded yet. A forced
+    // redraw, such as the applications list arriving after the Job row tab opens,
+    // rebuilds this select and would otherwise reset it to the placeholder.
+    const prevPick = drawer.querySelector('form[data-ed-pick-app] select[name="appId"]');
+    const pickValue =
+      prevPick instanceof HTMLSelectElement ? prevPick.value : (selectedAppId ?? "");
+
     const placeholderOpt = doc.createElement("option");
     placeholderOpt.value = "";
     placeholderOpt.textContent =
@@ -781,7 +788,7 @@ export function mountEditMode(doc, options = {}) {
       const opt = doc.createElement("option");
       opt.value = app.id;
       opt.textContent = `#${app.num} ${app.company} - ${app.role}`;
-      if (selectedAppId === app.id) opt.selected = true;
+      if (pickValue === app.id) opt.selected = true;
       select.append(opt);
     }
     pickLabel.append(select);
