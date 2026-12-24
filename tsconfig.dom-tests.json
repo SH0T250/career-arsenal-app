@@ -27,6 +27,7 @@
     "tests/websites-model.test.ts",
     "tests/targeting-model.test.ts",
     "tests/scans-model.test.ts",
+    "tests/tools-model.test.ts",
     "tests/mail-model.test.ts",
     "tests/profile-model.test.ts",
     "tests/router.test.ts",

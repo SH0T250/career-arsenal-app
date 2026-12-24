@@ -86,6 +86,7 @@ describe("design shell over HTTP", () => {
       "/css/shell.css",
       "/css/targeting.css",
       "/css/tokens.css",
+      "/css/tools.css",
       "/css/websites.css",
       "/fonts/jetbrains-mono-latin-wght-normal.woff2",
       "/fonts/outfit-latin-wght-normal.woff2",
@@ -118,6 +119,7 @@ describe("design shell over HTTP", () => {
       "/js/pages/scans.js",
       "/js/pages/settings.js",
       "/js/pages/targeting.js",
+      "/js/pages/tools.js",
       "/js/pages/websites.js",
       "/js/platforms-model.js",
       "/js/profile-model.js",
@@ -126,6 +128,7 @@ describe("design shell over HTTP", () => {
       "/js/scans-model.js",
       "/js/settings-model.js",
       "/js/targeting-model.js",
+      "/js/tools-model.js",
       "/js/websites-model.js",
     ]);
   });

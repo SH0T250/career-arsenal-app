@@ -936,13 +936,16 @@ function readSchedule(dataRoot: string): string | null {
   }
 }
 
-export function buildScansPayload(
-  db: Database,
-  dataRoot: string,
-  options: { now?: number } = {},
-): ScansResponse {
-  const now = options.now ?? Date.now();
-  const runsText = readConfinedTsv(dataRoot, ["data", "scan-runs.tsv"], MAX_SCAN_RUNS_BYTES, true);
+/**
+ * Reads the source-health inputs (portal ledger, scheduled scan log tail, and
+ * notes) with the confined Scans readers, which keep the bounded recent tail of
+ * large append-only files. Shared by the Scans page and the Tools page.
+ */
+export function readSourceHealthInputs(dataRoot: string): {
+  ledgerText: string;
+  logText: string;
+  notesRaw: unknown;
+} {
   const ledgerText = readConfinedTsv(
     dataRoot,
     ["data", "portal-health.tsv"],
@@ -955,7 +958,6 @@ export function buildScansPayload(
     ["data", "source-health-notes.json"],
     MAX_NOTES_BYTES,
   );
-  const portalsText = readConfinedText(dataRoot, ["portals.yml"], MAX_PORTALS_BYTES) ?? "";
 
   let notesRaw: unknown = null;
   if (notesRawText) {
@@ -965,6 +967,18 @@ export function buildScansPayload(
       notesRaw = null;
     }
   }
+  return { ledgerText, logText, notesRaw };
+}
+
+export function buildScansPayload(
+  db: Database,
+  dataRoot: string,
+  options: { now?: number } = {},
+): ScansResponse {
+  const now = options.now ?? Date.now();
+  const runsText = readConfinedTsv(dataRoot, ["data", "scan-runs.tsv"], MAX_SCAN_RUNS_BYTES, true);
+  const { ledgerText, logText, notesRaw } = readSourceHealthInputs(dataRoot);
+  const portalsText = readConfinedText(dataRoot, ["portals.yml"], MAX_PORTALS_BYTES) ?? "";
 
   const runs = parseScanRuns(runsText);
   const ledger = parsePortalHealthLedger(ledgerText);

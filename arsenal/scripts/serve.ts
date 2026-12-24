@@ -411,6 +411,13 @@ const server = await startServer({
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
     },
+    tools: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      repoRoot,
+      engineDir: config.engineDir,
+      liveHub,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
