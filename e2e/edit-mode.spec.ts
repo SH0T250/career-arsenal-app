@@ -118,9 +118,18 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await titleForm.getByRole("button", { name: "Rename" }).click();
       await expect(page.getByTestId("edit-notice")).toContainText("cannot contain");
 
-      // Undo restores default title
+      // The rename is saved to the workspace, then Undo restores the default title.
+      const readLayout = async () =>
+        (await (await page.request.get(`${srv.url}/api/edit/state`)).json()) as {
+          layout: { panels: Record<string, { title?: string; hidden?: boolean }> };
+          followups: Record<string, string>;
+        };
+      expect((await readLayout()).layout.panels.attention?.title).toBe("Priority queue");
       await page.getByTestId("edit-undo-button").click();
       await expect(page.locator('[data-ed-title-for="attention"]')).toHaveText("Needs attention");
+      await expect
+        .poll(async () => (await readLayout()).layout.panels.attention?.title)
+        .toBeUndefined();
 
       // Tools tab: save note and verify #tools integration
       await page.getByTestId("edit-tab-tools").click();
@@ -129,10 +138,18 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await nodeForm.locator('textarea[name="note"]').fill("Local runtime verified");
       await nodeForm.getByRole("button", { name: "Save note" }).click();
       await expect(page.getByTestId("edit-notice")).toContainText('Updated note on tool "node"');
+      const readToolNote = async () => {
+        const tools = (await (await page.request.get(`${srv.url}/api/tools`)).json()) as {
+          tools: Array<{ id: string; note: string }>;
+        };
+        return tools.tools.find((t) => t.id === "node")?.note ?? "";
+      };
+      await expect.poll(readToolNote).toBe("Local runtime verified");
 
       // Undo tool note
       await page.getByTestId("edit-undo-button").click();
       await expect(page.getByTestId("edit-notice")).toContainText("Undid:");
+      await expect.poll(readToolNote).toBe("");
 
       // Job row tab: pick first application and save + undo follow-up date
       await page.getByTestId("edit-tab-row").click();
@@ -162,10 +179,12 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await fuForm.locator('input[name="date"]').fill("2026-12-30");
       await fuForm.getByRole("button", { name: "Save date" }).click();
       await expect(page.getByTestId("edit-notice")).toContainText("2026-12-30");
+      await expect.poll(async () => (await readLayout()).followups[firstVal!]).toBe("2026-12-30");
 
       // Undo follow-up date
       await page.getByTestId("edit-undo-button").click();
       await expect(page.getByTestId("edit-notice")).toContainText("Undid:");
+      await expect.poll(async () => (await readLayout()).followups[firstVal!]).toBeUndefined();
 
       // Recent edits tab shows history items
       await page.getByTestId("edit-tab-history").click();
@@ -215,13 +234,15 @@ test.describe("Edit mode drawer (PR 20)", () => {
       const notes = appForm.locator('textarea[name="notes"]');
       await notes.focus();
 
-      // Another tab saves notes for the same row, which triggers a live refresh.
+      // A second browser page saves notes for the same row, which triggers a live refresh.
       const detailUrl = srv.url + "/api/applications/detail?id=" + encodeURIComponent(firstVal!);
       const before = (await (await page.request.get(detailUrl)).json()) as {
         item: { revision: string };
       };
-      // Sent from inside the page so the browser attaches the same-origin Origin header.
-      const otherStatus = await page.evaluate(
+      const otherPage = await page.context().newPage();
+      await otherPage.goto(srv.url + "/#applications");
+      // Sent from inside the other page so the browser attaches the same-origin Origin header.
+      const otherStatus = await otherPage.evaluate(
         async ({ id, expectedRevision }) => {
           const res = await fetch("/api/applications/detail", {
             method: "PATCH",
@@ -233,7 +254,17 @@ test.describe("Edit mode drawer (PR 20)", () => {
         { id: firstVal!, expectedRevision: before.item.revision },
       );
       expect(otherStatus).toBe(200);
-      await page.waitForTimeout(800);
+      await otherPage.close();
+      // Wait until the first page has observed the other page's save.
+      await expect
+        .poll(async () => {
+          const d = (await (await page.request.get(detailUrl)).json()) as {
+            item: { revision: string };
+          };
+          return d.item.revision;
+        })
+        .not.toBe(before.item.revision);
+      await page.waitForTimeout(300);
 
       // The mounted form still carries the revision it was rendered with.
       await expect(appForm).toHaveAttribute("data-ed-base-rev", renderedRev!);
@@ -357,6 +388,8 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await page.goto(`${srv.url}/#overview`);
       await page.getByTestId("edit-mode-toggle").click();
       await expect(page.getByTestId("edit-drawer")).toBeVisible();
+      // The sheet covers the page, so covered controls leave the tab order.
+      await expect(page.locator("main.content")).toHaveAttribute("inert", "");
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -365,6 +398,7 @@ test.describe("Edit mode drawer (PR 20)", () => {
 
       await page.getByTestId("edit-done-button").click();
       await expect(page.getByTestId("edit-drawer")).toBeHidden();
+      await expect(page.locator("main.content")).not.toHaveAttribute("inert", "");
     } finally {
       await srv.close();
     }

@@ -1194,7 +1194,10 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   async function pruneHistory(): Promise<void> {
     // Count and prune only valid backup records whose id matches the file name,
     // so unrelated files in the history folder are never deleted or counted.
-    const files = listHistoryFiles(options.dataRoot).filter((filename) => {
+    const listed = listHistoryFiles(options.dataRoot);
+    // Nothing can exceed the retention limit while the folder holds that few entries.
+    if (listed.length <= HISTORY_KEEP) return;
+    const files = listed.filter((filename) => {
       const raw = readHistoryRecordForPrune(options.dataRoot, filename);
       const parsed = parseBackupRecord(raw) ?? parseUncommittedBackup(raw);
       return parsed !== null && filename === `${parsed.id}.json`;

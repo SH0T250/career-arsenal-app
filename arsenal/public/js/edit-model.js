@@ -14,6 +14,10 @@ export const DRAWER_WIDTH = Object.freeze({
   max: 960,
   step: 20,
   maxVw: 0.85,
+  sheetMaxVw: 960,
+  railWidth: 84,
+  contentGap: 28,
+  reservedPage: 320,
   key: "career-arsenal.editDrawerWidth",
 });
 
@@ -100,7 +104,12 @@ export function clampDrawerWidth(
     : 1440,
 ) {
   const maxByVw = Math.max(DRAWER_WIDTH.min, Math.floor(vw * DRAWER_WIDTH.maxVw));
-  const max = Math.min(DRAWER_WIDTH.max, maxByVw);
+  // On desktop the drawer sits beside the rail, so also leave a usable page column.
+  const maxBesidePage =
+    vw > DRAWER_WIDTH.sheetMaxVw
+      ? vw - DRAWER_WIDTH.railWidth - DRAWER_WIDTH.contentGap - DRAWER_WIDTH.reservedPage
+      : Number.POSITIVE_INFINITY;
+  const max = Math.max(DRAWER_WIDTH.min, Math.min(DRAWER_WIDTH.max, maxByVw, maxBesidePage));
   const n = Number(raw);
   if (!Number.isFinite(n)) return Math.min(DRAWER_WIDTH.def, max);
   return Math.round(Math.min(max, Math.max(Math.min(DRAWER_WIDTH.min, max), n)));

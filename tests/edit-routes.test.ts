@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,6 +42,7 @@ async function makeServer() {
 
   return {
     base: server.url,
+    dataRoot,
     getBroadcasts: () => broadcasts,
   };
 }
@@ -208,6 +209,52 @@ describe("edit mode HTTP routes", () => {
     };
     expect(state.followups["7"]).toBe("2026-12-29");
     expect((await post("/api/edit/followup", { id: "7", date: null })).status).toBe(200);
+  });
+
+  it("skips a blocked Undo entry successfully and broadcasts a refresh", async () => {
+    const { base, dataRoot, getBroadcasts } = await makeServer();
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Dashboard": "1",
+      Origin: base,
+    };
+    const post = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    expect(
+      (await post("/api/edit/layout", { op: "panel-hidden", id: "hero", hidden: true })).status,
+    ).toBe(200);
+    expect(
+      (await post("/api/edit/tool", { op: "note", id: "database", note: "Tool note" })).status,
+    ).toBe(200);
+    const stateBefore = (await (await fetch(`${base}/api/edit/state`)).json()) as {
+      nextUndo: { id: string } | null;
+    };
+    const blockedId = stateBefore.nextUndo!.id;
+    const prefsPath = join(dataRoot, "data", "tools-panel.json");
+    const outside = JSON.stringify({ version: 1, rows: { database: { note: "Edited outside" } } });
+    writeFileSync(prefsPath, outside, "utf8");
+    expect((await post("/api/edit/undo", { id: blockedId })).status).toBe(409);
+    const broadcastsBefore = getBroadcasts();
+    const skip = await post("/api/edit/undo", { id: blockedId, dismissBlocked: true });
+    expect(skip.status).toBe(200);
+    const skipJson = (await skip.json()) as {
+      label: string;
+      state: {
+        nextUndo: { id: string } | null;
+        layout: { panels: Record<string, { hidden?: boolean }> };
+      };
+    };
+    expect(skipJson.label).toContain("Skipped blocked change");
+    expect(getBroadcasts()).toBe(broadcastsBefore + 1);
+    // The outside edit is untouched, and the older layout edit can be undone again.
+    expect(readFileSync(prefsPath, "utf8")).toBe(outside);
+    expect(skipJson.state.nextUndo!.id).not.toBe(blockedId);
+    const undo = await post("/api/edit/undo", { id: skipJson.state.nextUndo!.id });
+    expect(undo.status).toBe(200);
+    const layoutState = (await (await fetch(`${base}/api/edit/state`)).json()) as {
+      layout: { panels: Record<string, { hidden?: boolean }> };
+    };
+    expect(layoutState.layout.panels.hero?.hidden ?? false).toBe(false);
   });
 
   it("skips a blocked Undo entry only through dismissBlocked with its id", async () => {

@@ -20,7 +20,11 @@ describe("edit-model pure helpers", () => {
     expect(snapDrawerWidth(447, 1440)).toBe(440);
     expect(snapDrawerWidth(800, 500)).toBe(420);
     // Viewport caps that are not on a 20 px step floor to a supported step.
-    expect(snapDrawerWidth(960, 1000)).toBe(840);
+    expect(snapDrawerWidth(960, 1000)).toBe(560);
+    // Desktop widths leave at least 320 px of page beside the rail and drawer.
+    for (const vw of [1000, 1100, 1280, 1440]) {
+      expect(vw - 84 - 28 - snapDrawerWidth(960, vw)).toBeGreaterThanOrEqual(320);
+    }
     expect(snapDrawerWidth(960, 1100) % 20).toBe(0);
   });
 

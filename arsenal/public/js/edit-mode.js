@@ -1288,6 +1288,19 @@ export function mountEditMode(doc, options = {}) {
     return window.confirm("Discard unsaved edits in the drawer?");
   }
 
+  /**
+   * While the mobile sheet covers the page, keeps covered controls out of the tab
+   * order and away from screen readers. The top bar stays active for Done.
+   */
+  function syncCoveredInert() {
+    const cover = isOpen() && window.innerWidth <= DRAWER_WIDTH.sheetMaxVw;
+    for (const node of Array.from(doc.querySelectorAll("main.content, #rail"))) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (cover) node.setAttribute("inert", "");
+      else node.removeAttribute("inert");
+    }
+  }
+
   /** @param {boolean} open */
   function setOpen(open) {
     if (!open && isOpen() && !confirmDiscardDrafts()) return;
@@ -1296,6 +1309,7 @@ export function mountEditMode(doc, options = {}) {
     toggleBtn.setAttribute("aria-label", open ? "Done editing" : "Edit mode");
     toggleLabel.textContent = open ? "Done" : "Edit";
     drawer.hidden = !open;
+    syncCoveredInert();
     if (open) {
       const hadToggleFocus = doc.activeElement === toggleBtn;
       renderDrawer(true);
@@ -1368,7 +1382,8 @@ export function mountEditMode(doc, options = {}) {
       const panelHeader = target.closest(
         '[data-ed-panel] .ov-panel-head, .ov-header[data-ed-panel="hero"], [data-ed-panel="kpis"]',
       );
-      if (panelHeader) {
+      // Links and buttons inside a panel keep their normal action, such as All applications.
+      if (panelHeader && !target.closest("a, button")) {
         const panelEl = panelHeader.closest("[data-ed-panel]");
         const panelId = panelEl instanceof HTMLElement ? panelEl.dataset.edPanel : null;
         if (panelId) {
@@ -1696,7 +1711,10 @@ export function mountEditMode(doc, options = {}) {
     }
   }
 
-  const onWindowResize = () => applyWidth(drawerWidth);
+  const onWindowResize = () => {
+    applyWidth(drawerWidth);
+    syncCoveredInert();
+  };
 
   // Restore saved drawer width on boot
   let savedW = null;
@@ -1747,6 +1765,9 @@ export function mountEditMode(doc, options = {}) {
       doc.removeEventListener("change", onDocumentInput, true);
       doc.removeEventListener("keydown", onDocumentKeydown, true);
       window.removeEventListener("resize", onWindowResize);
+      for (const node of Array.from(doc.querySelectorAll("main.content, #rail"))) {
+        node.removeAttribute("inert");
+      }
       toggleBtn.remove();
       drawer.remove();
       delete doc.documentElement.dataset.edit;
