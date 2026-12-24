@@ -1273,7 +1273,27 @@ Adds the **Scans** page (`#scans`) so you can monitor daily scan runs, per-board
 
 ## PR 19. Tools and connectors
 
-Not started. This section will be written when that pull request is built.
+### What was built
+
+- **Tools and connectors store** (`arsenal/src/tools/schema.ts`, `arsenal/src/tools/store.ts`): checks 10 local tools and external connectors (`Node server`, `SQLite workspace`, `Application tracker`, `Daily job scan`, `AI lead sort`, `Targeting rules`, `Playwright`, `Alert channel (ntfy)`, `Email sweep`, and `Calendar sync`) and assigns each a green, yellow, red, or gray status light with a plain-English reason, optional expandable details, and last-checked timestamp.
+  - Every local file read uses descriptor-verified confined reads (`O_NOFOLLOW | O_NONBLOCK`, ancestor symlink checks, `realpath` + `fstat` `dev`/`ino` verification, and byte caps).
+  - Never triggers outbound network requests, subprocess shells, or paid API calls, and never exposes secret values (for example, `config/alerts.local.json` reports only whether an `ntfy` topic is set and whether the server uses `https://`).
+  - Reads cached check results from `data/tools-connectors.json`, external connector statuses from `data/connector-status.json`, and hidden/note row preferences from `data/tools-panel.json`. Local green results older than 2 hours automatically downgrade to yellow (`Stale check`).
+  - Writes cache and preference updates atomically with `O_CREAT | O_EXCL | O_NOFOLLOW` temp files and `rename`, refusing symlinks and refusing writes inside `engine/`.
+- **HTTP routes** (`arsenal/src/server/tools-routes.ts`, wired in `arsenal/src/server/routes.ts` and `arsenal/scripts/serve.ts`):
+  - `GET /api/tools`: read-only status view with `Cache-Control: no-store`, strict Zod output validation, `400` on unexpected query parameters, and `503` when the database is closed.
+  - `POST /api/tools/recheck`: runs local checks for one tool or all tools, updates `data/tools-connectors.json`, broadcasts an SSE live refresh, and enforces loopback origin, `X-Dashboard: 1`, `application/json`, strict Zod input validation, and `409` concurrency protection.
+  - `POST /api/tools/prefs`: hides/shows a tool row or saves/clears a short note (up to 200 characters) in `data/tools-panel.json` and broadcasts an SSE refresh.
+- **Tools UI** (`arsenal/public/js/tools-model.js`, `arsenal/public/js/pages/tools.js`, `arsenal/public/css/tools.css`, registered in `nav.js`, `icons.js`, `app.js`, and `index.html`):
+  - Built with pure DOM APIs and `textContent` (zero `innerHTML`, zero inline styles, strict CSP) using the War Room tokens.
+  - Includes the `Tools and connectors` header with `Recheck all`, live status summary counts with glowing indicator dots, flat pill status filter tabs (`All`, `Broken`, `Needs a look`, `Working`, `Not checked`), optional `Show hidden` toggle, severity-sorted status table with expandable details and per-row `Recheck` / `Reload` actions, and a stacked mobile layout with zero horizontal overflow at 390px.
+
+### How it is tested
+
+- `tests/tools-store.test.ts`: pure mappers (scan ledger, AI lead sort, ntfy alert config without secret exposure, tracker, targeting, Playwright), connector status parsing, preference hide/show/note operations, stale-result downgrade, symlink refusal, and engine-dir write protection.
+- `tests/tools-model.test.ts`: strict payload parsing, severity and hidden-row sorting, status filtering, relative age formatting, pluralization, and summary pills.
+- `tests/server-tools.test.ts`: `GET /api/tools`, `POST /api/tools/recheck`, `POST /api/tools/prefs`, `Cache-Control: no-store`, query-parameter rejection (`400`), invalid media type (`415`), invalid body (`400`), concurrency conflict (`409`), and closed-database handling (`503`).
+- `e2e/tools.spec.ts`: Playwright browser verification of desktop table, status lights, filter pills, `Recheck all` and single-row recheck, mobile 390px layout with zero horizontal overflow, XSS safety, and zero CSP violations.
 
 ## PR 20. Edit mode
 

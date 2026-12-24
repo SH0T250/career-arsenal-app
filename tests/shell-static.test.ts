@@ -25,6 +25,7 @@ describe("design shell source", () => {
       "css/shell.css",
       "css/targeting.css",
       "css/tokens.css",
+      "css/tools.css",
       "css/websites.css",
       "index.html",
       "js/action-queue-model.js",
@@ -56,6 +57,7 @@ describe("design shell source", () => {
       "js/pages/scans.js",
       "js/pages/settings.js",
       "js/pages/targeting.js",
+      "js/pages/tools.js",
       "js/pages/websites.js",
       "js/platforms-model.js",
       "js/profile-model.js",
@@ -64,6 +66,7 @@ describe("design shell source", () => {
       "js/scans-model.js",
       "js/settings-model.js",
       "js/targeting-model.js",
+      "js/tools-model.js",
       "js/websites-model.js",
     ]);
   });

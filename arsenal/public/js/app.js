@@ -23,6 +23,7 @@ import { mountPlatforms } from "./pages/platforms.js";
 import { mountWebsites } from "./pages/websites.js";
 import { mountTargeting } from "./pages/targeting.js";
 import { mountScans } from "./pages/scans.js";
+import { mountTools } from "./pages/tools.js";
 import { mountDocuments } from "./pages/documents.js";
 import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
@@ -335,6 +336,15 @@ function mountPage(parsed) {
     view.replaceChildren(controller.element);
     return {
       id: "scans",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "tools") {
+    const controller = mountTools(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "tools",
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
     };
