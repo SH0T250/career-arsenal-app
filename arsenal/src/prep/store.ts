@@ -485,7 +485,11 @@ function slugFromReportFile(reportFile: string | null): string | null {
   return stem && PREP_SLUG_RE.test(stem) && !RESERVED_SLUGS.has(stem) ? stem : null;
 }
 
-/** True when exactly one application (this one) maps to an unowned interview-prep/<slug>.md file. */
+/**
+ * True when exactly one application (this one) maps to an unowned interview-prep/<slug>.md file.
+ * Other applications count even after they get their own generated pack, so a later build
+ * cannot claim a file that was ambiguous when it was first seen.
+ */
 function isSoleDiskOwner(db: Database, app: ApplicationRow, slug: string): boolean {
   const apps = db
     .prepare("SELECT id, num, company, role, report_file FROM applications")
@@ -497,7 +501,7 @@ function isSoleDiskOwner(db: Database, app: ApplicationRow, slug: string): boole
   );
   const owners = apps.filter(
     (other) =>
-      !withRows.has(other.id) &&
+      (other.id === app.id || !withRows.has(other.id)) &&
       (slugFromReportFile(other.report_file) === slug ||
         makePrepSlug(other.company, other.role, other.id) === slug),
   );
@@ -522,7 +526,8 @@ function chooseUniqueSlug(
     if (taken && taken.application_id !== app.id) return false;
     if (taken) return true;
     // A hand-written file on disk may only be adopted when this application is its one clear owner.
-    if (diskFiles.has(`${candidate}.md`) && !isSoleDiskOwner(db, app, candidate)) return false;
+    const onDisk = [...diskFiles].some((name) => name.toLowerCase() === `${candidate}.md`);
+    if (onDisk && !isSoleDiskOwner(db, app, candidate)) return false;
     return true;
   };
   if (isAvailable(base)) return base;

@@ -561,4 +561,62 @@ describe("createPrepStore", () => {
     expect(built.slug).not.toBe(slug);
     expect(readFileSync(join(dataRoot, "interview-prep", `${slug}.md`), "utf8")).toBe(handwritten);
   });
+  it("stays stable when the pack or the notes contain an unclosed code fence", () => {
+    const checklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: true },
+    ];
+    const unclosed = [
+      "# Interview prep pack: Acme",
+      "",
+      "```",
+      "pasted code without a closing fence",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Review job description and core requirements",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const once = syncChecklistAndNotesInMarkdown(unclosed, checklist, "New notes");
+    const twice = syncChecklistAndNotesInMarkdown(once, checklist, "New notes");
+    const thrice = syncChecklistAndNotesInMarkdown(twice, checklist, "New notes");
+    expect(twice).toBe(thrice);
+    expect((thrice.match(/## 7\. Prep checklist/g) ?? []).length).toBeLessThanOrEqual(2);
+
+    const normal = [
+      "# Interview prep pack: Acme",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Review job description and core requirements",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Day-of logistics",
+      "",
+      "Bring a printed copy.",
+      "",
+    ].join("\n");
+    const openNotes = "```\nnotes with an unclosed fence";
+    const a = syncChecklistAndNotesInMarkdown(normal, checklist, openNotes);
+    const b = syncChecklistAndNotesInMarkdown(a, checklist, openNotes);
+    expect(a).toBe(b);
+    expect(a).toContain("Bring a printed copy.");
+
+    const markerNotes = `before\n${PREP_NOTES_END_MARKER}\nafter`;
+    const c = syncChecklistAndNotesInMarkdown(normal, checklist, markerNotes);
+    const d = syncChecklistAndNotesInMarkdown(c, checklist, markerNotes);
+    expect(c).toBe(d);
+    expect(c).toContain("Bring a printed copy.");
+    expect(c.match(/after/g)?.length).toBe(1);
+  });
 });

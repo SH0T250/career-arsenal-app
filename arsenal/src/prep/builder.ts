@@ -168,7 +168,10 @@ function unclosedFenceCloser(text: string): string | null {
 
 function truncateBlock(text: string, maxChars: number): string {
   const normalized = text.replace(/\r\n/g, "\n").trim();
-  if (normalized.length <= maxChars) return normalized;
+  if (normalized.length <= maxChars) {
+    const closer = unclosedFenceCloser(normalized);
+    return closer === null ? normalized : `${normalized}\n${closer}`;
+  }
   const cut = normalized.slice(0, maxChars).trimEnd();
   const closer = unclosedFenceCloser(cut);
   return `${cut}${closer === null ? "" : `\n${closer}`}\n\n*(Excerpt truncated for quick reading.)*`;
@@ -200,12 +203,21 @@ export function renderDynamicPrepSections(
   for (const item of checklist) {
     checklistLines.push(`- [${item.done ? "x" : " "}] ${cleanLine(item.label)}`);
   }
-  const notesBody = customNotes.replace(/\r\n/g, "\n").trim();
+  const notesBody = customNotes
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim() !== PREP_NOTES_END_MARKER)
+    .join("\n")
+    .trim();
+  const notesText =
+    notesBody ||
+    "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.";
+  const notesCloser = unclosedFenceCloser(notesText);
   const notesLines = [
     "## 8. Personal prep notes",
     "",
-    notesBody ||
-      "Use the notes panel in the prep reader to capture interviewer names, talking points, and follow-up reminders.",
+    notesText,
+    ...(notesCloser === null ? [] : [notesCloser]),
     "",
     PREP_NOTES_END_MARKER,
   ];
@@ -290,6 +302,13 @@ export function syncChecklistAndNotesInMarkdown(
   }
   parts.push(trimBlankEdges(lines.slice(cursor)));
 
+  if (start7 === -1 || start8 === -1) {
+    // Close a fence the user left open so restored sections are not swallowed by it.
+    const tailFences = makeFenceTracker();
+    for (const line of lines) tailFences.step(line);
+    const closer = tailFences.openFence();
+    if (closer !== null) parts.push([closer]);
+  }
   if (start7 === -1) {
     const idx8 = start8 === -1 ? -1 : parts.indexOf(notesLines);
     if (idx8 !== -1) parts.splice(idx8, 0, checklistLines);

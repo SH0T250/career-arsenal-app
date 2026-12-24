@@ -2212,7 +2212,10 @@ export function mountApplications(doc, options = {}) {
         buildBtn.textContent = isPrepBuilding ? "Building..." : "Build prep pack";
         buildBtn.disabled = isPrepBuilding;
         buildBtn.setAttribute("data-testid", "apps-build-prep-pack");
-        buildBtn.addEventListener("click", () => void buildPrepForRow(item.id, 0));
+        buildBtn.addEventListener(
+          "click",
+          () => void buildPrepForRow(item.id, prepSummary?.version ?? 0),
+        );
         prepActs.append(buildBtn);
       }
       prepSection.append(prepActs);

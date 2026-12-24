@@ -1356,6 +1356,7 @@ Adds local-first Interview prep packs so the user can compile a structured prepa
 - Rebuilding an existing pack requires `expectedVersion` (`409 version_required` when missing). Build and Rebuild buttons on Interviews and Applications send the version they last saw, and Applications reloads prep summaries on live refresh and after a `409`.
 - A hand-written `interview-prep/<slug>.md` file is adopted only when exactly one application maps to it.
 - The reader no longer shows an empty banner box on first load.
+- Source excerpts and notes that end inside an unclosed code fence get a closing fence, restored sections are appended after closing an open fence, and notes cannot contain the notes end marker line, so repeated saves never duplicate sections or drop content below the notes. A hand-written pack stays unclaimed while more than one application could match it, even after one of them gets its own pack. The Applications Build button sends the version of a tracked pack whose file is missing.
 
 ## PR 22. Desktop integration
 
