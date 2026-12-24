@@ -22,6 +22,7 @@ describe("design shell source", () => {
       "css/ready.css",
       "css/settings.css",
       "css/shell.css",
+      "css/targeting.css",
       "css/tokens.css",
       "css/websites.css",
       "index.html",
@@ -52,12 +53,14 @@ describe("design shell source", () => {
       "js/pages/profile.js",
       "js/pages/ready.js",
       "js/pages/settings.js",
+      "js/pages/targeting.js",
       "js/pages/websites.js",
       "js/platforms-model.js",
       "js/profile-model.js",
       "js/ready-model.js",
       "js/router.js",
       "js/settings-model.js",
+      "js/targeting-model.js",
       "js/websites-model.js",
     ]);
   });
