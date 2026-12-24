@@ -627,4 +627,35 @@ describe("createPrepStore", () => {
     expect(c).toContain("Bring a printed copy.");
     expect(c.match(/after/g)?.length).toBe(1);
   });
+  it("keeps content below the notes when an unclosed fence hides the notes heading", () => {
+    const checklist = [
+      { id: "review-jd", label: "Review job description and core requirements", done: true },
+    ];
+    const md = [
+      "# Interview prep pack: Acme",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Review job description and core requirements",
+      "",
+      "```",
+      "stray open fence",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "My notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Day-of logistics",
+      "",
+      "Bring a printed copy.",
+      "",
+    ].join("\n");
+    const once = syncChecklistAndNotesInMarkdown(md, checklist, "My notes");
+    const twice = syncChecklistAndNotesInMarkdown(once, checklist, "My notes");
+    expect(once).toContain("Bring a printed copy.");
+    expect(once).toContain("## 9. Day-of logistics");
+    expect(once).toBe(twice);
+  });
 });

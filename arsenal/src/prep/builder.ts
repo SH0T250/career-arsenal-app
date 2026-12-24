@@ -278,6 +278,11 @@ export function syncChecklistAndNotesInMarkdown(
     const fences = makeFenceTracker();
     for (let i = start7 + 1; i < end7; i += 1) {
       const line = lines[i] ?? "";
+      // The notes end marker always closes section 7, even when an open fence hides later headings.
+      if (line.trim() === PREP_NOTES_END_MARKER) {
+        end7 = i + 1;
+        break;
+      }
       if (fences.step(line)) continue;
       if (!fences.inside() && /^##\s+/.test(line)) {
         end7 = i;
