@@ -205,6 +205,12 @@ export function mountEditMode(doc, options = {}) {
   const draftFormBases = new Map();
   /** @type {{ key: string | null, values: Map<string, string> } | null} */
   let pendingSubmit = null;
+  /** Backup id of the Undo entry blocked by an outside file edit, if any. */
+  /** @type {string | null} */
+  let blockedUndoId = null;
+  /** Job row save waiting for the reloaded row so newer typing can rebase onto it. */
+  /** @type {{ key: string, id: string, revision: string, status?: string, notes?: string } | null} */
+  let pendingRowRebase = null;
   let noticeText = "";
   /** @type {"ok" | "error" | "none"} */
   let noticeTone = "none";
@@ -326,7 +332,11 @@ export function mountEditMode(doc, options = {}) {
     );
   }
 
+  let editStateReqSeq = 0;
+  let editStateAppliedSeq = 0;
+
   async function loadEditState() {
+    const reqSeq = ++editStateReqSeq;
     try {
       const res = await fetchFn("/api/edit/state", {
         headers: { Accept: "application/json" },
@@ -335,6 +345,9 @@ export function mountEditMode(doc, options = {}) {
       if (!res.ok) return;
       const payload = await res.json();
       if (!isValidEditStateResponse(payload)) return;
+      // Ignore a read that started before a newer read or save already applied.
+      if (reqSeq < editStateAppliedSeq) return;
+      editStateAppliedSeq = reqSeq;
       editState = payload;
       broadcastLayoutChanged();
     } catch {
@@ -509,9 +522,17 @@ export function mountEditMode(doc, options = {}) {
               : data && typeof data.error === "string"
                 ? data.error
                 : `HTTP ${res.status}`;
+        if (res.status === 409 && url === "/api/edit/undo" && errCode === "file_changed") {
+          const sentId =
+            body && typeof body === "object" && typeof body.id === "string" ? body.id : null;
+          blockedUndoId = sentId;
+          setNotice(`Not saved: ${msg} Use Skip blocked change to undo older changes.`, "error");
+          renderDrawer(true);
+          return { ok: false, error: msg };
+        }
         if (res.status === 409 && url === "/api/applications/detail") {
           setNotice(
-            `Not saved: ${msg} Your draft is kept. Reload the row to see the newer values.`,
+            `Not saved: ${msg} Your draft is kept, and it will not overwrite the newer save.`,
             "error",
           );
         } else {
@@ -520,12 +541,14 @@ export function mountEditMode(doc, options = {}) {
         return { ok: false, error: msg };
       }
       if (data && data.state && isValidEditStateResponse({ ok: true, ...data.state })) {
+        editStateAppliedSeq = ++editStateReqSeq;
         editState = { ok: true, ...data.state };
         broadcastLayoutChanged();
       } else {
         await loadEditState();
       }
       dirty = false;
+      blockedUndoId = null;
       const msg =
         typeof data?.undid === "string"
           ? `Undid: ${data.undid}.`
@@ -539,6 +562,7 @@ export function mountEditMode(doc, options = {}) {
       if (selectedAppId && activeTab === "row") {
         await loadApplicationDetail(selectedAppId);
       }
+      rebaseRowDraftAfterOwnSave();
       onMutate();
       renderDrawer(true);
       return { ok: true, data };
@@ -874,7 +898,7 @@ export function mountEditMode(doc, options = {}) {
     fuForm.append(
       fuLabel,
       fuRow,
-      el(doc, "p", "ed-hint", "Saved to data/row-followups.json with automatic backup and undo."),
+      el(doc, "p", "ed-hint", "Saved in your workspace with automatic backup and undo."),
     );
     frag.append(fuForm);
 
@@ -958,6 +982,7 @@ export function mountEditMode(doc, options = {}) {
     };
     handle.addEventListener("pointerup", endDrag);
     handle.addEventListener("pointercancel", endDrag);
+    handle.addEventListener("lostpointercapture", endDrag);
     handle.addEventListener("dblclick", (e) => {
       e.preventDefault();
       resetWidth();
@@ -1088,6 +1113,31 @@ export function mountEditMode(doc, options = {}) {
     draftFormBases.set(fk, base);
   }
 
+  /**
+   * After the user's own Job row save, newer typing in that form is based on the
+   * saved row. Move its stored base to the reloaded revision, but only when the
+   * reloaded row still holds exactly what this save wrote.
+   */
+  function rebaseRowDraftAfterOwnSave() {
+    const rebase = pendingRowRebase;
+    pendingRowRebase = null;
+    if (!rebase || !rebase.key || !selectedApp || selectedApp.id !== rebase.id) return;
+    if (!selectedApp.revision || selectedApp.revision === rebase.revision) return;
+    const prefix = rebase.key + "|";
+    if (!Array.from(draftFields.keys()).some((k) => k.startsWith(prefix))) return;
+    const base = draftFormBases.get(rebase.key);
+    if (!base) return;
+    const wantStatus = rebase.status ?? base["data-ed-base-status"] ?? "";
+    const wantNotes = rebase.notes ?? base["data-ed-base-notes"] ?? "";
+    if ((selectedApp.statusId ?? "") !== wantStatus || selectedApp.notes !== wantNotes) return;
+    draftFormBases.set(rebase.key, {
+      ...base,
+      "data-ed-base-rev": selectedApp.revision,
+      "data-ed-base-status": selectedApp.statusId ?? "",
+      "data-ed-base-notes": selectedApp.notes,
+    });
+  }
+
   /** Puts unsaved drafts back into freshly rendered fields. */
   function restoreDraftFields() {
     if (draftFields.size === 0) return;
@@ -1145,6 +1195,9 @@ export function mountEditMode(doc, options = {}) {
       btn.setAttribute("data-ed-tab", key);
       btn.setAttribute("data-testid", `edit-tab-${key}`);
       btn.setAttribute("aria-selected", String(activeTab === key));
+      btn.setAttribute("aria-controls", "edTabPanel");
+      btn.id = `edTab-${key}`;
+      btn.setAttribute("tabindex", activeTab === key ? "0" : "-1");
       btn.textContent = label;
       tabs.append(btn);
     }
@@ -1161,13 +1214,20 @@ export function mountEditMode(doc, options = {}) {
 
     // Active pane body
     const body = el(doc, "div", "ed-body");
+    body.id = "edTabPanel";
+    body.setAttribute("role", "tabpanel");
+    body.setAttribute("aria-labelledby", `edTab-${activeTab}`);
+    body.setAttribute("tabindex", "0");
     if (activeTab === "tools") body.append(buildToolsPane());
     else if (activeTab === "row") body.append(buildRowPane());
     else if (activeTab === "history") body.append(buildHistoryPane());
     else body.append(buildPanelsPane());
 
     // Footer with Undo
-    const nextUndo = (editState?.history ?? []).find((h) => !h.undone) ?? null;
+    const nextUndo =
+      editState && editState.nextUndo !== undefined
+        ? editState.nextUndo
+        : ((editState?.history ?? []).find((h) => !h.undone) ?? null);
     const foot = el(doc, "div", "ed-foot");
     const undoBtn = doc.createElement("button");
     undoBtn.type = "button";
@@ -1183,6 +1243,17 @@ export function mountEditMode(doc, options = {}) {
       nextUndo ? `Last: ${nextUndo.label}` : "Nothing to undo.",
     );
     foot.append(undoBtn, undoMeta);
+    if (blockedUndoId !== null && nextUndo && blockedUndoId === nextUndo.id) {
+      const skipBtn = doc.createElement("button");
+      skipBtn.type = "button";
+      skipBtn.className = "ed-btn";
+      skipBtn.textContent = "Skip blocked change";
+      skipBtn.title =
+        "Marks this change as done without restoring it, so older changes can be undone.";
+      skipBtn.setAttribute("data-ed-skip-undo", blockedUndoId);
+      skipBtn.setAttribute("data-testid", "edit-skip-undo-button");
+      foot.append(skipBtn);
+    }
 
     drawer.replaceChildren(head, tabs, notice, body, foot, buildResizeHandle());
     restoreDraftFields();
@@ -1190,8 +1261,20 @@ export function mountEditMode(doc, options = {}) {
     restoreDrawerFocus(savedFocus);
   }
 
+  /** True when the drawer holds typed values that were never saved. */
+  function hasUnsavedDrafts() {
+    return draftFields.size > 0 || dirty;
+  }
+
+  /** Asks before throwing away unsaved drawer drafts. */
+  function confirmDiscardDrafts() {
+    if (!hasUnsavedDrafts() || typeof window.confirm !== "function") return true;
+    return window.confirm("Discard unsaved edits in the drawer?");
+  }
+
   /** @param {boolean} open */
   function setOpen(open) {
+    if (!open && isOpen() && !confirmDiscardDrafts()) return;
     doc.documentElement.dataset.edit = open ? "on" : "off";
     toggleBtn.setAttribute("aria-pressed", String(open));
     toggleBtn.setAttribute("aria-label", open ? "Done editing" : "Edit mode");
@@ -1267,7 +1350,7 @@ export function mountEditMode(doc, options = {}) {
       }
 
       const panelHeader = target.closest(
-        '[data-ed-panel] .ov-panel-head, [data-ed-panel="hero"] .ov-header, [data-ed-panel="kpis"]',
+        '[data-ed-panel] .ov-panel-head, .ov-header[data-ed-panel="hero"], [data-ed-panel="kpis"]',
       );
       if (panelHeader) {
         const panelEl = panelHeader.closest("[data-ed-panel]");
@@ -1371,6 +1454,16 @@ export function mountEditMode(doc, options = {}) {
       return;
     }
 
+    const skipBtn = target.closest("[data-ed-skip-undo]");
+    if (skipBtn instanceof HTMLButtonElement && skipBtn.dataset.edSkipUndo) {
+      pendingSubmit = null;
+      void sendMutation("/api/edit/undo", {
+        id: skipBtn.dataset.edSkipUndo,
+        dismissBlocked: true,
+      });
+      return;
+    }
+
     const undoBtn = target.closest("[data-ed-undo]");
     if (undoBtn instanceof HTMLButtonElement && !undoBtn.disabled) {
       const expectedId = undoBtn.dataset.edUndo || undefined;
@@ -1401,6 +1494,7 @@ export function mountEditMode(doc, options = {}) {
       }
     }
     pendingSubmit = { key: submitKey, values: submitValues };
+    pendingRowRebase = null;
 
     if (form.dataset.edPtitle) {
       const input = form.elements.namedItem("title");
@@ -1443,7 +1537,9 @@ export function mountEditMode(doc, options = {}) {
         renderDrawer(true);
         return;
       }
-      clearFormDrafts("data-ed-app-save=" + id);
+      // Loading a different row drops that row's stale drafts. Reloading the
+      // same row keeps its drafts and the revision they started from.
+      if (id !== selectedAppId || !selectedApp) clearFormDrafts("data-ed-app-save=" + id);
       void loadApplicationDetail(id).then(() => renderDrawer(true));
       return;
     }
@@ -1478,6 +1574,13 @@ export function mountEditMode(doc, options = {}) {
         setNotice("No changes to save.", "ok");
         return;
       }
+      pendingRowRebase = {
+        key: submitKey ?? "",
+        id: baseId,
+        revision: baseRev,
+        ...(typeof payload.status === "string" ? { status: payload.status } : {}),
+        ...(typeof payload.notes === "string" ? { notes: payload.notes } : {}),
+      };
       void sendMutation("/api/applications/detail", payload, "PATCH");
       return;
     }
@@ -1531,12 +1634,6 @@ export function mountEditMode(doc, options = {}) {
       if (!(active instanceof Node) || (!drawer.contains(active) && active !== toggleBtn)) {
         return;
       }
-      if (dirty && typeof window.confirm === "function") {
-        if (!window.confirm("Discard unsaved edits in the drawer?")) {
-          e.preventDefault();
-          return;
-        }
-      }
       e.preventDefault();
       setOpen(false);
       return;
@@ -1546,11 +1643,27 @@ export function mountEditMode(doc, options = {}) {
       target instanceof HTMLElement &&
       target.getAttribute("role") === "tab" &&
       drawer.contains(target) &&
+      (e.key === "Home" || e.key === "End")
+    ) {
+      const keys = EDIT_TABS.map(([k]) => k);
+      const nextKey = e.key === "Home" ? keys[0] : keys[keys.length - 1];
+      if (!nextKey) return;
+      activeTab = nextKey;
+      renderDrawer(true);
+      const nextTab = drawer.querySelector(`[data-ed-tab="${activeTab}"]`);
+      if (nextTab instanceof HTMLElement) nextTab.focus({ preventScroll: true });
+      e.preventDefault();
+      return;
+    }
+    if (
+      target instanceof HTMLElement &&
+      target.getAttribute("role") === "tab" &&
+      drawer.contains(target) &&
       (e.key === "ArrowRight" || e.key === "ArrowLeft")
     ) {
       const keys = EDIT_TABS.map(([k]) => k);
-      const curIdx = keys.indexOf(activeTab);
-      if (curIdx === -1) return;
+      const focusedKey = target.dataset.edTab ?? activeTab;
+      const curIdx = Math.max(0, keys.indexOf(focusedKey));
       const nextIdx = (curIdx + (e.key === "ArrowRight" ? 1 : -1) + keys.length) % keys.length;
       const nextKey = keys[nextIdx];
       if (!nextKey) return;
@@ -1578,7 +1691,7 @@ export function mountEditMode(doc, options = {}) {
   doc.addEventListener("submit", onDocumentSubmit, true);
   doc.addEventListener("input", onDocumentInput, true);
   doc.addEventListener("change", onDocumentInput, true);
-  doc.addEventListener("keydown", onDocumentKeydown);
+  doc.addEventListener("keydown", onDocumentKeydown, true);
   window.addEventListener("resize", onWindowResize);
 
   // Layout sync waits for /api/status editReady so isolated harnesses without /api/edit/* see zero 404s.
@@ -1612,7 +1725,7 @@ export function mountEditMode(doc, options = {}) {
       doc.removeEventListener("submit", onDocumentSubmit, true);
       doc.removeEventListener("input", onDocumentInput, true);
       doc.removeEventListener("change", onDocumentInput, true);
-      doc.removeEventListener("keydown", onDocumentKeydown);
+      doc.removeEventListener("keydown", onDocumentKeydown, true);
       window.removeEventListener("resize", onWindowResize);
       toggleBtn.remove();
       drawer.remove();

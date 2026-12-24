@@ -202,6 +202,24 @@ export function editRoutes(options: EditRoutesOptions): Route[] {
         if (!parsed.success) {
           throw new HttpError(400, "invalid_body", "Undo does not take any extra fields.");
         }
+        if (parsed.data.dismissBlocked === true && parsed.data.id !== undefined) {
+          try {
+            const skipped = await store.dismissBlockedUndo(parsed.data.id);
+            options.liveHub?.broadcastRefresh();
+            sendJson(
+              res,
+              200,
+              editMutationResponseSchema.parse({
+                ok: true,
+                label: `Skipped blocked change: ${skipped.dismissed}`,
+                state: skipped.state,
+              }),
+            );
+          } catch (error) {
+            rethrowAsHttp(error);
+          }
+          return;
+        }
         try {
           const result = await store.undoLast(parsed.data.id);
           options.liveHub?.broadcastRefresh();

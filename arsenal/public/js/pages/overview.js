@@ -499,6 +499,8 @@ export function mountOverview(doc, options = {}) {
     }
 
     renderBanner();
+    // Keep the saved header visibility even while the body shows loading or an error.
+    if (currentLayout !== null) applyWarroomLayoutToDom(section, currentLayout);
 
     if (loading && currentData === null) {
       const card = el(doc, "div", "apps-state-card");

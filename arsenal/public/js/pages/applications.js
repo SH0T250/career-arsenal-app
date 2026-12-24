@@ -2868,7 +2868,7 @@ export function mountApplications(doc, options = {}) {
   clearButton.addEventListener("click", resetFilters);
 
   const onKeyDown = (/** @type {KeyboardEvent} */ event) => {
-    if (event.key !== "Escape" || selectedId === null) return;
+    if (event.key !== "Escape" || selectedId === null || event.defaultPrevented) return;
     const active = doc.activeElement;
     if (
       active instanceof HTMLInputElement ||

@@ -54,6 +54,7 @@ export const DRAWER_WIDTH = Object.freeze({
  * @property {{ version: 1, panels: Record<string, { title?: string, hidden?: boolean, order?: number }> }} layout
  * @property {Record<string, string>} followups
  * @property {EditHistoryItem[]} history
+ * @property {{ id: string, label: string } | null} [nextUndo]
  */
 
 /** @type {readonly WarroomPanelMeta[]} */
@@ -115,7 +116,14 @@ export function clampDrawerWidth(
 export function snapDrawerWidth(raw, vw) {
   const clamped = clampDrawerWidth(raw, vw);
   const snapped = Math.round(clamped / DRAWER_WIDTH.step) * DRAWER_WIDTH.step;
-  return clampDrawerWidth(snapped, vw);
+  const result = clampDrawerWidth(snapped, vw);
+  if (result !== snapped) {
+    // The viewport cap is not on a 20 px step; use the largest supported step
+    // at or below it so a matching data-ed-w CSS rule always exists.
+    const floored = Math.floor(result / DRAWER_WIDTH.step) * DRAWER_WIDTH.step;
+    return Math.max(Math.min(DRAWER_WIDTH.min, result), floored);
+  }
+  return result;
 }
 
 /**

@@ -171,8 +171,16 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await page.getByTestId("edit-tab-history").click();
       await expect(page.getByTestId("edit-history-list")).toBeVisible();
 
+      // The refused XSS title is still an unsaved draft, so closing asks first.
+      let discardPrompt = "";
+      page.once("dialog", (dialog) => {
+        discardPrompt = dialog.message();
+        void dialog.accept();
+      });
       // Escape closes drawer and returns focus to toggle button
       await page.keyboard.press("Escape");
+      await expect(drawer).toBeHidden();
+      expect(discardPrompt).toBe("Discard unsaved edits in the drawer?");
       await expect(drawer).toBeHidden();
       await expect(toggle).toHaveAttribute("aria-pressed", "false");
 

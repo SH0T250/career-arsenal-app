@@ -19,6 +19,9 @@ describe("edit-model pure helpers", () => {
     expect(snapDrawerWidth(453, 1440)).toBe(460);
     expect(snapDrawerWidth(447, 1440)).toBe(440);
     expect(snapDrawerWidth(800, 500)).toBe(420);
+    // Viewport caps that are not on a 20 px step floor to a supported step.
+    expect(snapDrawerWidth(960, 1000)).toBe(840);
+    expect(snapDrawerWidth(960, 1100) % 20).toBe(0);
   });
 
   it("resolves War Room layout safely from corrupt input", () => {

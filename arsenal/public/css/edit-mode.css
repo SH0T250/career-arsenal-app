@@ -184,6 +184,15 @@ html[data-edit="on"] .ed-off {
   opacity: 0.38;
 }
 
+/* Keep each hidden panel's own layout while it is shown faded for editing. */
+html[data-edit="on"] .ov-kpi-grid.ed-off {
+  display: grid !important;
+}
+
+html[data-edit="on"] .ov-header.ed-off {
+  display: flex !important;
+}
+
 html[data-edit="on"] [data-ed-panel] {
   outline: 1px dashed var(--accent);
   outline-offset: 4px;
@@ -191,7 +200,7 @@ html[data-edit="on"] [data-ed-panel] {
 }
 
 html[data-edit="on"] [data-ed-panel] .ov-panel-head,
-html[data-edit="on"] [data-ed-panel="hero"] .ov-header,
+html[data-edit="on"] .ov-header[data-ed-panel="hero"],
 html[data-edit="on"] [data-ed-panel="kpis"] {
   cursor: pointer;
 }

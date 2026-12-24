@@ -149,10 +149,11 @@ export function isRealIsoDate(value: string): boolean {
 export const editFollowupBodySchema = z
   .object({
     id: z.string().regex(APPLICATION_ID_RE, "Invalid application id."),
-    date: z
-      .union([z.string(), z.null()])
-      .optional()
-      .transform((v) => (v === undefined || v === "" ? null : v)),
+    // Only an explicit null clears a saved date; a missing or blank date is refused.
+    date: z.union(
+      [z.string().trim().min(1, "Provide a follow-up date, or null to clear it."), z.null()],
+      { error: "Provide a follow-up date, or null to clear it." },
+    ),
   })
   .strict();
 
@@ -161,8 +162,12 @@ export type EditFollowupBody = z.infer<typeof editFollowupBodySchema>;
 export const editUndoBodySchema = z
   .object({
     id: z.string().min(1).max(120).optional(),
+    dismissBlocked: z.literal(true).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.dismissBlocked !== true || v.id !== undefined, {
+    message: "Skipping a blocked change requires its backup id.",
+  });
 
 export type EditUndoBody = z.infer<typeof editUndoBodySchema>;
 
@@ -184,6 +189,13 @@ export const editStateResponseSchema = z
     layout: warroomLayoutSchema,
     followups: z.record(z.string(), z.string()),
     history: z.array(editHistoryItemSchema),
+    nextUndo: z
+      .object({
+        id: z.string(),
+        label: z.string(),
+      })
+      .strict()
+      .nullable(),
   })
   .strict();
 

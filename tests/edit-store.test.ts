@@ -151,6 +151,7 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
       layout: { version: 1, panels: {} },
       followups: {},
       history: [],
+      nextUndo: null,
     });
 
     // 1. Rename panel (creates data/warroom-layout.json)
@@ -228,12 +229,22 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     writeFileSync(outsideFile, "{}", "utf8");
 
     // Symlink at data/warroom-layout.json
-    symlinkSync(outsideFile, join(root, LAYOUT_REL_PATH));
-    const store = createEditStore({ dataRoot: root });
-    await expect(
-      store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
-    ).rejects.toThrow(EditStoreError);
-
+    try {
+      symlinkSync(outsideFile, join(root, LAYOUT_REL_PATH));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        // Windows without Developer Mode cannot create file symlinks; covered by the junction test.
+      } else {
+        throw error;
+      }
+    }
+    if (existsSync(join(root, LAYOUT_REL_PATH))) {
+      const store = createEditStore({ dataRoot: root });
+      await expect(
+        store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
+      ).rejects.toThrow(EditStoreError);
+    }
     // Refuses when engineDir covers dataRoot
     const engStore = createEditStore({ dataRoot: root, engineDir: root });
     await expect(engStore.editTool({ op: "hide", id: "node" })).rejects.toThrow(EditStoreError);
@@ -373,5 +384,91 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
       "2": "2026-12-27",
       "3": "2026-12-28",
     });
+  });
+
+  it("treats a workspace folder whose name starts with two dots as inside engine/", async () => {
+    const engine = mkdtempSync(join(tmpdir(), "ca-edit-engine-"));
+    tempDirs.push(engine);
+    const root = join(engine, "..workspace");
+    mkdirSync(join(root, "data"), { recursive: true });
+    const store = createEditStore({ dataRoot: root, engineDir: engine });
+    await expect(
+      store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
+    ).rejects.toMatchObject({ code: "engine_protected" });
+    expect(existsSync(join(root, LAYOUT_REL_PATH))).toBe(false);
+  });
+
+  it("does not record a backup when a save leaves the file unchanged", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editTool({ op: "note", id: "database", note: "Same note" });
+    const again = await store.editTool({ op: "note", id: "database", note: "Same note" });
+    expect(again.label).toBe("No changes to save");
+    expect(again.state.history.length).toBe(1);
+  });
+
+  it("reads a BOM-prefixed Tools preferences file and keeps the BOM bytes for Undo", async () => {
+    const root = makeTempWorkspace();
+    const prefs = join(root, TOOLS_PREFS_REL_PATH);
+    const original = "\uFEFF" + JSON.stringify({ version: 1, rows: {} }, null, 2) + "\n";
+    writeFileSync(prefs, original, "utf8");
+    const store = createEditStore({ dataRoot: root });
+    await store.editTool({ op: "note", id: "database", note: "After BOM" });
+    await store.undoLast();
+    expect(readFileSync(prefs, "utf8")).toBe(original);
+  });
+
+  it("refuses to overwrite a file that is not valid UTF-8", async () => {
+    const root = makeTempWorkspace();
+    const layout = join(root, LAYOUT_REL_PATH);
+    const bad = Buffer.concat([
+      Buffer.from('{"version":1,"panels":{"hero":{"title":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}}}'),
+    ]);
+    writeFileSync(layout, bad);
+    const store = createEditStore({ dataRoot: root });
+    await expect(
+      store.editLayout({ op: "panel-hidden", id: "hero", hidden: true }),
+    ).rejects.toMatchObject({ code: "corrupt_file" });
+    expect(readFileSync(layout).equals(bad)).toBe(true);
+  });
+
+  it("orders history by a rising sequence even when the clock steps backwards", async () => {
+    const root = makeTempWorkspace();
+    let clock = new Date("2026-12-24T10:00:00Z");
+    const store = createEditStore({ dataRoot: root, now: () => clock });
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
+    clock = new Date("2026-12-24T09:00:00Z");
+    await store.editTool({ op: "note", id: "database", note: "Later edit" });
+    expect(store.getState().nextUndo?.label).toContain("database");
+    const undone = await store.undoLast();
+    expect(undone.file).toBe(TOOLS_PREFS_REL_PATH);
+  });
+
+  it("lets older edits be undone after a blocked change is skipped", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
+    await store.editTool({ op: "note", id: "database", note: "Tool note" });
+    const blockedId = store.getState().nextUndo!.id;
+    writeFileSync(
+      join(root, TOOLS_PREFS_REL_PATH),
+      JSON.stringify({ version: 1, rows: { database: { note: "Edited outside" } } }),
+      "utf8",
+    );
+    await expect(store.undoLast(blockedId)).rejects.toMatchObject({ code: "file_changed" });
+    const skipped = await store.dismissBlockedUndo(blockedId);
+    expect(skipped.dismissed).toContain("database");
+    const undone = await store.undoLast();
+    expect(undone.file).toBe(LAYOUT_REL_PATH);
+  });
+
+  it("refuses to skip a change that can still be undone", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
+    const id = store.getState().nextUndo!.id;
+    await expect(store.dismissBlockedUndo(id)).rejects.toMatchObject({ code: "undo_available" });
   });
 });

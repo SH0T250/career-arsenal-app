@@ -59,6 +59,7 @@ describe("edit mode HTTP routes", () => {
       layout: { version: 1, panels: {} },
       followups: {},
       history: [],
+      nextUndo: null,
     });
 
     const histRes = await fetch(`${base}/api/edit/history`);
@@ -187,5 +188,40 @@ describe("edit mode HTTP routes", () => {
     expect(undoJson.ok).toBe(true);
     expect(undoJson.state.followups).toEqual({});
     expect(getBroadcasts()).toBe(4);
+  });
+
+  it("refuses a missing or blank follow-up date and clears only on explicit null", async () => {
+    const { base } = await makeServer();
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Dashboard": "1",
+      Origin: base,
+    };
+    const post = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    expect((await post("/api/edit/followup", { id: "7", date: "2026-12-29" })).status).toBe(200);
+    expect((await post("/api/edit/followup", { id: "7" })).status).toBe(400);
+    expect((await post("/api/edit/followup", { id: "7", date: "" })).status).toBe(400);
+    expect((await post("/api/edit/followup", { id: "7", date: "   " })).status).toBe(400);
+    const state = (await (await fetch(`${base}/api/edit/state`)).json()) as {
+      followups: Record<string, string>;
+    };
+    expect(state.followups["7"]).toBe("2026-12-29");
+    expect((await post("/api/edit/followup", { id: "7", date: null })).status).toBe(200);
+  });
+
+  it("skips a blocked Undo entry only through dismissBlocked with its id", async () => {
+    const { base } = await makeServer();
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Dashboard": "1",
+      Origin: base,
+    };
+    const post = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    expect((await post("/api/edit/undo", { dismissBlocked: true })).status).toBe(400);
+    expect((await post("/api/edit/undo", { id: "missing", dismissBlocked: true })).status).toBe(
+      400,
+    );
   });
 });

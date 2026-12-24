@@ -86,6 +86,8 @@ export interface EditStateData {
   layout: WarroomLayout;
   followups: Record<string, string>;
   history: EditHistoryItem[];
+  /** The record the next Undo targets, taken from the full retained history. */
+  nextUndo: { id: string; label: string } | null;
 }
 
 export interface EditStore {
@@ -95,6 +97,7 @@ export interface EditStore {
   editTool(body: EditToolBody): Promise<{ label: string; state: EditStateData }>;
   editFollowup(body: EditFollowupBody): Promise<{ label: string; state: EditStateData }>;
   undoLast(expectedId?: string): Promise<{ undid: string; file: string; state: EditStateData }>;
+  dismissBlockedUndo(expectedId: string): Promise<{ dismissed: string; state: EditStateData }>;
 }
 
 interface BackupRecord {
@@ -364,14 +367,19 @@ async function retryTransientFs<T>(fn: () => T): Promise<T> {
   throw lastError;
 }
 
+function isStepOutside(rel: string): boolean {
+  // A child named "..foo" is still inside; only ".." or "../" steps outside.
+  return rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel);
+}
+
 function isWithinRoot(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || !isStepOutside(rel);
 }
 
 function hasSymlinkSegment(realRoot: string, targetPath: string): boolean {
   const rel = relative(realRoot, targetPath);
-  if (rel.startsWith("..") || isAbsolute(rel)) return true;
+  if (isStepOutside(rel)) return true;
   if (rel === "") return false;
   const parts = rel.split(sep).filter(Boolean);
   let cur = realRoot;
@@ -520,7 +528,17 @@ function readConfinedTextStrict(
       }
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
-    return { existed: true, text: Buffer.concat(chunks, total).toString("utf8") };
+    const bytes = Buffer.concat(chunks, total);
+    const text = bytes.toString("utf8");
+    // Refuse invalid UTF-8 so snapshots and Undo stay byte exact.
+    if (!Buffer.from(text, "utf8").equals(bytes)) {
+      throw new EditStoreError(
+        409,
+        "corrupt_file",
+        "The existing file is not valid UTF-8, so Edit mode refused to touch it.",
+      );
+    }
+    return { existed: true, text };
   } catch (error) {
     if (error instanceof EditStoreError) throw error;
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -555,6 +573,11 @@ async function readConfinedTextForWrite(
   }
 }
 
+/** Drops a leading byte order mark from parser input only; snapshots keep the raw text. */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 function readConfinedJsonSafe(
   dataRoot: string,
   relPath: string,
@@ -563,7 +586,7 @@ function readConfinedJsonSafe(
   try {
     const res = readConfinedTextStrict(dataRoot, relPath, maxBytes);
     if (!res.existed || res.text === null) return null;
-    return JSON.parse(res.text) as unknown;
+    return JSON.parse(stripBom(res.text)) as unknown;
   } catch {
     return null;
   }
@@ -857,6 +880,8 @@ async function unlinkConfinedFile(
 
 // ---------------------------------------------------------------- history
 
+const HISTORY_SEQ_RE = /^s(\d{12})-/;
+
 function isSafeHistoryFilename(name: string): boolean {
   return /^[0-9A-Za-z_-]{6,120}\.json$/.test(name);
 }
@@ -984,7 +1009,10 @@ export function createEditStore(options: EditStoreOptions): EditStore {
       let next: Record<string, unknown> | null = null;
       if (uncommitted) {
         if (currentHash === afterHash) next = { ...raw, committed: true };
-      } else if (currentHash !== afterHash) {
+      } else if (currentHash === afterHash) {
+        // The Undo never restored the file, so drop the stale intent flag.
+        next = { ...raw, undoing: false };
+      } else {
         const before = raw.before;
         const restoredMatches = raw.existed
           ? typeof before === "string" && current.existed && current.text === before
@@ -1063,7 +1091,9 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     const followupsRaw = readConfinedJsonSafe(options.dataRoot, FOLLOWUPS_REL_PATH);
     const followups = cleanFollowups(followupsRaw);
     const history = listHistory(HISTORY_VISIBLE);
-    return { layout, followups, history };
+    const undoable = findLatestUndoable();
+    const nextUndo = undoable ? { id: undoable.record.id, label: undoable.record.label } : null;
+    return { layout, followups, history, nextUndo };
   }
 
   async function pruneHistory(): Promise<void> {
@@ -1102,7 +1132,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     let parsedCurrent: unknown = null;
     if (prev.existed && prev.text !== null) {
       try {
-        parsedCurrent = JSON.parse(prev.text) as unknown;
+        parsedCurrent = JSON.parse(stripBom(prev.text)) as unknown;
       } catch {
         throw new EditStoreError(
           409,
@@ -1114,6 +1144,10 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
     const { nextJson, label } = compute(parsedCurrent);
     const nextText = `${JSON.stringify(nextJson, null, 2)}\n`;
+    if (prev.existed && prev.text === nextText) {
+      // Nothing changes on disk; do not record a no-op backup.
+      return { label: "No changes to save", state: getState() };
+    }
     if (Buffer.byteLength(nextText, "utf8") > MAX_JSON_BYTES) {
       throw new EditStoreError(
         413,
@@ -1124,9 +1158,16 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
     const now = nowFn();
     const at = now.toISOString();
-    seq = (seq + 1) % 10000;
+    // Order history by a sequence that only goes up, so a clock that steps
+    // backwards cannot make a new edit sort as older than earlier ones.
+    let maxSeq = 0;
+    for (const name of listHistoryFiles(options.dataRoot)) {
+      const m = HISTORY_SEQ_RE.exec(name);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+    }
+    seq = Math.max(seq, maxSeq) + 1;
     const stamp = at.replace(/[-:.]/g, "");
-    const id = `${stamp}-${String(seq).padStart(4, "0")}-${randomBytes(3).toString("hex")}`;
+    const id = `s${String(seq).padStart(12, "0")}-${stamp}-${randomBytes(3).toString("hex")}`;
     const backupPath = `${HISTORY_REL_DIR}/${id}.json`;
     const record: BackupRecord = {
       id,
@@ -1232,6 +1273,50 @@ export function createEditStore(options: EditStoreOptions): EditStore {
           return { nextJson: { version: 1, dates }, label };
         }),
       );
+    },
+
+    /**
+     * Marks the newest undoable record as undone WITHOUT touching its file, and only
+     * when that file no longer matches the record (an outside edit blocks Undo).
+     * This lets older edits, including edits to other files, be undone again.
+     */
+    dismissBlockedUndo(expectedId: string) {
+      return enqueue(async () => {
+        await reconcileHistory();
+        const target = findLatestUndoable();
+        if (!target) {
+          throw new EditStoreError(400, "nothing_to_undo", "Nothing left to undo.");
+        }
+        const { filename, record } = target;
+        if (record.id !== expectedId) {
+          throw new EditStoreError(
+            409,
+            "undo_conflict",
+            "A newer edit was saved in another tab. Refresh and try again.",
+          );
+        }
+        const current = await readConfinedTextForWrite(
+          options.dataRoot,
+          record.file,
+          MAX_JSON_BYTES,
+        );
+        const currentHash = sha256(current.existed ? current.text : null);
+        if (currentHash === record.afterHash) {
+          throw new EditStoreError(
+            409,
+            "undo_available",
+            "That change can still be undone, so it was not skipped.",
+          );
+        }
+        await writeConfinedAtomicText(
+          options.dataRoot,
+          `${HISTORY_REL_DIR}/${filename}`,
+          `${JSON.stringify({ ...record, undone: true, undoing: false }, null, 2)}\n`,
+          options.engineDir,
+          MAX_BACKUP_BYTES,
+        );
+        return { dismissed: record.label, state: getState() };
+      });
     },
 
     undoLast(expectedId?: string) {
