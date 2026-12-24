@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Interview Prep Pack | Career Arsenal</title>
+    <link rel="stylesheet" href="/css/fonts.css" />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/prep.css" />
+  </head>
+  <body>
+    <header class="prep-top" role="banner">
+      <div class="prep-top-left">
+        <a class="prep-back" href="/#interviews">Back to Interviews</a>
+        <span class="prep-sep" aria-hidden="true">/</span>
+        <span class="prep-crumb" data-testid="prep-crumb">Interview prep pack</span>
+      </div>
+      <div class="prep-top-actions" data-testid="prep-top-actions"></div>
+    </header>
+
+    <div class="prep-shell">
+      <nav class="prep-toc" aria-label="Pack sections" data-testid="prep-toc"></nav>
+      <main class="prep-main" id="prep-main" tabindex="-1">
+        <div class="sr-only" role="status" aria-live="polite" data-testid="prep-live"></div>
+        <div class="prep-banner" data-testid="prep-banner" hidden></div>
+        <section class="prep-workbench" data-testid="prep-workbench" hidden></section>
+        <article class="prep-pack" data-testid="prep-pack">
+          <p class="prep-muted">Loading interview prep pack...</p>
+        </article>
+      </main>
+    </div>
+
+    <script type="module" src="/js/prep-reader.js"></script>
+  </body>
+</html>

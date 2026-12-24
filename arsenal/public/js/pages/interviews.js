@@ -17,6 +17,7 @@ import {
   parseInterviewsPayload,
   validateInterviewForm,
 } from "../interviews-model.js";
+import { formatChecklistProgress, parsePrepSummaryMap, prepReaderUrl } from "../prep-model.js";
 import { hashForApplication } from "../router.js";
 
 /** @typedef {import("../interviews-model.js").InterviewsPayload} InterviewsPayload */
@@ -149,6 +150,12 @@ export function mountInterviews(doc) {
 
   /** @type {InterviewsPayload | null} */
   let currentPayload = null;
+  /** @type {Record<string, import("../prep-model.js").PrepPackSummary>} */
+  let prepByAppId = {};
+  /** @type {string | null} */
+  let buildingPrepAppId = null;
+  /** @type {boolean | null} */
+  let prepEnabled = null;
   /** @type {AbortController | null} */
   let loadController = null;
   let loadSeq = 0;
@@ -596,6 +603,41 @@ export function mountInterviews(doc) {
   });
 
   /**
+   * @param {string} applicationId
+   * @param {string} focusId
+   */
+  async function buildPrepPack(applicationId, focusId) {
+    if (destroyed || buildingPrepAppId !== null) return;
+    buildingPrepAppId = applicationId;
+    setActionError("");
+    if (currentPayload) renderPayload(currentPayload, focusId, false);
+    try {
+      const response = await fetch("/api/prep/build", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard": "1",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ applicationId, preserveNotes: true }),
+      });
+      if (destroyed) return;
+      if (!response.ok) {
+        const err = await readApiError(response, "Could not build the interview prep pack.");
+        setActionError(err.message);
+        return;
+      }
+      announce("Interview prep pack ready.");
+      await loadData({ background: true, focusId });
+    } catch {
+      if (!destroyed) setActionError("Could not reach the local server to build the prep pack.");
+    } finally {
+      buildingPrepAppId = null;
+      if (!destroyed && currentPayload) renderPayload(currentPayload, focusId, false);
+    }
+  }
+
+  /**
    * @param {InterviewRecord} record
    * @param {number} expectedVersion
    */
@@ -856,6 +898,58 @@ export function mountInterviews(doc) {
       actions.append(calLink);
     }
 
+    if (prepEnabled === true && record.applicationId) {
+      const appId = record.applicationId;
+      const summary = prepByAppId[appId] ?? null;
+      const isBuilding = buildingPrepAppId === appId;
+      if (summary && summary.ready) {
+        const openPackLink = doc.createElement("a");
+        openPackLink.href = prepReaderUrl(appId);
+        openPackLink.target = "_blank";
+        openPackLink.rel = "noopener noreferrer";
+        openPackLink.className = "iv-btn iv-btn-primary iv-btn-sm";
+        openPackLink.dataset.focusId = `prep-open:${cardKey}`;
+        openPackLink.setAttribute("data-testid", `iv-open-prep-${appId}`);
+        openPackLink.textContent = "Open prep pack";
+        actions.append(openPackLink);
+
+        const rebuildBtn = doc.createElement("button");
+        rebuildBtn.type = "button";
+        rebuildBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+        rebuildBtn.dataset.focusId = `prep-build:${cardKey}`;
+        rebuildBtn.setAttribute("data-testid", `iv-rebuild-prep-${appId}`);
+        rebuildBtn.disabled = isBuilding;
+        rebuildBtn.textContent = isBuilding ? "Rebuilding..." : "Rebuild pack";
+        rebuildBtn.addEventListener("click", () => {
+          void buildPrepPack(appId, `prep-open:${cardKey}`);
+        });
+        actions.append(rebuildBtn);
+
+        if (summary.checklistTotal > 0) {
+          const progChip = el(
+            doc,
+            "span",
+            "iv-prep-chip",
+            formatChecklistProgress(summary.checklistDone, summary.checklistTotal),
+          );
+          progChip.setAttribute("data-testid", `iv-prep-progress-${appId}`);
+          actions.append(progChip);
+        }
+      } else {
+        const buildBtn = doc.createElement("button");
+        buildBtn.type = "button";
+        buildBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+        buildBtn.dataset.focusId = `prep-build:${cardKey}`;
+        buildBtn.setAttribute("data-testid", `iv-build-prep-${appId}`);
+        buildBtn.disabled = isBuilding;
+        buildBtn.textContent = isBuilding ? "Building..." : "Build prep pack";
+        buildBtn.addEventListener("click", () => {
+          void buildPrepPack(appId, `prep-open:${cardKey}`);
+        });
+        actions.append(buildBtn);
+      }
+    }
+
     const editBtn = doc.createElement("button");
     editBtn.type = "button";
     editBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
@@ -1050,6 +1144,26 @@ export function mountInterviews(doc) {
         signal: controller.signal,
         headers: { Accept: "application/json" },
       });
+      if (prepEnabled === null) {
+        const stRes = await fetch("/api/status", {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        }).catch(() => null);
+        const stData = stRes && stRes.ok ? await stRes.json().catch(() => null) : null;
+        prepEnabled = stData?.prepReady === true;
+      }
+      if (prepEnabled) {
+        const prepResponse = await fetch("/api/prep", {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        }).catch(() => null);
+        if (prepResponse && prepResponse.ok) {
+          const rawPrep = await prepResponse.json().catch(() => null);
+          if (!destroyed && seq === loadSeq) {
+            prepByAppId = parsePrepSummaryMap(rawPrep);
+          }
+        }
+      }
       if (destroyed || seq !== loadSeq) return;
       if (!response.ok) {
         if (!options.background || currentPayload === null) {

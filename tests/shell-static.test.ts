@@ -19,6 +19,7 @@ describe("design shell source", () => {
       "css/mail.css",
       "css/overview.css",
       "css/platforms.css",
+      "css/prep.css",
       "css/profile.css",
       "css/ready.css",
       "css/scans.css",
@@ -63,6 +64,8 @@ describe("design shell source", () => {
       "js/pages/tools.js",
       "js/pages/websites.js",
       "js/platforms-model.js",
+      "js/prep-model.js",
+      "js/prep-reader.js",
       "js/profile-model.js",
       "js/ready-model.js",
       "js/router.js",
@@ -71,6 +74,7 @@ describe("design shell source", () => {
       "js/targeting-model.js",
       "js/tools-model.js",
       "js/websites-model.js",
+      "prep.html",
     ]);
   });
 

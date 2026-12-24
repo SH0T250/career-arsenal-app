@@ -125,6 +125,7 @@ describe("design shell over HTTP", () => {
       "/js/pages/tools.js",
       "/js/pages/websites.js",
       "/js/platforms-model.js",
+      "/js/prep-model.js",
       "/js/profile-model.js",
       "/js/ready-model.js",
       "/js/router.js",

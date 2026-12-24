@@ -1323,7 +1323,31 @@ Adds the Edit mode drawer so the user can customize War Room panels, update Tool
 
 ## PR 21. Interview prep pack
 
-Not started. This section will be written when that pull request is built.
+Adds local-first Interview prep packs so the user can compile a structured preparation brief for any application from local workspace data, track checklist progress, save personal prep notes, edit or download the Markdown copy, and read or print the pack in a dedicated graphite reader. No paid API keys, cloud credits, or external network calls are required.
+
+### What was built
+
+- **SQLite migration** (`arsenal/src/db/migrations/012_prep_packs.sql`): adds the `prep_packs` table (`STRICT`) keyed by `application_id` to store the safe filename slug, workspace file path, source list, interactive checklist JSON, personal prep notes, timestamps, and optimistic concurrency `version`.
+- **Local prep pack compiler and store** (`arsenal/src/prep/schema.ts`, `arsenal/src/prep/markdown.ts`, `arsenal/src/prep/builder.ts`, `arsenal/src/prep/store.ts`):
+  - Compiles a structured Markdown brief at `interview-prep/<slug>.md` (matching the slug convention already discovered by the Documents page) from the application tracker row, scheduled rounds in `interviews`, linked evaluation report text, archived job description in `jds/`, `interview-prep/story-bank.md`, saved entries in `answer_entries`, and non-personal profile highlights from `config/profile.yml`.
+  - Redacts email addresses and US phone numbers from free-text excerpts and allows only `http:` and `https:` links.
+  - Enforces workspace confinement, refuses `engine/` writes and symbolic links (`O_NOFOLLOW` + `O_NONBLOCK`), validates strict UTF-8 and a 512 KB size cap, serializes writes through an in-process queue, writes atomically via temp file plus rename with Windows retry, and saves automatic backups into `data/prep-backups/` (pruned to the 10 newest per slug) before overwriting on rebuild or direct Markdown edits.
+  - Surfaces pre-existing hand-written `interview-prep/<slug>.md` files on disk even before a database row exists.
+- **HTTP routes and watcher** (`arsenal/src/server/prep-routes.ts`, wired in `arsenal/src/server/routes.ts`, `arsenal/scripts/serve.ts`, and `arsenal/src/server/watcher.ts`):
+  - `GET /prep` and `HEAD /prep` serve the standalone strict-CSP reader shell (`arsenal/public/prep.html`).
+  - `GET /api/prep`, `GET /api/prep/pack?applicationId=...`, `POST /api/prep/build`, `PATCH /api/prep/pack`, and `GET /api/prep/download?applicationId=...`.
+  - All write routes enforce loopback origin, `X-Dashboard: 1`, `Content-Type: application/json`, strict Zod schemas, optimistic concurrency (`expectedVersion`, returning `409` on stale edits), `Cache-Control: no-store`, and broadcast live SSE refreshes. `interview-prep` is added to `WATCHED_DIRS`.
+- **Reader and War Room UI** (`arsenal/public/prep.html`, `arsenal/public/css/prep.css`, `arsenal/public/js/prep-model.js`, `arsenal/public/js/prep-reader.js`, `arsenal/public/js/pages/interviews.js`, `arsenal/public/css/interviews.css`, `arsenal/public/js/pages/applications.js`, `arsenal/public/css/applications.css`):
+  - Built with pure DOM APIs and `textContent` (zero `innerHTML`, zero inline styles, strict CSP).
+  - Standalone `/prep?id=...` reader matches the graphite reading theme with a sticky top bar (`Back to Interviews`, `Print or save PDF`, `Download Markdown`, `Edit Markdown`, `Rebuild pack`), fixed left Table of Contents on desktop (collapsing cleanly below 1180 px), interactive prep checklist, personal prep notes that carry forward across rebuilds, optional Markdown editor, and print stylesheet.
+  - Interviews cards linked to an application show `Build prep pack` or `Open prep pack`, `Rebuild pack`, and a checklist progress chip; the Applications detail panel includes a matching `Interview prep pack` section.
+
+### How it is tested
+
+- `tests/prep-store.test.ts`: Markdown TOC extraction, contact redaction, safe external URL filtering, local-first pack compilation, atomic writes, rebuild backups and note preservation, optimistic concurrency conflict (`409`), pre-existing workspace Markdown discovery, `engine/` and symlink refusal, and closed-database `503` handling.
+- `tests/prep-model.test.ts`: URL builders, checklist and timestamp formatting, strict payload parsing, inline token parsing with unsafe link rejection, and block parsing with deduplicated heading anchors.
+- `tests/prep-routes.test.ts`: `GET /prep` strict CSP, `Cache-Control: no-store`, query validation, `403` on missing `X-Dashboard: 1`, `415` on non-JSON, `400` on extra fields, build/patch/conflict (`409`) round trip, SSE broadcast counts, and `text/markdown` attachment download with `nosniff`.
+- `e2e/prep-pack.spec.ts`: Playwright browser verification across Interviews, Applications detail, and standalone `/prep` reader covering build, checklist persistence, XSS-safe personal notes, rebuild with backup creation, reload persistence, mobile 390 px zero horizontal overflow, and zero CSP or console errors.
 
 ## PR 22. Desktop integration
 

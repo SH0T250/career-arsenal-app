@@ -1,0 +1,336 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
+import { buildPrepMarkdown } from "../arsenal/src/prep/builder.ts";
+import {
+  extractToc,
+  makePrepSlug,
+  redactContacts,
+  safeExternalUrl,
+} from "../arsenal/src/prep/markdown.ts";
+import { DEFAULT_CHECKLIST } from "../arsenal/src/prep/schema.ts";
+import { createPrepStore, PrepStoreError } from "../arsenal/src/prep/store.ts";
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()!();
+  }
+});
+
+function createFixture() {
+  const base = mkdtempSync(join(tmpdir(), "ca-prep-store-"));
+  const dataRoot = join(base, "workspace");
+  const engineDir = join(base, "engine");
+  mkdirSync(join(dataRoot, "data"), { recursive: true });
+  mkdirSync(join(dataRoot, "jds"), { recursive: true });
+  mkdirSync(join(dataRoot, "interview-prep"), { recursive: true });
+  mkdirSync(join(dataRoot, "config"), { recursive: true });
+  mkdirSync(engineDir, { recursive: true });
+
+  const ws = openWorkspaceDatabase({ dataRoot, engineDir });
+  cleanups.push(() => {
+    ws.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  ws.db
+    .prepare(
+      `INSERT INTO applications (
+         id, alias, num, line_no, date, company, via, role, location, url,
+         score_text, score, status_raw, status_id, pdf_ready, report_numbers,
+         report_file, report_link, report_target, report_text, notes,
+         applied_date, applied_date_approx, duplicate_num, search_doc_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "42",
+      "42~abc",
+      42,
+      5,
+      "2026-12-20",
+      "Northstar Systems",
+      "Direct",
+      "Principal Systems Engineer",
+      "Remote (US)",
+      "https://example.com/jobs/42",
+      "4.6/5",
+      4.6,
+      "Interview",
+      "interview",
+      1,
+      '["42"]',
+      "042-northstar-systems-principal-systems-engineer.md",
+      null,
+      null,
+      "## Fit summary\n- Strong match on distributed SQLite systems\n- Gap: enterprise SOC2 audit lead",
+      "Referred by engineering director. Reach out via recruiter@example.com or 555-234-5678.",
+      "2026-12-21",
+      0,
+      0,
+      "app:42",
+    );
+
+  ws.db
+    .prepare(
+      `INSERT INTO interviews (
+         id, version, application_id, company, role, round, interview_date,
+         interview_time, duration_minutes, location, calendar_url, meeting_url,
+         outcome, follow_up_date, notes, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "iv-1",
+      1,
+      "42",
+      "Northstar Systems",
+      "Principal Systems Engineer",
+      "Architecture panel",
+      "2026-12-28",
+      "10:30",
+      60,
+      "Video call",
+      null,
+      "https://meet.example.com/arch-42",
+      "scheduled",
+      null,
+      "Bring SQLite concurrency diagram.",
+      "2026-12-22T10:00:00.000Z",
+      "2026-12-22T10:00:00.000Z",
+    );
+
+  ws.db
+    .prepare(
+      `INSERT INTO answer_entries (
+         id, question, topic, answer, status, source, where_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "ans-1",
+      "Why local-first architecture?",
+      "Architecture",
+      "Users keep full ownership of their data with sub-millisecond reads.",
+      "saved",
+      "user",
+      "[]",
+      "2026-12-20T00:00:00.000Z",
+      "2026-12-20T00:00:00.000Z",
+    );
+
+  writeFileSync(
+    join(dataRoot, "jds", "northstar-systems-principal-systems-engineer.md"),
+    "Lead local-first reliability engineering and mentor senior engineers.",
+    "utf8",
+  );
+  writeFileSync(
+    join(dataRoot, "interview-prep", "story-bank.md"),
+    "### Migration under load\nZero-downtime SQLite schema upgrade across 40k records.",
+    "utf8",
+  );
+  writeFileSync(
+    join(dataRoot, "config", "profile.yml"),
+    "target_roles: Principal Systems Engineer\nwork_mode: Remote\n",
+    "utf8",
+  );
+
+  return { dataRoot, engineDir, db: ws.db, ws };
+}
+
+describe("prep markdown helpers", () => {
+  it("extracts deduplicated h2/h3 TOC anchors and ignores code fences", () => {
+    const md = [
+      "# Title",
+      "## Overview",
+      "```md",
+      "## Not a heading",
+      "```",
+      "### Details",
+      "### Details",
+    ].join("\n");
+    expect(extractToc(md)).toEqual([
+      { level: 2, id: "overview", text: "Overview" },
+      { level: 3, id: "details", text: "Details" },
+      { level: 3, id: "details-2", text: "Details" },
+    ]);
+  });
+
+  it("redacts contacts and allows only http/https URLs", () => {
+    expect(redactContacts("Contact test@example.com or (555) 123-4567")).toBe(
+      "Contact [email omitted] or [phone omitted]",
+    );
+    expect(safeExternalUrl("https://example.com/job")).toBe("https://example.com/job");
+    expect(safeExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(safeExternalUrl("data:text/html,hi")).toBeNull();
+    expect(makePrepSlug("Northstar Systems", "Staff Engineer", "42")).toBe(
+      "northstar-systems-staff-engineer",
+    );
+  });
+});
+
+describe("buildPrepMarkdown", () => {
+  it("compiles all local sources and strips unsafe links and personal contacts", () => {
+    const built = buildPrepMarkdown({
+      application: {
+        id: "42",
+        num: 42,
+        company: "Northstar Systems",
+        role: "Principal Systems Engineer",
+        location: "Remote",
+        url: "javascript:alert(1)",
+        scoreText: "4.6/5",
+        statusRaw: "Interview",
+        appliedDate: "2026-12-21",
+        notes: "Email jane@example.com",
+        reportFile: null,
+        reportText: "- Strong distributed systems background",
+      },
+      interviews: [],
+      answers: [{ question: "Strengths?", topic: "Core", answer: "Reliable execution." }],
+      jdText: "Build resilient local tools.",
+      storyBankText: "Story 1",
+      profileHighlights: ["Work mode: Remote"],
+      checklist: DEFAULT_CHECKLIST,
+      customNotes: "Ask about on-call rotation.",
+      builtAtIso: "2026-12-24T12:00:00.000Z",
+    });
+
+    expect(built.markdown).toContain("# Interview Prep Pack: Northstar Systems");
+    expect(built.markdown).not.toContain("javascript:");
+    expect(built.markdown).not.toContain("jane@example.com");
+    expect(built.markdown).toContain("[email omitted]");
+    expect(built.markdown).toContain("Ask about on-call rotation.");
+    expect(built.sources).toEqual([
+      "Application tracker",
+      "Evaluation report",
+      "Profile configuration",
+      "Archived job description",
+      "Story bank",
+      "Answer bank",
+    ]);
+  });
+});
+
+describe("createPrepStore", () => {
+  it("builds, lists, backs up on rebuild, preserves notes, and patches with version checks", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    let tick = 0;
+    const store = createPrepStore({
+      db,
+      dataRoot,
+      engineDir,
+      now: () => new Date(Date.UTC(2026, 11, 24, 10, tick++, 0)),
+    });
+
+    expect(store.listSummaries()).toEqual([]);
+    expect(store.getPack("42")).toBeNull();
+
+    const built = await store.buildPack({ applicationId: "42" });
+    expect(built.ready).toBe(true);
+    expect(built.version).toBe(1);
+    expect(built.slug).toBe("northstar-systems-principal-systems-engineer");
+    expect(built.sources).toContain("Interviews schedule");
+    expect(built.sources).toContain("Archived job description");
+    expect(built.sources).toContain("Story bank");
+    expect(built.sources).toContain("Answer bank");
+    expect(existsSync(join(dataRoot, built.fileRel))).toBe(true);
+
+    const updatedChecklist = built.checklist.map((item, idx) =>
+      idx === 0 ? { ...item, done: true } : item,
+    );
+    const patched = await store.patchPack({
+      applicationId: "42",
+      expectedVersion: 1,
+      checklist: updatedChecklist,
+      customNotes: "Ask about release cadence.",
+    });
+    expect(patched.version).toBe(2);
+    expect(patched.checklist[0]?.done).toBe(true);
+    expect(patched.customNotes).toBe("Ask about release cadence.");
+
+    // Stale version conflict
+    await expect(
+      store.patchPack({
+        applicationId: "42",
+        expectedVersion: 1,
+        customNotes: "Stale write",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "version_conflict" });
+
+    // Rebuild creates a backup and preserves custom notes + checklist
+    const rebuilt = await store.buildPack({ applicationId: "42", preserveNotes: true });
+    expect(rebuilt.version).toBe(3);
+    expect(rebuilt.backupCount).toBe(1);
+    expect(rebuilt.customNotes).toBe("Ask about release cadence.");
+    expect(rebuilt.checklist[0]?.done).toBe(true);
+    expect(rebuilt.markdown).toContain("Ask about release cadence.");
+    expect(readdirSync(join(dataRoot, "data", "prep-backups")).length).toBe(1);
+
+    // Direct markdown edit also creates a backup
+    const edited = await store.patchPack({
+      applicationId: "42",
+      expectedVersion: 3,
+      markdown: "# Custom Pack\n\n## Key Points\n- Ready to roll\n",
+    });
+    expect(edited.version).toBe(4);
+    expect(edited.backupCount).toBe(2);
+    expect(readFileSync(join(dataRoot, edited.fileRel), "utf8")).toContain("Ready to roll");
+
+    const dl = store.getDownload("42");
+    expect(dl?.fileName).toBe("interview-prep-northstar-systems-principal-systems-engineer.md");
+    expect(dl?.markdown).toContain("Ready to roll");
+  });
+
+  it("discovers pre-existing workspace markdown files before any DB row exists", () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    writeFileSync(
+      join(dataRoot, "interview-prep", "northstar-systems-principal-systems-engineer.md"),
+      "# Existing Pack\n\n## Notes\n- Prepared manually\n",
+      "utf8",
+    );
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    const summaries = store.listSummaries();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]?.ready).toBe(true);
+    expect(summaries[0]?.version).toBe(0);
+    const pack = store.getPack("42");
+    expect(pack?.markdown).toContain("Prepared manually");
+  });
+
+  it("refuses writes inside engine/ and rejects symlinked prep directory", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const engineStore = createPrepStore({ db, dataRoot: engineDir, engineDir });
+    await expect(engineStore.buildPack({ applicationId: "42" })).rejects.toBeInstanceOf(
+      PrepStoreError,
+    );
+
+    if (process.platform !== "win32") {
+      rmSync(join(dataRoot, "interview-prep"), { recursive: true, force: true });
+      const outside = mkdtempSync(join(tmpdir(), "ca-prep-outside-"));
+      cleanups.push(() => rmSync(outside, { recursive: true, force: true }));
+      symlinkSync(outside, join(dataRoot, "interview-prep"));
+      const symStore = createPrepStore({ db, dataRoot, engineDir });
+      await expect(symStore.buildPack({ applicationId: "42" })).rejects.toMatchObject({
+        status: 403,
+      });
+    }
+  });
+
+  it("returns 503 when the database is closed", () => {
+    const { dataRoot, engineDir, db, ws } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    ws.close();
+    expect(() => store.listSummaries()).toThrowError(/Database is not open/);
+  });
+});
