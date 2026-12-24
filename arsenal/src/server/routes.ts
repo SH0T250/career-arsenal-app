@@ -9,6 +9,7 @@ import { learnRoutes, type LearnRoutesOptions } from "./learn-routes.ts";
 import { platformsRoutes, type PlatformsRoutesOptions } from "./platforms-routes.ts";
 import { websitesRoutes, type WebsitesRoutesOptions } from "./websites-routes.ts";
 import { targetingRoutes, type TargetingRoutesOptions } from "./targeting-routes.ts";
+import { scansRoutes, type ScansRoutesOptions } from "./scans-routes.ts";
 import { applicationsRoutes, type ApplicationsRoutesOptions } from "./applications-routes.ts";
 import { interviewsRoutes, type InterviewsRoutesOptions } from "./interviews-routes.ts";
 import { leadsRoutes, type LeadsRoutesOptions } from "./leads-routes.ts";
@@ -42,6 +43,7 @@ export interface AppRoutesOptions {
   platforms?: PlatformsRoutesOptions;
   websites?: WebsitesRoutesOptions;
   targeting?: TargetingRoutesOptions;
+  scans?: ScansRoutesOptions;
   ready?: ReadyRoutesOptions;
 }
 
@@ -170,6 +172,9 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
   }
   if (options.targeting) {
     routes.push(...targetingRoutes(options.targeting));
+  }
+  if (options.scans) {
+    routes.push(...scansRoutes(options.scans));
   }
   if (options.ready) {
     routes.push(...readyRoutes(options.ready));

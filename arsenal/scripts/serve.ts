@@ -407,6 +407,10 @@ const server = await startServer({
       engineDir: config.engineDir,
       liveHub,
     },
+    scans: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+    },
     ready: {
       db: workspaceDb.db,
       dataRoot: config.dataRoot,
