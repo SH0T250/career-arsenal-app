@@ -190,6 +190,14 @@ export function mountEditMode(doc, options = {}) {
   let busy = false;
   let dirty = false;
   let destroyed = false;
+  /**
+   * Unsaved field values keyed by form identity and field name, so a redraw
+   * caused by saving another form or by a delayed load keeps drafts.
+   * @type {Map<string, string>}
+   */
+  const draftFields = new Map();
+  /** @type {string | null} */
+  let pendingSubmitFormKey = null;
   let noticeText = "";
   /** @type {"ok" | "error" | "none"} */
   let noticeTone = "none";
@@ -454,6 +462,9 @@ export function mountEditMode(doc, options = {}) {
           ? data.error
           : null;
       const errCode = errObj && typeof errObj.code === "string" ? errObj.code : "";
+      if (res.ok || errCode === "sync_failed") {
+        if (pendingSubmitFormKey) clearFormDrafts(pendingSubmitFormKey);
+      }
       if (!res.ok && errCode === "sync_failed") {
         // The tracker file was written even though the local index refresh failed.
         dirty = false;
@@ -1002,6 +1013,61 @@ export function mountEditMode(doc, options = {}) {
     if (next instanceof HTMLElement) next.focus({ preventScroll: true });
   }
 
+  /**
+   * @param {Element | null} form
+   * @returns {string | null}
+   */
+  function formKeyOf(form) {
+    if (!(form instanceof HTMLFormElement)) return null;
+    for (const attr of Array.from(form.attributes)) {
+      if (attr.name.startsWith("data-ed-") && !attr.name.startsWith("data-ed-base-")) {
+        return attr.name + "=" + attr.value;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * @param {Element} field
+   * @returns {string | null}
+   */
+  function fieldKeyOf(field) {
+    if (
+      !(field instanceof HTMLInputElement) &&
+      !(field instanceof HTMLTextAreaElement) &&
+      !(field instanceof HTMLSelectElement)
+    ) {
+      return null;
+    }
+    if (!field.name || field.type === "hidden" || field.type === "submit") return null;
+    const fk = formKeyOf(field.form);
+    return fk ? fk + "|" + field.name : null;
+  }
+
+  /** @param {string} formKey */
+  function clearFormDrafts(formKey) {
+    for (const key of Array.from(draftFields.keys())) {
+      if (key.startsWith(formKey + "|")) draftFields.delete(key);
+    }
+  }
+
+  /** Puts unsaved drafts back into freshly rendered fields. */
+  function restoreDraftFields() {
+    if (draftFields.size === 0) return;
+    for (const field of Array.from(drawer.querySelectorAll("input, textarea, select"))) {
+      const key = fieldKeyOf(field);
+      if (!key || !draftFields.has(key)) continue;
+      const value = draftFields.get(key) ?? "";
+      if (
+        field instanceof HTMLInputElement ||
+        field instanceof HTMLTextAreaElement ||
+        field instanceof HTMLSelectElement
+      ) {
+        if (field.value !== value) field.value = value;
+      }
+    }
+  }
+
   /** @param {boolean} [force] */
   function renderDrawer(force = false) {
     if (destroyed || drawer.hidden) return;
@@ -1076,6 +1142,7 @@ export function mountEditMode(doc, options = {}) {
     foot.append(undoBtn, undoMeta);
 
     drawer.replaceChildren(head, tabs, notice, body, foot, buildResizeHandle());
+    restoreDraftFields();
     body.scrollTop = scrollTop;
     restoreDrawerFocus(savedFocus);
   }
@@ -1099,6 +1166,7 @@ export function mountEditMode(doc, options = {}) {
       });
     } else {
       dirty = false;
+      draftFields.clear();
       setNotice("", "none");
       if (drawer.contains(doc.activeElement)) {
         toggleBtn.focus({ preventScroll: true });
@@ -1266,6 +1334,7 @@ export function mountEditMode(doc, options = {}) {
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !drawer.contains(form)) return;
     e.preventDefault();
+    pendingSubmitFormKey = formKeyOf(form);
 
     if (form.dataset.edPtitle) {
       const input = form.elements.namedItem("title");
@@ -1365,6 +1434,15 @@ export function mountEditMode(doc, options = {}) {
   function onDocumentInput(e) {
     if (e.target instanceof Element && drawer.contains(e.target)) {
       dirty = true;
+      const key = fieldKeyOf(e.target);
+      if (
+        key &&
+        (e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement)
+      ) {
+        draftFields.set(key, e.target.value);
+      }
     }
   }
 
@@ -1423,6 +1501,7 @@ export function mountEditMode(doc, options = {}) {
   doc.addEventListener("click", onDocumentClick, true);
   doc.addEventListener("submit", onDocumentSubmit, true);
   doc.addEventListener("input", onDocumentInput, true);
+  doc.addEventListener("change", onDocumentInput, true);
   doc.addEventListener("keydown", onDocumentKeydown);
   window.addEventListener("resize", onWindowResize);
 
@@ -1456,6 +1535,7 @@ export function mountEditMode(doc, options = {}) {
       doc.removeEventListener("click", onDocumentClick, true);
       doc.removeEventListener("submit", onDocumentSubmit, true);
       doc.removeEventListener("input", onDocumentInput, true);
+      doc.removeEventListener("change", onDocumentInput, true);
       doc.removeEventListener("keydown", onDocumentKeydown);
       window.removeEventListener("resize", onWindowResize);
       toggleBtn.remove();

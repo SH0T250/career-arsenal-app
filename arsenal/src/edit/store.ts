@@ -107,6 +107,8 @@ interface BackupRecord {
   afterHash: string;
   committed: boolean;
   undone: boolean;
+  /** Set while an Undo restore is in progress; used only for reconciliation. */
+  undoing?: boolean;
 }
 
 type FileIdentity = {
@@ -581,6 +583,9 @@ function assertSnapshotUnchanged(
     cur = readConfinedTextStrict(dataRoot, relPath, MAX_BACKUP_BYTES);
   } catch (error) {
     if (error instanceof EditStoreError) throw error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    // Keep transient Windows sharing errors visible so the retry loop can retry.
+    if (code && TRANSIENT_FS_CODES.has(code)) throw error;
     throw new EditStoreError(500, "read_failed", "Could not recheck the file before saving.");
   }
   if (cur.existed !== expected.existed || (cur.text ?? null) !== (expected.text ?? null)) {
@@ -938,38 +943,15 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   /**
-   * Rewrites one history record through a confined exclusive temp file. Used only
-   * for small bookkeeping flags during reconciliation.
-   */
-  function rewriteHistoryRecordSync(filename: string, record: Record<string, unknown>): void {
-    const realRoot = realpathSync.native(options.dataRoot);
-    const rel = `${HISTORY_REL_DIR}/${filename}`;
-    const target = resolve(realRoot, rel);
-    if (!isWithinRoot(realRoot, target) || hasSymlinkSegment(realRoot, target)) return;
-    assertPathNotInsideEngine(target, options.engineDir);
-    const st = lstatSync(target);
-    if (st.isSymbolicLink() || !st.isFile()) return;
-    const tmp = join(
-      dirname(target),
-      `.${filename}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
-    );
-    const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-    try {
-      writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, target);
-  }
-
-  /**
-   * Repairs history after an interrupted commit or Undo marker write:
+   * Repairs history after an interrupted commit or Undo marker write. Runs only
+   * inside the serialized write queue, never on GET requests:
    * - an uncommitted edit whose target already holds its afterHash becomes committed;
-   * - a committed edit whose Undo restored the file (target no longer matches
-   *   afterHash but matches the recorded before state) becomes undone.
+   * - a record whose Undo was started (undoing: true) and whose file now matches the
+   *   recorded before state becomes undone. Records without that intent flag are
+   *   never marked undone, so a later edit that returns a file to earlier contents
+   *   cannot consume an older Undo entry.
    */
-  function reconcileHistory(): void {
+  async function reconcileHistory(): Promise<void> {
     for (const filename of listHistoryFiles(options.dataRoot)) {
       const raw = readHistoryRecordRaw(filename);
       if (!raw) continue;
@@ -984,32 +966,36 @@ export function createEditStore(options: EditStoreOptions): EditStore {
         continue;
       }
       const uncommitted = raw.committed === false;
-      const pendingUndo = raw.committed !== false && raw.undone === false;
+      const pendingUndo = raw.committed !== false && raw.undone === false && raw.undoing === true;
       if (!uncommitted && !pendingUndo) continue;
       let current: { existed: boolean; text: string | null };
       try {
-        current = readConfinedTextStrict(options.dataRoot, file, MAX_JSON_BYTES);
+        current = await readConfinedTextForWrite(options.dataRoot, file, MAX_JSON_BYTES);
       } catch {
         continue;
       }
       const currentHash = sha256(current.existed ? current.text : null);
-      try {
-        if (uncommitted) {
-          if (currentHash === afterHash) {
-            rewriteHistoryRecordSync(filename, { ...raw, committed: true });
-          }
-          continue;
-        }
-        if (currentHash === afterHash) continue;
+      let next: Record<string, unknown> | null = null;
+      if (uncommitted) {
+        if (currentHash === afterHash) next = { ...raw, committed: true };
+      } else if (currentHash !== afterHash) {
         const before = raw.before;
         const restoredMatches = raw.existed
           ? typeof before === "string" && current.existed && current.text === before
           : !current.existed;
-        if (restoredMatches) {
-          rewriteHistoryRecordSync(filename, { ...raw, undone: true });
-        }
+        if (restoredMatches) next = { ...raw, undone: true, undoing: false };
+      }
+      if (!next) continue;
+      try {
+        await writeConfinedAtomicText(
+          options.dataRoot,
+          `${HISTORY_REL_DIR}/${filename}`,
+          `${JSON.stringify(next, null, 2)}\n`,
+          options.engineDir,
+          MAX_BACKUP_BYTES,
+        );
       } catch {
-        // Leave the record as is; reconciliation retries on the next read.
+        // Leave the record as is; reconciliation retries on the next queued write.
       }
     }
   }
@@ -1051,7 +1037,6 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   function listHistory(limit = HISTORY_VISIBLE): EditHistoryItem[] {
-    reconcileHistory();
     return readHistoryRecords(limit).map(({ record }) => ({
       id: record.id,
       at: record.at,
@@ -1062,7 +1047,6 @@ export function createEditStore(options: EditStoreOptions): EditStore {
   }
 
   function getState(): EditStateData {
-    reconcileHistory();
     const layoutRaw = readConfinedJsonSafe(options.dataRoot, LAYOUT_REL_PATH);
     const layout = compactWarroomLayout(resolveWarroomLayout(layoutRaw));
     const followupsRaw = readConfinedJsonSafe(options.dataRoot, FOLLOWUPS_REL_PATH);
@@ -1101,7 +1085,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
     if (!ALLOWED_EDIT_FILES.has(relPath)) {
       throw new EditStoreError(400, "invalid_path", "That file cannot be edited here.");
     }
-    reconcileHistory();
+    await reconcileHistory();
 
     const prev = await readConfinedTextForWrite(options.dataRoot, relPath, MAX_JSON_BYTES);
     let parsedCurrent: unknown = null;
@@ -1240,7 +1224,7 @@ export function createEditStore(options: EditStoreOptions): EditStore {
 
     undoLast(expectedId?: string) {
       return enqueue(async () => {
-        reconcileHistory();
+        await reconcileHistory();
         const target = findLatestUndoable();
         if (!target) {
           throw new EditStoreError(400, "nothing_to_undo", "Nothing left to undo.");
@@ -1273,22 +1257,49 @@ export function createEditStore(options: EditStoreOptions): EditStore {
         }
 
         // Mark undone after restoring target; if restoring succeeds we immediately persist undone=true.
+        // Record the Undo intent first so an interrupted marker write can be
+        // reconciled without guessing from file contents.
+        await writeConfinedAtomicText(
+          options.dataRoot,
+          `${HISTORY_REL_DIR}/${filename}`,
+          `${JSON.stringify({ ...record, undoing: true }, null, 2)}\n`,
+          options.engineDir,
+          MAX_BACKUP_BYTES,
+        );
+
         // Restore only if the file still matches the snapshot verified above.
-        if (record.existed && record.before !== null) {
-          await writeConfinedAtomicText(
-            options.dataRoot,
-            record.file,
-            record.before,
-            options.engineDir,
-            MAX_JSON_BYTES,
-            current,
-          );
-        } else {
-          await unlinkConfinedFile(options.dataRoot, record.file, options.engineDir, current);
+        try {
+          if (record.existed && record.before !== null) {
+            await writeConfinedAtomicText(
+              options.dataRoot,
+              record.file,
+              record.before,
+              options.engineDir,
+              MAX_JSON_BYTES,
+              current,
+            );
+          } else {
+            await unlinkConfinedFile(options.dataRoot, record.file, options.engineDir, current);
+          }
+        } catch (error) {
+          // The restore did not happen; drop the intent flag so it cannot be
+          // reconciled later if the file returns to its earlier contents.
+          try {
+            await writeConfinedAtomicText(
+              options.dataRoot,
+              `${HISTORY_REL_DIR}/${filename}`,
+              `${JSON.stringify({ ...record, undoing: false }, null, 2)}\n`,
+              options.engineDir,
+              MAX_BACKUP_BYTES,
+            );
+          } catch {
+            // ignore
+          }
+          throw error;
         }
         // The restore is live; if marking it undone fails, reads mark it undone
         // once the file matches the restored contents.
-        const updated: BackupRecord = { ...record, undone: true };
+        const updated: BackupRecord = { ...record, undone: true, undoing: false };
         try {
           await writeConfinedAtomicText(
             options.dataRoot,

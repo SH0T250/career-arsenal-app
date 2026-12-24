@@ -256,6 +256,36 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 
+  test("saving one form keeps unsaved drafts in other forms", async ({ page }) => {
+    const srv = await startDemoEditServer();
+    try {
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(srv.url + "/#overview");
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.getByTestId("edit-mode-toggle").click();
+      await page.getByTestId("edit-tab-tools").click();
+      const nodeNote = page.locator('form[data-ed-tool="node"] textarea[name="note"]');
+      await expect(nodeNote).toBeVisible();
+      await nodeNote.fill("Unsaved draft note");
+
+      const dbForm = page.locator('form[data-ed-tool="database"]');
+      await dbForm.locator('textarea[name="note"]').fill("Saved database note");
+      await dbForm.getByRole("button", { name: "Save note" }).click();
+      await expect(page.getByTestId("edit-notice")).toContainText(
+        'Updated note on tool "database"',
+      );
+
+      await expect(page.locator('form[data-ed-tool="node"] textarea[name="note"]')).toHaveValue(
+        "Unsaved draft note",
+      );
+      await expect(page.locator('form[data-ed-tool="database"] textarea[name="note"]')).toHaveValue(
+        "Saved database note",
+      );
+    } finally {
+      await srv.close();
+    }
+  });
+
   test("mobile 390px viewport opens drawer cleanly with zero horizontal overflow", async ({
     page,
   }) => {

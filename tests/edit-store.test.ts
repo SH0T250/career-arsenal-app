@@ -302,10 +302,57 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
     rec.committed = false;
     writeFileSync(join(dir, name!), JSON.stringify(rec), "utf8");
 
-    expect(store.getState().history.length).toBe(1);
+    // Reads stay read-only; Undo reconciles inside the write queue first.
+    expect(store.getState().history.length).toBe(0);
     const undone = await store.undoLast();
     expect(undone.file).toBe(TOOLS_PREFS_REL_PATH);
     expect(existsSync(join(root, TOOLS_PREFS_REL_PATH))).toBe(false);
+  });
+
+  it("keeps the Undo chain intact when a later edit returns a file to earlier contents", async () => {
+    const root = makeTempWorkspace();
+    let tick = 0;
+    const store = createEditStore({
+      dataRoot: root,
+      now: () => new Date(Date.UTC(2026, 11, 24, 10, 0, ++tick)),
+    });
+    await store.editLayout({ op: "panel-hidden", id: "kpis", hidden: true });
+    const l0 = readFileSync(join(root, LAYOUT_REL_PATH), "utf8");
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: false });
+    expect(readFileSync(join(root, LAYOUT_REL_PATH), "utf8")).toBe(l0);
+
+    const history = store.getState().history;
+    expect(history.length).toBe(3);
+    expect(history.every((h) => !h.undone)).toBe(true);
+
+    await store.undoLast();
+    await store.undoLast();
+    expect(readFileSync(join(root, LAYOUT_REL_PATH), "utf8")).toBe(l0);
+    await store.undoLast();
+    expect(existsSync(join(root, LAYOUT_REL_PATH))).toBe(false);
+    expect(store.listHistory().every((h) => h.undone)).toBe(true);
+  });
+
+  it("does not rewrite history while reading state", async () => {
+    const root = makeTempWorkspace();
+    const store = createEditStore({ dataRoot: root });
+    await store.editTool({ op: "note", id: "node", note: "Checked" });
+    const dir = join(root, HISTORY_REL_DIR);
+    const [name] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    const path = join(dir, name!);
+    const rec = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    rec.committed = false;
+    const raw = JSON.stringify(rec);
+    writeFileSync(path, raw, "utf8");
+
+    store.getState();
+    store.listHistory();
+    expect(readFileSync(path, "utf8")).toBe(raw);
+
+    // The next queued write promotes the record because the target holds the edit.
+    await store.editFollowup({ id: "3", date: "2026-12-30" });
+    expect((JSON.parse(readFileSync(path, "utf8")) as { committed: boolean }).committed).toBe(true);
   });
 
   it("serializes concurrent edits without losing updates", async () => {
