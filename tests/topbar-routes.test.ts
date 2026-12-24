@@ -238,6 +238,15 @@ describe("topbar API routes", () => {
     const badParam = await fetch(`${server.url}/api/search?extra=1`);
     expect(badParam.status).toBe(400);
 
+    // Balanced bucket merging: limit=3 returns applications, interviews, and leads fairly
+    const balancedRes = await fetch(`${server.url}/api/search?q=o&limit=3`);
+    expect(balancedRes.status).toBe(200);
+    const balancedBody = (await balancedRes.json()) as {
+      items: { kind: string }[];
+    };
+    expect(balancedBody.items.length).toBeLessThanOrEqual(3);
+    expect(new Set(balancedBody.items.map((i) => i.kind)).size).toBe(3);
+
     const badLimit = await fetch(`${server.url}/api/search?q=test&limit=99`);
     expect(badLimit.status).toBe(400);
 

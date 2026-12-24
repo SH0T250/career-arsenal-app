@@ -3,7 +3,7 @@
 /**
  * Top bar header controls:
  * - Ready to Send pill link with live pending count
- * - Header profile switcher (All, Career, Gigs, Coord + AI) wired to global search filtering
+ * - Header profile switcher (loaded from config/search-profiles.yml) wired to global search filtering
  * - Quiet status cluster (Date, Last Scan link, Interviews link, Live chip)
  * - Global FTS5 search with '/' and Ctrl/Cmd+K shortcuts and keyboard-navigable popover
  * - Single Accent disclosure button with 6-accent popover synced to localStorage and Settings
@@ -241,6 +241,7 @@ export function mountTopbar(doc, options) {
   function buildAccentPopover() {
     accentPopover.replaceChildren();
     const heading = doc.createElement("p");
+    heading.id = "accent-popover-title";
     heading.className = "accent-popover-title";
     heading.textContent = "Accent color";
     accentPopover.append(heading);
@@ -713,9 +714,11 @@ export function mountTopbar(doc, options) {
         }
         renderProfileButtons();
         if (focusInside) {
-          const activeBtn = profileSwitcher.querySelector(
-            `button[data-profile="${activeProfile}"]`,
-          );
+          const escaped =
+            typeof CSS !== "undefined" && typeof CSS.escape === "function"
+              ? CSS.escape(activeProfile)
+              : activeProfile.replace(/"/g, '\\"');
+          const activeBtn = profileSwitcher.querySelector(`button[data-profile="${escaped}"]`);
           if (activeBtn instanceof HTMLButtonElement) activeBtn.focus();
         }
       }

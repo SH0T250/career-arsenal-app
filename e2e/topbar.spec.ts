@@ -263,12 +263,14 @@ test("global search uses prefix FTS5, cancels on Escape, supports keyboard nav, 
     const input = page.locator("#global-search-input");
     await expect(input).toBeFocused();
 
-    // Delayed response must stay hidden if dismissed with Escape before it resolves
+    // In-flight response must be aborted and stay hidden if dismissed with Escape
     await page.route("**/api/search*", async (route) => {
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 300));
       await route.continue();
     });
+    const reqPromise = page.waitForRequest("**/api/search*");
     await input.fill("North");
+    await reqPromise;
     await page.keyboard.press("Escape");
     await page.waitForTimeout(450);
     const popover = page.locator("#global-search-results");

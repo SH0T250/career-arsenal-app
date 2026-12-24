@@ -130,13 +130,20 @@
                 class="accent-trigger"
                 id="accent-trigger"
                 type="button"
+                aria-haspopup="dialog"
                 aria-expanded="false"
                 aria-controls="accent-popover"
                 aria-label="Accent color"
               >
                 <span class="accent-trigger-dot" aria-hidden="true"></span>
               </button>
-              <div class="accent-popover" id="accent-popover" hidden></div>
+              <div
+                class="accent-popover"
+                id="accent-popover"
+                role="dialog"
+                aria-labelledby="accent-popover-title"
+                hidden
+              ></div>
             </div>
             <button class="refresh-button" id="refresh-button" type="button" aria-label="Refresh">
               <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">

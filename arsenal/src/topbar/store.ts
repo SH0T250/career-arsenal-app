@@ -88,6 +88,27 @@ async function resolveTopbarProfiles(dataRoot: string | undefined): Promise<Topb
   return [...byId.values()];
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+}
+
+function matchesKeywordRule(haystack: string, rawKeyword: string): boolean {
+  const trimmed = rawKeyword.trim();
+  if (!trimmed) return false;
+  const isWord = /^word:/i.test(trimmed);
+  const isStem = /^stem:/i.test(trimmed);
+  const clean = trimmed
+    .replace(/^(?:word|stem):/i, "")
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  const wholeWord = isWord || (!isStem && clean.length <= 3 && /^[a-z0-9]+$/i.test(clean));
+  if (wholeWord) {
+    return new RegExp(`(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`, "i").test(haystack);
+  }
+  return haystack.includes(clean);
+}
+
 function matchesProfile(
   profileId: string,
   rulesById: Map<string, ProfileRule>,
@@ -96,36 +117,17 @@ function matchesProfile(
   if (profileId === DEFAULT_PROFILE_ID) return true;
   const hayRole = fields.role.toLowerCase();
   const hayCompany = fields.company.toLowerCase();
-  const hayAll = `${hayCompany} ${hayRole} ${fields.notes.toLowerCase()}`;
 
   const rule = rulesById.get(profileId);
   if (rule) {
     for (const ex of rule.title_exclude) {
-      const clean = ex
-        .replace(/^(?:word|stem):/i, "")
-        .trim()
-        .toLowerCase();
-      if (clean && hayRole.includes(clean)) return false;
+      if (matchesKeywordRule(hayRole, ex)) return false;
     }
-    const includeRole = rule.title_keywords
-      .map((k) =>
-        k
-          .replace(/^(?:word|stem):/i, "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean);
-    const includeCompany = rule.company_keywords
-      .map((k) =>
-        k
-          .replace(/^(?:word|stem):/i, "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean);
+    const includeRole = rule.title_keywords.map((k) => k.trim()).filter(Boolean);
+    const includeCompany = rule.company_keywords.map((k) => k.trim()).filter(Boolean);
     if (includeRole.length > 0 || includeCompany.length > 0) {
-      const roleHit = includeRole.some((k) => hayAll.includes(k));
-      const companyHit = includeCompany.some((k) => hayCompany.includes(k));
+      const roleHit = includeRole.some((k) => matchesKeywordRule(hayRole, k));
+      const companyHit = includeCompany.some((k) => matchesKeywordRule(hayCompany, k));
       return roleHit || companyHit;
     }
   }
