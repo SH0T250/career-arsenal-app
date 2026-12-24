@@ -48,11 +48,51 @@
  */
 
 /**
+ * @typedef {object} StudyBlockRecord
+ * @property {string} id
+ * @property {number} version
+ * @property {string} title
+ * @property {number[]} days
+ * @property {string} startTime
+ * @property {string} endTime
+ * @property {number} durationMinutes
+ * @property {string | null} startDate
+ * @property {string | null} calendarUrl
+ * @property {string} notes
+ * @property {boolean} enabled
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ */
+
+/**
+ * @typedef {object} CalendarStudyOccurrence
+ * @property {string} blockId
+ * @property {string} title
+ * @property {string} startTime
+ * @property {string} endTime
+ * @property {number} durationMinutes
+ * @property {string | null} calendarUrl
+ */
+
+/**
+ * @typedef {object} StudyBlockFormValues
+ * @property {string} title
+ * @property {number[]} days
+ * @property {string} startTime
+ * @property {string} durationMinutes
+ * @property {string} startDate
+ * @property {string} calendarUrl
+ * @property {string} notes
+ * @property {boolean} enabled
+ */
+
+/**
  * @typedef {object} CalendarDay
  * @property {string} date
  * @property {boolean} isToday
  * @property {InterviewRecord[]} interviews
  * @property {FollowUpItem[]} followUps
+ * @property {CalendarStudyOccurrence[]} studyBlocks
  */
 
 /**
@@ -62,6 +102,8 @@
  * @property {InterviewRecord | null} nextInterview
  * @property {number} awaitingOutcomeCount
  * @property {number} followUpDueCount
+ * @property {number} studyMinutesTwoWeeks
+ * @property {number} activeStudyBlockCount
  */
 
 /**
@@ -74,6 +116,7 @@
  * @property {FollowUpItem[]} followUps
  * @property {InterviewRecord[]} past
  * @property {InterviewRecord[]} interviews
+ * @property {StudyBlockRecord[]} studyBlocks
  * @property {LinkedApplicationSummary[]} applications
  */
 
@@ -101,6 +144,17 @@ export const OUTCOME_OPTIONS = Object.freeze([
   Object.freeze({ id: "passed", label: "Passed" }),
   Object.freeze({ id: "rejected", label: "Rejected" }),
   Object.freeze({ id: "cancelled", label: "Cancelled" }),
+]);
+
+/** @type {readonly Readonly<{ id: number; short: string; label: string }>[]} */
+export const WEEKDAY_OPTIONS = Object.freeze([
+  Object.freeze({ id: 0, short: "Sun", label: "Sunday" }),
+  Object.freeze({ id: 1, short: "Mon", label: "Monday" }),
+  Object.freeze({ id: 2, short: "Tue", label: "Tuesday" }),
+  Object.freeze({ id: 3, short: "Wed", label: "Wednesday" }),
+  Object.freeze({ id: 4, short: "Thu", label: "Thursday" }),
+  Object.freeze({ id: 5, short: "Fri", label: "Friday" }),
+  Object.freeze({ id: 6, short: "Sat", label: "Saturday" }),
 ]);
 
 /** @type {readonly string[]} */
@@ -295,6 +349,92 @@ function parseFollowUpItem(raw) {
 
 /**
  * @param {unknown} raw
+ * @returns {StudyBlockRecord | null}
+ */
+export function parseStudyBlockRecord(raw) {
+  if (!isRecord(raw)) return null;
+  if (
+    typeof raw.id !== "string" ||
+    typeof raw.version !== "number" ||
+    !Number.isInteger(raw.version) ||
+    raw.version < 1 ||
+    typeof raw.title !== "string" ||
+    !Array.isArray(raw.days) ||
+    typeof raw.startTime !== "string" ||
+    !TIME_RE.test(raw.startTime) ||
+    typeof raw.endTime !== "string" ||
+    !TIME_RE.test(raw.endTime) ||
+    typeof raw.durationMinutes !== "number" ||
+    !Number.isInteger(raw.durationMinutes) ||
+    raw.durationMinutes < 15 ||
+    raw.durationMinutes > 480 ||
+    typeof raw.notes !== "string" ||
+    typeof raw.enabled !== "boolean" ||
+    typeof raw.createdAt !== "string" ||
+    typeof raw.updatedAt !== "string"
+  ) {
+    return null;
+  }
+  /** @type {number[]} */
+  const days = [];
+  for (const d of raw.days) {
+    if (typeof d !== "number" || !Number.isInteger(d) || d < 0 || d > 6) return null;
+    if (!days.includes(d)) days.push(d);
+  }
+  days.sort((a, b) => a - b);
+  const startDate =
+    raw.startDate === null
+      ? null
+      : typeof raw.startDate === "string" && isValidCalendarDate(raw.startDate)
+        ? raw.startDate
+        : null;
+  return {
+    id: raw.id,
+    version: raw.version,
+    title: raw.title,
+    days,
+    startTime: raw.startTime,
+    endTime: raw.endTime,
+    durationMinutes: raw.durationMinutes,
+    startDate,
+    calendarUrl: safeHttpsUrl(raw.calendarUrl),
+    notes: raw.notes,
+    enabled: raw.enabled,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {CalendarStudyOccurrence | null}
+ */
+function parseCalendarStudyOccurrence(raw) {
+  if (!isRecord(raw)) return null;
+  if (
+    typeof raw.blockId !== "string" ||
+    typeof raw.title !== "string" ||
+    typeof raw.startTime !== "string" ||
+    !TIME_RE.test(raw.startTime) ||
+    typeof raw.endTime !== "string" ||
+    !TIME_RE.test(raw.endTime) ||
+    typeof raw.durationMinutes !== "number" ||
+    !Number.isInteger(raw.durationMinutes)
+  ) {
+    return null;
+  }
+  return {
+    blockId: raw.blockId,
+    title: raw.title,
+    startTime: raw.startTime,
+    endTime: raw.endTime,
+    durationMinutes: raw.durationMinutes,
+    calendarUrl: safeHttpsUrl(raw.calendarUrl),
+  };
+}
+
+/**
+ * @param {unknown} raw
  * @returns {CalendarDay | null}
  */
 function parseCalendarDay(raw) {
@@ -304,7 +444,8 @@ function parseCalendarDay(raw) {
     !isValidCalendarDate(raw.date) ||
     typeof raw.isToday !== "boolean" ||
     !Array.isArray(raw.interviews) ||
-    !Array.isArray(raw.followUps)
+    !Array.isArray(raw.followUps) ||
+    !Array.isArray(raw.studyBlocks)
   ) {
     return null;
   }
@@ -322,11 +463,19 @@ function parseCalendarDay(raw) {
     if (parsed === null) return null;
     followUps.push(parsed);
   }
+  /** @type {CalendarStudyOccurrence[]} */
+  const studyBlocks = [];
+  for (const item of raw.studyBlocks) {
+    const parsed = parseCalendarStudyOccurrence(item);
+    if (parsed === null) return null;
+    studyBlocks.push(parsed);
+  }
   return {
     date: raw.date,
     isToday: raw.isToday,
     interviews,
     followUps,
+    studyBlocks,
   };
 }
 
@@ -339,12 +488,21 @@ export function parseInterviewsPayload(raw) {
   if (!isRecord(raw) || raw.ok !== true) return null;
   if (typeof raw.today !== "string" || !isValidCalendarDate(raw.today)) return null;
   if (!isRecord(raw.summary)) return null;
-  const { upcomingCount, nextSevenDaysCount, awaitingOutcomeCount, followUpDueCount } = raw.summary;
+  const {
+    upcomingCount,
+    nextSevenDaysCount,
+    awaitingOutcomeCount,
+    followUpDueCount,
+    studyMinutesTwoWeeks,
+    activeStudyBlockCount,
+  } = raw.summary;
   if (
     typeof upcomingCount !== "number" ||
     typeof nextSevenDaysCount !== "number" ||
     typeof awaitingOutcomeCount !== "number" ||
-    typeof followUpDueCount !== "number"
+    typeof followUpDueCount !== "number" ||
+    typeof studyMinutesTwoWeeks !== "number" ||
+    typeof activeStudyBlockCount !== "number"
   ) {
     return null;
   }
@@ -358,6 +516,7 @@ export function parseInterviewsPayload(raw) {
     !Array.isArray(raw.followUps) ||
     !Array.isArray(raw.past) ||
     !Array.isArray(raw.interviews) ||
+    !Array.isArray(raw.studyBlocks) ||
     !Array.isArray(raw.applications)
   ) {
     return null;
@@ -403,6 +562,14 @@ export function parseInterviewsPayload(raw) {
     interviews.push(parsed);
   }
 
+  /** @type {StudyBlockRecord[]} */
+  const studyBlocks = [];
+  for (const entry of raw.studyBlocks) {
+    const parsed = parseStudyBlockRecord(entry);
+    if (parsed === null) return null;
+    studyBlocks.push(parsed);
+  }
+
   /** @type {LinkedApplicationSummary[]} */
   const applications = [];
   for (const entry of raw.applications) {
@@ -420,12 +587,15 @@ export function parseInterviewsPayload(raw) {
       nextInterview,
       awaitingOutcomeCount,
       followUpDueCount,
+      studyMinutesTwoWeeks,
+      activeStudyBlockCount,
     },
     calendarDays,
     upcoming,
     followUps,
     past,
     interviews,
+    studyBlocks,
     applications,
   };
 }
@@ -597,6 +767,133 @@ export function validateInterviewForm(form) {
       outcome: form.outcome,
       followUpDate: followUpDate || null,
       notes,
+    },
+  };
+}
+
+/**
+ * Formats a sorted array of weekday indices (0=Sun..6=Sat) into a concise label.
+ * @param {readonly number[]} days
+ * @returns {string}
+ */
+export function formatStudyDays(days) {
+  const unique = [...new Set(days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort(
+    (a, b) => a - b,
+  );
+  if (unique.length === 0) return "No days";
+  if (unique.length === 7) return "Every day";
+  if (
+    unique.length === 5 &&
+    unique[0] === 1 &&
+    unique[1] === 2 &&
+    unique[2] === 3 &&
+    unique[3] === 4 &&
+    unique[4] === 5
+  ) {
+    return "Weekdays";
+  }
+  if (unique.length === 2 && unique[0] === 0 && unique[1] === 6) {
+    return "Weekends";
+  }
+  return unique.map((d) => WEEKDAY_NAMES[d] ?? "").join(", ");
+}
+
+/**
+ * Formats a start/end 24-hour HH:MM pair as "7:00 PM - 8:30 PM".
+ * @param {string} startTime
+ * @param {string} endTime
+ * @returns {string}
+ */
+export function formatTimeRange(startTime, endTime) {
+  return `${formatTimeLabel(startTime)} - ${formatTimeLabel(endTime)}`;
+}
+
+/**
+ * Formats total study minutes into a compact hour string ("0 hr", "1.5 hr", "12 hr").
+ * @param {number} totalMinutes
+ * @returns {string}
+ */
+export function formatStudyHours(totalMinutes) {
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return "0 hr";
+  const hours = Math.round((totalMinutes / 60) * 10) / 10;
+  return Number.isInteger(hours) ? `${hours} hr` : `${hours.toFixed(1)} hr`;
+}
+
+/**
+ * Client-side study block form validation mirroring server Zod rules.
+ * @param {StudyBlockFormValues} form
+ * @returns {{ ok: true; payload: Record<string, unknown> } | { ok: false; message: string }}
+ */
+export function validateStudyBlockForm(form) {
+  const title = form.title.trim();
+  if (!title) return { ok: false, message: "Title is required." };
+  if (title.length > 120) {
+    return { ok: false, message: "Title must be at most 120 characters." };
+  }
+
+  const days = [...new Set(form.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort(
+    (a, b) => a - b,
+  );
+  if (days.length === 0) {
+    return { ok: false, message: "Select at least one day of the week." };
+  }
+
+  const startTime = form.startTime.trim();
+  if (!TIME_RE.test(startTime)) {
+    return { ok: false, message: "Start time must use 24-hour HH:MM format." };
+  }
+
+  const rawDuration = form.durationMinutes.trim();
+  const durationMinutes = Number(rawDuration);
+  if (
+    rawDuration === "" ||
+    !Number.isInteger(durationMinutes) ||
+    durationMinutes < 15 ||
+    durationMinutes > 480
+  ) {
+    return { ok: false, message: "Duration must be a whole number between 15 and 480 minutes." };
+  }
+
+  const [hStr, mStr] = startTime.split(":");
+  const startMinutes = Number(hStr) * 60 + Number(mStr);
+  if (startMinutes + durationMinutes > 23 * 60 + 59) {
+    return { ok: false, message: "Study block must finish by 23:59 on the same day." };
+  }
+
+  const startDate = form.startDate.trim();
+  if (startDate !== "" && !isValidCalendarDate(startDate)) {
+    return { ok: false, message: "Start date must be a valid calendar date (YYYY-MM-DD)." };
+  }
+
+  const rawCalendarUrl = form.calendarUrl.trim();
+  /** @type {string | null} */
+  let calendarUrl = null;
+  if (rawCalendarUrl !== "") {
+    calendarUrl = safeHttpsUrl(rawCalendarUrl);
+    if (calendarUrl === null) {
+      return {
+        ok: false,
+        message: "Calendar link must be a valid https URL with no credentials (max 2048 chars).",
+      };
+    }
+  }
+
+  const notes = form.notes.replace(/\r\n?/g, "\n").trimEnd();
+  if (notes.length > 1000) {
+    return { ok: false, message: "Notes must be at most 1000 characters." };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      title,
+      days,
+      startTime,
+      durationMinutes,
+      startDate: startDate || null,
+      calendarUrl,
+      notes,
+      enabled: Boolean(form.enabled),
     },
   };
 }

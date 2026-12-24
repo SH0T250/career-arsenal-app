@@ -12,6 +12,17 @@ import {
   listInterviews,
   updateInterview,
 } from "../interviews/store.ts";
+import {
+  studyBlockCreateSchema,
+  studyBlockDeleteSchema,
+  studyBlockUpdateSchema,
+} from "../interviews/study-schema.ts";
+import {
+  createStudyBlock,
+  deleteStudyBlock,
+  listStudyBlocks,
+  updateStudyBlock,
+} from "../interviews/study-store.ts";
 import { HttpError, readJson, sendJson, type Route } from "./app.ts";
 import { parseQueryRecord } from "./applications-routes.ts";
 import type { LiveHub } from "./events.ts";
@@ -160,10 +171,117 @@ export function interviewsRoutes(options: InterviewsRoutesOptions): Route[] {
     }
   };
 
+  const getStudyBlocksHandler = (req: IncomingMessage, res: ServerResponse): void => {
+    res.setHeader("Cache-Control", "no-store");
+    assertNoQuery(req);
+    ensureOpen(options.db);
+    const studyBlocks = listStudyBlocks(options.db);
+    sendJson(res, 200, { ok: true, studyBlocks });
+  };
+
+  const postStudyBlockHandler = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    assertSameSiteFetch(req);
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_INTERVIEW_BODY_BYTES);
+    const parsed = studyBlockCreateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(
+        400,
+        "bad_body",
+        parsed.error.issues[0]?.message ?? "Invalid study block payload.",
+      );
+    }
+    ensureOpen(options.db);
+    try {
+      const studyBlock = createStudyBlock(
+        options.db,
+        parsed.data,
+        options.now ? { now: options.now } : {},
+      );
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 201, { ok: true, studyBlock });
+    } catch (error) {
+      rethrowStoreError(error);
+    }
+  };
+
+  const patchStudyBlockHandler = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    assertSameSiteFetch(req);
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_INTERVIEW_BODY_BYTES);
+    const parsed = studyBlockUpdateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(
+        400,
+        "bad_body",
+        parsed.error.issues[0]?.message ?? "Invalid study block update payload.",
+      );
+    }
+    ensureOpen(options.db);
+    try {
+      const studyBlock = updateStudyBlock(
+        options.db,
+        parsed.data,
+        options.now ? { now: options.now } : {},
+      );
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, { ok: true, studyBlock });
+    } catch (error) {
+      rethrowStoreError(error);
+    }
+  };
+
+  const deleteStudyBlockHandler = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    assertSameSiteFetch(req);
+    if (!isJsonContentType(req.headers["content-type"])) {
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
+    }
+    assertNoQuery(req);
+    const rawBody = await readJson(req, MAX_INTERVIEW_BODY_BYTES);
+    const parsed = studyBlockDeleteSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(
+        400,
+        "bad_body",
+        parsed.error.issues[0]?.message ?? "Invalid study block delete payload.",
+      );
+    }
+    ensureOpen(options.db);
+    try {
+      const result = deleteStudyBlock(options.db, parsed.data);
+      options.liveHub?.broadcastRefresh();
+      sendJson(res, 200, { ok: true, deletedId: result.deletedId });
+    } catch (error) {
+      rethrowStoreError(error);
+    }
+  };
+
   return [
     { method: "GET", path: "/api/interviews", handler: getHandler },
     { method: "POST", path: "/api/interviews", handler: postHandler },
     { method: "PATCH", path: "/api/interviews", handler: patchHandler },
     { method: "DELETE", path: "/api/interviews", handler: deleteHandler },
+    { method: "GET", path: "/api/interviews/study-blocks", handler: getStudyBlocksHandler },
+    { method: "POST", path: "/api/interviews/study-blocks", handler: postStudyBlockHandler },
+    { method: "PATCH", path: "/api/interviews/study-blocks", handler: patchStudyBlockHandler },
+    { method: "DELETE", path: "/api/interviews/study-blocks", handler: deleteStudyBlockHandler },
   ];
 }
