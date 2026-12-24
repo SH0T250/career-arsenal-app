@@ -3,6 +3,8 @@ import type { Database } from "../db/database.ts";
 import { addCalendarDays, formatLocalDate, listInterviews } from "../interviews/store.ts";
 import { isValidScannedAt } from "../mail/schema.ts";
 import { getMailMeta } from "../mail/store.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { getReadyPayload } from "../ready/store.ts";
 import { parseZonedIsoTimestamp, readLatestScanRun } from "../scans/store.ts";
 
@@ -162,6 +164,18 @@ function dayOf(value: string | null | undefined): string | null {
   return m?.[1] ?? null;
 }
 
+/** True when data/ready-queue.json exists but cannot be read as a JSON object. */
+function readyQueueUnreadable(dataRoot: string): boolean {
+  const file = join(dataRoot, "data", "ready-queue.json");
+  if (!existsSync(file)) return false;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return parsed === null || typeof parsed !== "object" || Array.isArray(parsed);
+  } catch {
+    return true;
+  }
+}
+
 export function buildOverviewPulse(
   db: Database,
   apps: readonly SparkAppInput[],
@@ -239,6 +253,9 @@ export function buildOverviewPulse(
   } catch {
     readyUnavailable = true;
   }
+  if (!readyUnavailable && options.dataRoot && readyQueueUnreadable(options.dataRoot)) {
+    readyUnavailable = true;
+  }
   const readyNeedsLook = readyCounts.pending > 0 || readyCounts.incompleteApproved > 0;
   const readyState: LightState = readyUnavailable
     ? "stale"
@@ -254,7 +271,9 @@ export function buildOverviewPulse(
   const tomorrow = addCalendarDays(today, 1);
   const upcomingList = (interviews?.upcoming ?? []).filter((i) => isRealDay(i.interviewDate));
   const soonList = upcomingList.filter((i) => i.interviewDate <= soonEnd);
-  const followUps = (interviews?.followUps ?? []).filter((f) => isRealDay(f.dueDate));
+  const followUps = (interviews?.followUps ?? []).filter(
+    (f) => isRealDay(f.dueDate) && isRealDay(f.interview.interviewDate),
+  );
   const followUpsOverdue = followUps.filter((f) => f.overdue).length;
   const followUpsDueToday = followUps.filter((f) => !f.overdue && f.dueDate <= today).length;
   const nextInterview = upcomingList[0] ?? null;
@@ -308,13 +327,13 @@ export function buildOverviewPulse(
   );
   for (const row of interviewRows) {
     const raw = row.interview_date.trim();
-    const day = dayOf(raw);
-    if (
-      day !== null &&
-      isRealDay(day) &&
-      (raw === day || raw.startsWith(day + "T") || raw.startsWith(day + " "))
+    if (isRealDay(raw)) {
+      bump(interviewSeries, raw);
+    } else if (
+      (raw.includes("T") || raw.includes(" ")) &&
+      (isValidScannedAt(raw) || Number.isFinite(parseZonedIsoTimestamp(raw)))
     ) {
-      bump(interviewSeries, day);
+      bump(interviewSeries, dayOf(raw));
     }
   }
 

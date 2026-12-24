@@ -292,14 +292,29 @@ describe("overview pulse: round 3 regressions", () => {
   it("ignores interviews with impossible dates when counting and choosing the next one", () => {
     const db = memoryDb();
     addInterview(db, "Paper Lantern Studio", "2026-12-26");
+    addInterview(db, "Northwind Labs", "2026-12-20", { outcome: "passed" });
     db.prepare(
-      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-date', 1, NULL, 'Bad Date Co', 'Demo Role', 'Screen', '2026-02-30', NULL, 30, 'Video', NULL, NULL, 'scheduled', NULL, '', ?, ?)",
+      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-date', 1, NULL, 'Bad Date Co', 'Demo Role', 'Screen', '2027-02-30', NULL, 30, 'Video', NULL, NULL, 'scheduled', '2026-12-20', '', ?, ?)",
+    ).run(NOW.toISOString(), NOW.toISOString());
+    db.prepare(
+      "INSERT INTO main.interviews (id, version, application_id, company, role, round, interview_date, interview_time, duration_minutes, location, calendar_url, meeting_url, outcome, follow_up_date, notes, created_at, updated_at) VALUES ('bad-time', 1, NULL, 'Bad Time Co', 'Demo Role', 'Screen', '2026-12-24T25:00:00Z', NULL, 30, 'Video', NULL, NULL, 'passed', NULL, '', ?, ?)",
     ).run(NOW.toISOString(), NOW.toISOString());
     const pulse = buildOverviewPulse(db, [], { now });
     expect(overviewPulseSchema.parse(pulse)).toEqual(pulse);
     expect(pulse.interviews.upcoming).toBe(1);
     expect(pulse.interviews.next?.company).toBe("Paper Lantern Studio");
     expect(pulse.interviews.next?.date).toBe("2026-12-26");
+    expect(pulse.interviews.followUpsOverdue).toBe(0);
+    expect(pulse.sparks.interviews.reduce((sum, n) => sum + n, 0)).toBe(1);
+  });
+
+  it("asks for a check when the Ready queue file exists but cannot be read", () => {
+    const db = memoryDb();
+    const dir = tempDir("arsenal-pulse-badqueue-");
+    mkdirSync(join(dir, "data"), { recursive: true });
+    writeFileSync(join(dir, "data", "ready-queue.json"), "{ not json");
+    const pulse = buildOverviewPulse(db, [], { now, dataRoot: dir });
+    expect(pulse.ready.state).toBe("stale");
   });
 });
 
