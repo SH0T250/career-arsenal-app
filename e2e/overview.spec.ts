@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { createActionQueueItem } from "../arsenal/src/action-queue/store.ts";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
@@ -569,4 +570,201 @@ test.describe("Overview parity Part 1", () => {
       },
     );
   }
+});
+
+test.describe("Overview parity Part 2 (OV5-OV12)", () => {
+  async function startFullOverviewServer(): Promise<TestWorkspaceServer> {
+    const base = mkdtempSync(join(tmpdir(), "arsenal-e2e-ovp2-"));
+    const dataRoot = join(base, "workspace");
+    cpSync(demoDir, dataRoot, { recursive: true });
+    writeFileSync(
+      join(dataRoot, "data", "career-costs.json"),
+      JSON.stringify(
+        {
+          updated: "2026-12-20",
+          items: [
+            {
+              service: "Job Board Pro",
+              plan: "Monthly",
+              amount: 29,
+              tax: 0,
+              cycle: "monthly",
+              category: "tools",
+              status: "active",
+              next_charge: "2026-12-28",
+              next_charge_kind: "stated",
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
+    const liveHub = createLiveHub();
+    syncApplications(wsDb.db, { dataRoot, engineDir });
+    createActionQueueItem(wsDb.db, {
+      title: "Send thank-you note to Paper Lantern Studio",
+      detail: "After screening call",
+      addedDate: "2026-12-24",
+      by: "user",
+      link: "#interviews",
+      autoRule: "",
+    });
+
+    const server = await startServer({
+      port: 0,
+      staticDir,
+      routes: appRoutes(repoRoot, {
+        liveHub,
+        actionQueue: { db: wsDb.db, liveHub },
+        applications: { db: wsDb.db, dataRoot },
+        ready: { db: wsDb.db, dataRoot, liveHub },
+        profile: { dataRoot, engineDir },
+        tools: { dataRoot, repoRoot, engineDir, db: wsDb.db, liveHub },
+        getStatus: () => ({
+          ok: true,
+          live: !liveHub.closed,
+          dbReady: wsDb.db.isOpen,
+          watchedCount: 1,
+          lastChangeAt: liveHub.lastChangeAt,
+        }),
+      }),
+      onBeforeClose: () => {
+        liveHub.close();
+      },
+      onAfterClose: () => {
+        wsDb.close();
+      },
+    });
+
+    return {
+      url: server.url,
+      dataRoot,
+      close: async () => {
+        await server.close();
+        rmSync(base, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("renders OV5-OV12 panels, interactive week selector, resume modal, and Tools Recheck All under strict CSP", async ({
+    page,
+  }) => {
+    const srv = await startFullOverviewServer();
+    try {
+      const seen = watchPage(page);
+      await page.addInitScript(() => {
+        (window as unknown as { __cspViolations: string[] }).__cspViolations = [];
+        document.addEventListener("securitypolicyviolation", (e) => {
+          (window as unknown as { __cspViolations: string[] }).__cspViolations.push(
+            e.violatedDirective,
+          );
+        });
+      });
+
+      await page.goto(srv.url);
+      await expect(page.getByTestId("overview-flow")).toBeVisible();
+      await expect(page.getByTestId("overview-weekly")).toBeVisible();
+      await expect(page.getByTestId("overview-insights")).toBeVisible();
+      await expect(page.getByTestId("overview-board")).toBeVisible();
+      await expect(page.getByTestId("overview-next-actions")).toBeVisible();
+      await expect(page.getByTestId("overview-costs")).toBeVisible();
+      await expect(page.getByTestId("overview-resume")).toBeVisible();
+      await expect(page.getByTestId("overview-tools")).toBeVisible();
+
+      await expect(page.getByTestId("overview-costs")).toContainText("Job Board Pro");
+      await expect(page.getByTestId("overview-costs")).toContainText("$29.00");
+
+      // OV5 summary pills list score tiers and outcomes as readable text
+      const flowSummary = page.getByTestId("overview-flow").locator(".ov-flow-summary");
+      await expect(flowSummary.locator(".ov-flow-pill-tier").first()).toBeVisible();
+      await expect(flowSummary.locator("[data-outcome]").first()).toBeVisible();
+
+      const week0 = page.getByTestId("overview-week-0");
+      await week0.click();
+      await expect(week0).toHaveAttribute("aria-pressed", "true");
+
+      const readBtn = page.getByTestId("overview-resume-read");
+      await readBtn.click();
+      const modal = page.getByTestId("overview-resume-modal");
+      await expect(modal).toBeVisible();
+      await expect(modal).toContainText("Quinn Hale");
+      await page.keyboard.press("Escape");
+      await expect(modal).toHaveCount(0);
+      await expect(readBtn).toBeFocused();
+
+      // OV12 shows real open Action Queue item ahead of pipeline actions
+      await expect(page.getByTestId("overview-next-actions")).toContainText(
+        "Send thank-you note to Paper Lantern Studio",
+      );
+
+      // OV10 Recheck all preserves keyboard focus and refreshes timestamps
+      const recheckBtn = page.getByTestId("overview-tools-recheck");
+      await recheckBtn.focus();
+      await recheckBtn.click();
+      await expect(recheckBtn).toHaveText("Recheck All", { timeout: 15_000 });
+      await expect(recheckBtn).toBeFocused();
+      await expect(page.getByTestId("overview-tools")).toContainText("Checked");
+
+      // Clicking a Next Actions application detail link routes to #applications/<id>
+      const evalLink = page.getByTestId("overview-next-next-evaluate-3").locator("a");
+      await evalLink.click();
+      await expect(page).toHaveURL(/#applications\/3$/);
+
+      // Verify only the expected Overview sections render with zero console/CSP errors.
+
+      expect(seen.consoleErrors).toEqual([]);
+      expect(seen.pageErrors).toEqual([]);
+      const violations = await page.evaluate(
+        () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+      );
+      expect(violations).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("has zero horizontal overflow across desktop, tablet, mobile, and 320px at 200% text", async ({
+    page,
+  }) => {
+    const srv = await startFullOverviewServer();
+    try {
+      const cases = [
+        { width: 1440, height: 900, textScale: 1 },
+        { width: 768, height: 1024, textScale: 1 },
+        { width: 390, height: 844, textScale: 1 },
+        { width: 320, height: 640, textScale: 2 },
+      ];
+      for (const vp of cases) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        if (vp.textScale > 1) {
+          await page.addInitScript(() => {
+            document.addEventListener("DOMContentLoaded", () => {
+              document.documentElement.style.fontSize = "200%";
+            });
+          });
+        }
+        await page.goto(srv.url);
+        await expect(page.getByTestId("overview-tools")).toBeVisible();
+        const flowLabel = page.getByTestId("overview-flow").locator(".ov-flow-lbl").first();
+        if (vp.width <= 480) {
+          await expect(flowLabel).toBeHidden();
+          await expect(
+            page.getByTestId("overview-flow").locator(".ov-flow-pill-tier").first(),
+          ).toBeVisible();
+        } else {
+          await expect(flowLabel).toBeVisible();
+        }
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow, "overflow at " + vp.width + "x" + vp.height).toBeLessThanOrEqual(1);
+      }
+    } finally {
+      await srv.close();
+    }
+  });
 });

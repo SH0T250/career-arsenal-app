@@ -18,11 +18,21 @@ import {
   buildAlertChips,
   buildStatusLights,
   buildWelcomeLine,
+  computeFlowLayout,
   formatActivityTransition,
   formatKpiScore,
+  formatRelativeChecked,
+  formatShortDay,
+  formatUsd,
+  formatWeekRange,
   isValidOverviewResponse,
+  mergeNextActions,
   sparklineBars,
   sparklineSummary,
+  summarizeCareerCosts,
+  summarizeMasterResume,
+  summarizeToolsForOverview,
+  weeklyScaleStep,
 } from "../overview-model.js";
 import { hashFor, hashForApplication } from "../router.js";
 import {
@@ -36,6 +46,14 @@ import {
 /** @typedef {import("../overview-model.js").OverviewResponse} OverviewResponse */
 /** @typedef {import("../overview-model.js").OverviewStatusBucket} OverviewStatusBucket */
 /** @typedef {import("../overview-model.js").OverviewPulse} OverviewPulse */
+/** @typedef {import("../overview-model.js").OverviewFlow} OverviewFlow */
+/** @typedef {import("../overview-model.js").OverviewWeekly} OverviewWeekly */
+/** @typedef {import("../overview-model.js").OverviewInsight} OverviewInsight */
+/** @typedef {import("../overview-model.js").OverviewBoard} OverviewBoard */
+/** @typedef {import("../overview-model.js").OverviewNextAction} OverviewNextAction */
+/** @typedef {import("../overview-model.js").OverviewCostsSummary} OverviewCostsSummary */
+/** @typedef {import("../overview-model.js").OverviewResumeSummary} OverviewResumeSummary */
+/** @typedef {import("../overview-model.js").OverviewToolsSummary} OverviewToolsSummary */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -564,6 +582,1056 @@ function buildActivitySection(doc, activity) {
 }
 
 /**
+ * OV5: Pipeline flow (score tier -> current outcome for sent applications).
+ * Pure SVG geometry + accessible summary list. Zero inline styles.
+ *
+ * @param {Document} doc
+ * @param {OverviewFlow} flow
+ * @returns {HTMLElement}
+ */
+function buildFlowSection(doc, flow) {
+  const card = el(doc, "section", "ov-panel ov-flow-panel");
+  card.setAttribute("aria-labelledby", "ov-flow-heading");
+  card.setAttribute("data-testid", "overview-flow");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Pipeline Flow");
+  title.id = "ov-flow-heading";
+  const sub = el(
+    doc,
+    "p",
+    "ov-panel-sub",
+    "Sent applications grouped by score tier and where they stand today.",
+  );
+  titleWrap.append(title, sub);
+  const countBadge = el(doc, "span", "ov-panel-count", String(flow.total));
+  countBadge.setAttribute(
+    "aria-label",
+    flow.total === 1 ? "1 sent application" : `${flow.total} sent applications`,
+  );
+  head.append(titleWrap, countBadge);
+  card.append(head);
+
+  if (flow.total === 0 || flow.tiers.length === 0 || flow.outcomes.length === 0) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-empty",
+        "No sent applications yet. Pipeline flow fills in after your first submission.",
+      ),
+    );
+    return card;
+  }
+
+  const FLOW_H = 220;
+  const layout = computeFlowLayout(flow, FLOW_H, 10, 32);
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ov-flow-svg");
+  svg.setAttribute("viewBox", `0 0 600 ${FLOW_H}`);
+  svg.setAttribute("role", "img");
+  const tierSummary = flow.tiers.map((t) => `${t.label}: ${t.count}`).join(", ");
+  const outSummary = flow.outcomes.map((o) => `${o.label}: ${o.count}`).join(", ");
+  svg.setAttribute("aria-label", `Pipeline flow. By fit: ${tierSummary}. Outcomes: ${outSummary}.`);
+
+  // Ribbons
+  for (const r of layout.ribbons) {
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("class", `ov-flow-ribbon ov-flow-tier-${r.from}`);
+    path.setAttribute("d", r.d);
+    const titleNode = doc.createElementNS(SVG_NS, "title");
+    titleNode.textContent = `${r.fromLabel} to ${r.toLabel}: ${r.count}`;
+    path.append(titleNode);
+    svg.append(path);
+  }
+
+  // Left tier nodes
+  for (const node of layout.leftNodes) {
+    const g = doc.createElementNS(SVG_NS, "g");
+    g.setAttribute("class", `ov-flow-node ov-flow-node-left ov-flow-tier-${node.id}`);
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("class", "ov-flow-box");
+    rect.setAttribute("x", "0");
+    rect.setAttribute("y", node.y.toFixed(1));
+    rect.setAttribute("width", "150");
+    rect.setAttribute("height", node.h.toFixed(1));
+    rect.setAttribute("rx", "8");
+
+    const bar = doc.createElementNS(SVG_NS, "rect");
+    bar.setAttribute("class", "ov-flow-bar");
+    bar.setAttribute("x", "146");
+    bar.setAttribute("y", node.y.toFixed(1));
+    bar.setAttribute("width", "4");
+    bar.setAttribute("height", node.h.toFixed(1));
+    bar.setAttribute("rx", "2");
+
+    const pct = doc.createElementNS(SVG_NS, "text");
+    pct.setAttribute("class", "ov-flow-val");
+    pct.setAttribute("x", "12");
+    pct.setAttribute("y", (node.y + Math.min(20, node.h * 0.52)).toFixed(1));
+    pct.textContent = `${node.share}%`;
+
+    const lbl = doc.createElementNS(SVG_NS, "text");
+    lbl.setAttribute("class", "ov-flow-lbl");
+    lbl.setAttribute("x", node.h < 42 ? "50" : "12");
+    lbl.setAttribute("y", (node.y + (node.h < 42 ? Math.min(20, node.h * 0.52) : 36)).toFixed(1));
+    lbl.textContent = node.label;
+
+    g.append(rect, bar, pct, lbl);
+    svg.append(g);
+  }
+
+  // Right outcome nodes
+  for (const node of layout.rightNodes) {
+    const g = doc.createElementNS(SVG_NS, "g");
+    g.setAttribute("class", `ov-flow-node ov-flow-node-right ov-flow-out-${node.id}`);
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("class", "ov-flow-box");
+    rect.setAttribute("x", "450");
+    rect.setAttribute("y", node.y.toFixed(1));
+    rect.setAttribute("width", "150");
+    rect.setAttribute("height", node.h.toFixed(1));
+    rect.setAttribute("rx", "8");
+
+    const bar = doc.createElementNS(SVG_NS, "rect");
+    bar.setAttribute("class", "ov-flow-bar");
+    bar.setAttribute("x", "450");
+    bar.setAttribute("y", node.y.toFixed(1));
+    bar.setAttribute("width", "4");
+    bar.setAttribute("height", node.h.toFixed(1));
+    bar.setAttribute("rx", "2");
+
+    const val = doc.createElementNS(SVG_NS, "text");
+    val.setAttribute("class", "ov-flow-val");
+    val.setAttribute("x", "464");
+    val.setAttribute("y", (node.y + Math.min(20, node.h * 0.52)).toFixed(1));
+    val.textContent = String(node.count);
+
+    const lbl = doc.createElementNS(SVG_NS, "text");
+    lbl.setAttribute("class", "ov-flow-lbl");
+    lbl.setAttribute("x", node.h < 42 ? "498" : "464");
+    lbl.setAttribute("y", (node.y + (node.h < 42 ? Math.min(20, node.h * 0.52) : 36)).toFixed(1));
+    lbl.textContent = node.label;
+
+    g.append(rect, bar, val, lbl);
+    svg.append(g);
+  }
+
+  const wrap = el(doc, "div", "ov-flow-wrap");
+  wrap.append(svg);
+  card.append(wrap);
+
+  // Readable summary pills (real list) for score tiers and outcomes. They stay legible on
+  // phones and grow with the 200% text setting, unlike the fixed-size SVG labels.
+  const legend = el(doc, "ul", "ov-flow-summary");
+  legend.setAttribute("aria-label", "Pipeline Flow Summary");
+  for (const tier of flow.tiers) {
+    const li = el(doc, "li", "ov-flow-pill ov-flow-pill-tier");
+    li.setAttribute("data-tier", tier.id);
+    const dot = el(doc, "span", "ov-flow-pill-dot");
+    dot.setAttribute("aria-hidden", "true");
+    li.append(
+      dot,
+      el(doc, "span", "ov-flow-pill-label", tier.label),
+      el(doc, "span", "ov-flow-pill-count", `${tier.count} (${tier.share}%)`),
+    );
+    legend.append(li);
+  }
+  for (const out of flow.outcomes) {
+    const li = el(doc, "li", "ov-flow-pill");
+    li.setAttribute("data-outcome", out.id);
+    li.append(
+      el(doc, "span", "ov-flow-pill-label", out.label),
+      el(doc, "span", "ov-flow-pill-count", `${out.count} (${out.share}%)`),
+    );
+    legend.append(li);
+  }
+  card.append(legend);
+  // Tier-to-outcome counts as readable text, so the ribbon details are not tooltip-only.
+  if (flow.links.length > 0) {
+    const tierLabels = new Map(flow.tiers.map((tier) => [tier.id, tier.label]));
+    const outcomeLabels = new Map(flow.outcomes.map((out) => [out.id, out.label]));
+    const paths = el(doc, "ul", "ov-flow-paths");
+    paths.setAttribute("aria-label", "Pipeline Flow Paths");
+    paths.setAttribute("data-testid", "overview-flow-paths");
+    for (const link of flow.links) {
+      const li = el(doc, "li", "ov-flow-path");
+      li.append(
+        el(
+          doc,
+          "span",
+          "ov-flow-path-label",
+          `${tierLabels.get(link.from) ?? link.from} to ${outcomeLabels.get(link.to) ?? link.to}`,
+        ),
+        el(doc, "span", "ov-flow-path-count", String(link.count)),
+      );
+      paths.append(li);
+    }
+    card.append(paths);
+  }
+  return card;
+}
+
+/**
+ * OV6: Applications per week (8 Monday-to-Sunday weeks with interactive readout).
+ * Pure SVG bars + keyboard-accessible week selector buttons. Zero inline styles.
+ *
+ * @param {Document} doc
+ * @param {OverviewWeekly} weekly
+ * @param {string | null} selectedWeekFrom
+ * @param {(from: string) => void} onSelectWeek
+ * @returns {HTMLElement}
+ */
+function buildWeeklySection(doc, weekly, selectedWeekFrom, onSelectWeek) {
+  const card = el(doc, "section", "ov-panel ov-weekly-panel");
+  card.setAttribute("aria-labelledby", "ov-weekly-heading");
+  card.setAttribute("data-testid", "overview-weekly");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Applications per Week");
+  title.id = "ov-weekly-heading";
+  const legend = el(doc, "div", "ov-weekly-legend");
+  const sentChip = el(doc, "span", "ov-weekly-legend-item");
+  sentChip.append(el(doc, "span", "ov-legend-dot ov-legend-sent"), doc.createTextNode("Sent"));
+  const replyChip = el(doc, "span", "ov-weekly-legend-item");
+  replyChip.append(
+    el(doc, "span", "ov-legend-dot ov-legend-reply"),
+    doc.createTextNode("First Replies"),
+  );
+  legend.append(sentChip, replyChip);
+  titleWrap.append(title, legend);
+  head.append(titleWrap);
+  card.append(head);
+
+  if (weekly.hotIndex === null && weekly.maxSeries === 0) {
+    card.append(el(doc, "p", "ov-panel-empty", "No applications sent in the last eight weeks."));
+    return card;
+  }
+
+  const matchedIdx =
+    selectedWeekFrom !== null ? weekly.weeks.findIndex((w) => w.from === selectedWeekFrom) : -1;
+  const activeIdx = matchedIdx >= 0 ? matchedIdx : (weekly.hotIndex ?? weekly.weeks.length - 1);
+  const activeWeek = weekly.weeks[activeIdx];
+  const isCurrentWeek = activeIdx === weekly.weeks.length - 1;
+
+  const readout = el(doc, "div", "ov-weekly-readout");
+  readout.setAttribute("aria-live", "polite");
+  readout.setAttribute("data-testid", "overview-weekly-readout");
+  if (activeWeek) {
+    const rangeLabel = `${formatWeekRange(activeWeek.from, activeWeek.to)}${isCurrentWeek ? " (This week)" : ""}`;
+    const repliesText = activeWeek.replies === 1 ? "1 reply" : `${activeWeek.replies} replies`;
+    const ivText =
+      activeWeek.interviews === 1 ? "1 interview" : `${activeWeek.interviews} interviews`;
+    readout.append(
+      el(doc, "span", "ov-weekly-range", rangeLabel),
+      el(doc, "strong", "ov-weekly-total", `${activeWeek.applied} sent`),
+      el(doc, "span", "ov-weekly-sub", `${repliesText}, ${ivText}`),
+    );
+  }
+  card.append(readout);
+
+  const step = weeklyScaleStep(weekly.maxSeries);
+  const top = step * 4;
+  const chartW = 520;
+  const chartH = 148;
+  const padL = 32;
+  const padR = 8;
+  const padT = 10;
+  const padB = 22;
+  const plotW = chartW - padL - padR;
+  const plotH = chartH - padT - padB;
+  const colW = plotW / weekly.weeks.length;
+
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ov-weekly-svg");
+  svg.setAttribute("viewBox", `0 0 ${chartW} ${chartH}`);
+  svg.setAttribute("aria-hidden", "true");
+
+  // Horizontal gridlines and y-axis labels
+  for (let k = 0; k <= 4; k += 1) {
+    const y = padT + plotH - (plotH * k) / 4;
+    const line = doc.createElementNS(SVG_NS, "line");
+    line.setAttribute("class", "ov-weekly-gridline");
+    line.setAttribute("x1", String(padL));
+    line.setAttribute("x2", String(chartW - padR));
+    line.setAttribute("y1", y.toFixed(1));
+    line.setAttribute("y2", y.toFixed(1));
+    svg.append(line);
+
+    const tick = doc.createElementNS(SVG_NS, "text");
+    tick.setAttribute("class", "ov-weekly-tick");
+    tick.setAttribute("x", String(padL - 6));
+    tick.setAttribute("y", (y + 3.5).toFixed(1));
+    tick.textContent = String(step * k);
+    svg.append(tick);
+  }
+
+  for (let i = 0; i < weekly.weeks.length; i += 1) {
+    const w = weekly.weeks[i];
+    if (!w) continue;
+    const cx = padL + colW * i + colW / 2;
+    const barW = Math.min(28, colW * 0.48);
+    const barH = w.applied > 0 ? Math.max(4, (plotH * w.applied) / top) : 2;
+    const barY = padT + plotH - barH;
+
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute(
+      "class",
+      `ov-weekly-bar${i === activeIdx ? " is-active" : ""}${w.applied === 0 ? " is-zero" : ""}`,
+    );
+    rect.setAttribute("x", (cx - barW / 2).toFixed(1));
+    rect.setAttribute("y", barY.toFixed(1));
+    rect.setAttribute("width", barW.toFixed(1));
+    rect.setAttribute("height", barH.toFixed(1));
+    rect.setAttribute("rx", "4");
+    svg.append(rect);
+
+    if (w.replies > 0) {
+      const ry = padT + plotH - Math.max(4, (plotH * w.replies) / top);
+      const dot = doc.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("class", "ov-weekly-reply-dot");
+      dot.setAttribute("cx", cx.toFixed(1));
+      dot.setAttribute("cy", ry.toFixed(1));
+      dot.setAttribute("r", "4");
+      svg.append(dot);
+    }
+
+    const lbl = doc.createElementNS(SVG_NS, "text");
+    lbl.setAttribute("class", `ov-weekly-xlabel${i === activeIdx ? " is-active" : ""}`);
+    lbl.setAttribute("x", cx.toFixed(1));
+    lbl.setAttribute("y", String(chartH - 5));
+    lbl.textContent = formatShortDay(w.from);
+    svg.append(lbl);
+  }
+
+  const chartWrap = el(doc, "div", "ov-weekly-chart");
+  chartWrap.append(svg);
+  card.append(chartWrap);
+
+  // Interactive week selector buttons for mouse and keyboard access
+  const selector = el(doc, "div", "ov-weekly-tabs");
+  selector.setAttribute("role", "group");
+  selector.setAttribute("aria-label", "Select week");
+  for (let i = 0; i < weekly.weeks.length; i += 1) {
+    const w = weekly.weeks[i];
+    if (!w) continue;
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "ov-weekly-tab";
+    btn.setAttribute("aria-pressed", i === activeIdx ? "true" : "false");
+    btn.setAttribute("data-testid", `overview-week-${i}`);
+    btn.setAttribute("data-ov-link", `week-${i}`);
+    const label = formatShortDay(w.from) || w.from;
+    btn.setAttribute(
+      "aria-label",
+      `Week of ${label}: ${w.applied} sent, ${w.replies} replies, ${w.interviews} interviews`,
+    );
+    btn.textContent = label;
+    btn.addEventListener("click", () => onSelectWeek(w.from));
+    selector.append(btn);
+  }
+  card.append(selector);
+  return card;
+}
+
+/**
+ * OV7: Insights (up to 3 plain-language, data-backed cards).
+ *
+ * @param {Document} doc
+ * @param {OverviewInsight[]} insights
+ * @returns {HTMLElement}
+ */
+function buildInsightsSection(doc, insights) {
+  const card = el(doc, "section", "ov-panel ov-insights-panel");
+  card.setAttribute("aria-labelledby", "ov-insights-heading");
+  card.setAttribute("data-testid", "overview-insights");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Insights");
+  title.id = "ov-insights-heading";
+  const sub = el(
+    doc,
+    "p",
+    "ov-panel-sub",
+    "Counted from your tracker, status log, and workspace activity.",
+  );
+  titleWrap.append(title, sub);
+  if (insights.length > 0) {
+    const badge = el(doc, "span", "ov-panel-count", String(insights.length));
+    badge.setAttribute(
+      "aria-label",
+      insights.length === 1 ? "1 insight" : `${insights.length} insights`,
+    );
+    head.append(titleWrap, badge);
+  } else {
+    head.append(titleWrap);
+  }
+  card.append(head);
+
+  if (insights.length === 0) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-empty",
+        "Nothing stands out right now. Insights appear here as your pipeline moves.",
+      ),
+    );
+    return card;
+  }
+
+  const grid = el(doc, "div", "ov-insights-grid");
+  for (const ins of insights) {
+    const art = el(doc, "article", "ov-insight-card");
+    art.setAttribute("data-tone", ins.tone);
+    art.setAttribute("data-testid", `overview-insight-${ins.id}`);
+
+    const tag = el(doc, "span", "ov-insight-tag", ins.tag);
+    const h3 = el(doc, "h3", "ov-insight-title", ins.title);
+    const body = el(doc, "p", "ov-insight-body", ins.body);
+    const cta = doc.createElement("a");
+    cta.className = "ov-inline-link ov-insight-cta";
+    cta.href = ins.href;
+    cta.setAttribute("data-ov-link", `insight-${ins.id}`);
+    cta.textContent = ins.cta;
+
+    art.append(tag, h3, body, cta);
+    grid.append(art);
+  }
+  card.append(grid);
+  return card;
+}
+
+/**
+ * OV11: Pipeline board (5 active progression columns + closed count footer).
+ *
+ * @param {Document} doc
+ * @param {OverviewBoard} board
+ * @returns {HTMLElement}
+ */
+function buildPipelineBoardSection(doc, board) {
+  const card = el(doc, "section", "ov-panel ov-board-panel");
+  card.setAttribute("aria-labelledby", "ov-board-heading");
+  card.setAttribute("data-testid", "overview-board");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Pipeline Board");
+  title.id = "ov-board-heading";
+  const sub = el(
+    doc,
+    "p",
+    "ov-panel-sub",
+    "Active roles across each stage from evaluation to offer.",
+  );
+  titleWrap.append(title, sub);
+  const metaBadge = el(doc, "span", "ov-panel-count", `${board.activeCount} active`);
+  head.append(titleWrap, metaBadge);
+  card.append(head);
+
+  const columnsWrap = el(doc, "div", "ov-board-columns");
+  for (const col of board.columns) {
+    const colEl = el(doc, "div", "ov-board-col");
+    colEl.setAttribute("data-stage", col.id);
+    colEl.setAttribute("data-testid", `overview-board-col-${col.id}`);
+
+    const colHead = el(doc, "div", "ov-board-col-head");
+    colHead.append(
+      el(doc, "h3", "ov-board-col-title", col.label),
+      el(doc, "span", "ov-board-col-count", String(col.count)),
+    );
+    colEl.append(colHead);
+
+    if (col.items.length === 0) {
+      colEl.append(el(doc, "p", "ov-board-empty", "None"));
+    } else {
+      const list = el(doc, "ul", "ov-board-list");
+      for (const item of col.items) {
+        const li = el(doc, "li", "ov-board-item");
+        const link = doc.createElement("a");
+        link.className = "ov-board-card";
+        link.href = hashForApplication(item.id);
+        link.setAttribute("data-ov-link", `board-${item.id}`);
+
+        const top = el(doc, "div", "ov-board-card-top");
+        top.append(el(doc, "span", "ov-board-company", item.company || `Role #${item.num}`));
+        if (item.score !== null) {
+          const scoreEl = el(doc, "span", "ov-board-score", item.score.toFixed(1));
+          scoreEl.setAttribute("data-grade", scoreGrade(item.score, item.scoreText).tier);
+          top.append(scoreEl);
+        }
+        const roleEl = el(doc, "span", "ov-board-role", item.role || "Role details");
+        link.append(top, roleEl);
+        li.append(link);
+        list.append(li);
+      }
+      colEl.append(list);
+      if (col.overflowCount > 0) {
+        const more = doc.createElement("a");
+        more.className = "ov-board-more";
+        more.href = hashFor("applications");
+        more.textContent = `+${col.overflowCount} more`;
+        colEl.append(more);
+      }
+    }
+    columnsWrap.append(colEl);
+  }
+  card.append(columnsWrap);
+
+  const footer = el(doc, "div", "ov-panel-footer ov-board-footer");
+  footer.append(
+    el(
+      doc,
+      "span",
+      "ov-board-closed-note",
+      board.closedCount === 1
+        ? "1 closed role archived"
+        : `${board.closedCount} closed roles archived`,
+    ),
+  );
+  const browseLink = doc.createElement("a");
+  browseLink.className = "ov-inline-link";
+  browseLink.href = hashFor("applications");
+  browseLink.setAttribute("data-ov-link", "board-all");
+  browseLink.textContent = "Open Applications";
+  footer.append(browseLink);
+  card.append(footer);
+  return card;
+}
+
+/**
+ * OV12: Next actions (open Action Queue items merged with pipeline next steps).
+ *
+ * @param {Document} doc
+ * @param {OverviewNextAction[]} actions
+ * @param {string | null} [queueError]
+ * @returns {HTMLElement}
+ */
+function buildNextActionsSection(doc, actions, queueError = null) {
+  const card = el(doc, "section", "ov-panel ov-next-panel");
+  card.setAttribute("aria-labelledby", "ov-next-heading");
+  card.setAttribute("data-testid", "overview-next-actions");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const title = el(doc, "h2", "ov-panel-title", "Next Actions");
+  title.id = "ov-next-heading";
+  const countBadge = el(doc, "span", "ov-panel-count", String(actions.length));
+  countBadge.setAttribute(
+    "aria-label",
+    actions.length === 1 ? "1 next action" : `${actions.length} next actions`,
+  );
+  head.append(title, countBadge);
+  card.append(head);
+
+  if (queueError) {
+    const note = el(doc, "p", "ov-next-error", queueError);
+    note.setAttribute("role", "status");
+    note.setAttribute("data-testid", "overview-next-queue-error");
+    card.append(note);
+  }
+
+  if (actions.length === 0) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-empty",
+        queueError
+          ? "Pipeline next steps will show here once they apply."
+          : "All caught up. No immediate next actions waiting on you.",
+      ),
+    );
+    return card;
+  }
+
+  const list = el(doc, "ul", "ov-next-list");
+  for (const item of actions) {
+    const li = el(doc, "li", "ov-next-item");
+    li.setAttribute("data-testid", `overview-next-${item.id}`);
+
+    /** @type {HTMLAnchorElement | HTMLButtonElement} */
+    let link;
+    if (item.href) {
+      const anchor = doc.createElement("a");
+      anchor.href = item.href;
+      if (/^https:\/\//i.test(item.href)) {
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      }
+      link = anchor;
+    } else {
+      // No usable destination: jump to the Action Queue panel on this page.
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => {
+        const queue = doc.getElementById("action-queue");
+        if (!(queue instanceof HTMLElement) || queue.hidden) return;
+        queue.scrollIntoView({ block: "start" });
+        const queueHeading = queue.querySelector("h2");
+        if (queueHeading instanceof HTMLElement) {
+          queueHeading.tabIndex = -1;
+          queueHeading.focus({ preventScroll: true });
+        }
+      });
+      link = button;
+    }
+    link.className = "ov-next-link";
+    link.setAttribute("data-ov-link", `next-${item.id}`);
+
+    const main = el(doc, "div", "ov-next-main");
+    main.append(el(doc, "span", "ov-next-title", item.title));
+    if (item.detail) {
+      main.append(el(doc, "span", "ov-next-detail", item.detail));
+    }
+
+    const badge = el(doc, "span", "ov-next-badge", item.badge);
+    badge.setAttribute("data-tone", item.tone);
+
+    link.append(main, badge);
+    li.append(link);
+    list.append(li);
+  }
+  card.append(list);
+  return card;
+}
+
+/**
+ * OV8: Monthly costs card (reuses GET /api/ready careerCosts).
+ *
+ * @param {Document} doc
+ * @param {OverviewCostsSummary} costs
+ * @param {string | null} costsError
+ * @returns {HTMLElement}
+ */
+function buildCostsSection(doc, costs, costsError) {
+  const card = el(doc, "section", "ov-panel ov-costs-panel");
+  card.setAttribute("aria-labelledby", "ov-costs-heading");
+  card.setAttribute("data-testid", "overview-costs");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Monthly Costs");
+  title.id = "ov-costs-heading";
+  const sub = el(doc, "p", "ov-panel-sub", costs.subtitle);
+  titleWrap.append(title, sub);
+  const manageLink = doc.createElement("a");
+  manageLink.className = "ov-btn-link";
+  manageLink.href = hashFor("ready");
+  manageLink.setAttribute("data-ov-link", "costs-manage");
+  manageLink.textContent = "Ready to Send";
+  head.append(titleWrap, manageLink);
+  card.append(head);
+
+  if (costsError) {
+    card.append(el(doc, "p", "ov-tools-error", costsError));
+    return card;
+  }
+  if (!costs.available || costs.items.length === 0) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-empty",
+        "No recurring costs listed yet. Add job search tools in Ready to Send to track monthly spend.",
+      ),
+    );
+    return card;
+  }
+
+  const totalRow = el(doc, "div", "ov-costs-total");
+  totalRow.append(
+    el(doc, "strong", "ov-costs-amount", formatUsd(costs.monthlyEquivalent)),
+    el(doc, "span", "ov-costs-unit", "per month equivalent"),
+  );
+  card.append(totalRow);
+
+  const list = el(doc, "ul", "ov-costs-list");
+  for (const item of costs.items.slice(0, 6)) {
+    const li = el(doc, "li", "ov-costs-item");
+    if (item.soonest) li.setAttribute("data-soonest", "true");
+
+    const left = el(doc, "div", "ov-costs-name");
+    left.append(el(doc, "span", "ov-costs-service", item.service));
+    if (item.plan) {
+      left.append(el(doc, "span", "ov-costs-plan", item.plan));
+    }
+
+    const right = el(doc, "div", "ov-costs-meta");
+    const cycleSuffix = item.cycle === "annual" ? "/yr" : "/mo";
+    right.append(el(doc, "span", "ov-costs-price", `${formatUsd(item.amount)}${cycleSuffix}`));
+    const chargeLabel = item.nextCharge
+      ? `Next ${formatShortDay(item.nextCharge) || item.nextCharge}`
+      : "No set date";
+    right.append(el(doc, "span", "ov-costs-next", chargeLabel));
+
+    li.append(left, right);
+    list.append(li);
+  }
+  card.append(list);
+
+  if (costs.updated) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-footnote",
+        `Updated ${formatShortDay(costs.updated) || costs.updated}.`,
+      ),
+    );
+  }
+  return card;
+}
+
+/**
+ * OV9: Master resume card (reuses GET /api/profile cv) with accessible reader modal.
+ *
+ * @param {Document} doc
+ * @param {OverviewResumeSummary} resume
+ * @param {string | null} resumeError
+ * @param {() => void} onOpenReader
+ * @returns {HTMLElement}
+ */
+function buildMasterResumeSection(doc, resume, resumeError, onOpenReader) {
+  const card = el(doc, "section", "ov-panel ov-resume-panel");
+  card.setAttribute("aria-labelledby", "ov-resume-heading");
+  card.setAttribute("data-testid", "overview-resume");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Master Resume");
+  title.id = "ov-resume-heading";
+  const sub = el(
+    doc,
+    "p",
+    "ov-panel-sub",
+    "Base resume used to build tailored applications and cover letters.",
+  );
+  titleWrap.append(title, sub);
+  head.append(titleWrap);
+  card.append(head);
+
+  if (resumeError) {
+    card.append(el(doc, "p", "ov-tools-error", resumeError));
+    return card;
+  }
+  if (resume.available && resume.present && !resume.readable) {
+    card.append(
+      el(doc, "p", "ov-tools-error", resume.readError || "Could not read master resume (cv.md)."),
+    );
+    return card;
+  }
+  if (!resume.available || !resume.present) {
+    card.append(
+      el(doc, "p", "ov-panel-empty", "No master resume (cv.md) found in this workspace yet."),
+    );
+    const foot = el(doc, "div", "ov-resume-actions");
+    const openProfile = doc.createElement("a");
+    openProfile.className = "ov-btn-link";
+    openProfile.href = hashFor("profile");
+    openProfile.setAttribute("data-ov-link", "resume-profile");
+    openProfile.textContent = "Open Profile";
+    foot.append(openProfile);
+    card.append(foot);
+    return card;
+  }
+
+  const stats = el(doc, "div", "ov-resume-stats");
+  /** @param {string} val @param {string} label */
+  const statItem = (val, label) => {
+    const box = el(doc, "div", "ov-resume-stat");
+    box.append(
+      el(doc, "strong", "ov-resume-stat-val", val),
+      el(doc, "span", "ov-resume-stat-lbl", label),
+    );
+    return box;
+  };
+  stats.append(
+    statItem(String(resume.sectionCount), resume.sectionCount === 1 ? "Section" : "Sections"),
+    statItem(String(resume.wordCount), "Words"),
+  );
+  if (resume.certCount > 0) {
+    stats.append(
+      statItem(
+        String(resume.certCount),
+        resume.certCount === 1 ? "Certification" : "Certifications",
+      ),
+    );
+  }
+  card.append(stats);
+
+  if (resume.updatedAt) {
+    card.append(
+      el(
+        doc,
+        "p",
+        "ov-panel-footnote",
+        `Last updated ${formatShortDay(resume.updatedAt) || resume.updatedAt}.`,
+      ),
+    );
+  }
+
+  const actions = el(doc, "div", "ov-resume-actions");
+  const readBtn = doc.createElement("button");
+  readBtn.type = "button";
+  readBtn.className = "ov-btn-primary";
+  readBtn.setAttribute("data-testid", "overview-resume-read");
+  readBtn.setAttribute("data-ov-link", "resume-read");
+  readBtn.textContent = "Read Resume";
+  readBtn.addEventListener("click", onOpenReader);
+
+  const profileLink = doc.createElement("a");
+  profileLink.className = "ov-btn-link";
+  profileLink.href = hashFor("profile");
+  profileLink.setAttribute("data-ov-link", "resume-profile");
+  profileLink.textContent = "Open Profile";
+
+  actions.append(readBtn, profileLink);
+  card.append(actions);
+  return card;
+}
+
+/**
+ * Renders an accessible Master Resume modal dialog using pure DOM nodes.
+ *
+ * @param {Document} doc
+ * @param {OverviewResumeSummary} resume
+ * @param {() => void} onClose
+ * @returns {HTMLDialogElement}
+ */
+function buildResumeReaderModal(doc, resume, onClose) {
+  const modal = doc.createElement("dialog");
+  modal.className = "ov-modal-dialog";
+  modal.setAttribute("aria-labelledby", "ov-resume-modal-title");
+  modal.setAttribute("data-testid", "overview-resume-modal");
+
+  modal.addEventListener("click", (ev) => {
+    if (ev.target === modal) onClose();
+  });
+  modal.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    onClose();
+  });
+  // Some browsers close a dialog on a repeated Escape without firing cancel.
+  modal.addEventListener("close", () => onClose());
+
+  const dialog = el(doc, "div", "ov-modal-card");
+  const head = el(doc, "div", "ov-modal-head");
+  const title = el(doc, "h2", "ov-modal-title", "Master Resume");
+  title.id = "ov-resume-modal-title";
+  const closeBtn = doc.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ov-btn-link";
+  closeBtn.setAttribute("data-testid", "overview-resume-close");
+  closeBtn.textContent = "Close";
+  closeBtn.addEventListener("click", onClose);
+  head.append(title, closeBtn);
+
+  const body = el(doc, "div", "ov-modal-body");
+  for (const block of resume.blocks) {
+    if (block.type === "heading") {
+      const level = Math.min(5, Math.max(2, (block.level ?? 2) + 1));
+      body.append(el(doc, `h${level}`, "ov-rv-heading", block.text ?? ""));
+    } else if (block.type === "paragraph") {
+      body.append(el(doc, "p", "ov-rv-para", block.text ?? ""));
+    } else if (block.type === "list" && Array.isArray(block.items)) {
+      const list = el(doc, block.ordered ? "ol" : "ul", "ov-rv-list");
+      for (const it of block.items) {
+        list.append(el(doc, "li", "ov-rv-li", it));
+      }
+      body.append(list);
+    } else if (block.type === "quote") {
+      body.append(el(doc, "blockquote", "ov-rv-quote", block.text ?? ""));
+    } else if (block.type === "code") {
+      const pre = el(doc, "pre", "ov-rv-code");
+      pre.tabIndex = 0;
+      pre.setAttribute("role", "region");
+      pre.setAttribute("aria-label", "Resume code block");
+      pre.append(el(doc, "code", "", block.text ?? ""));
+      body.append(pre);
+    } else if (block.type === "table" && Array.isArray(block.headers)) {
+      const tableWrap = el(doc, "div", "ov-rv-table-wrap");
+      tableWrap.tabIndex = 0;
+      tableWrap.setAttribute("role", "region");
+      tableWrap.setAttribute("aria-label", "Resume table");
+      const table = el(doc, "table", "ov-rv-table");
+      const thead = el(doc, "thead");
+      const headRow = el(doc, "tr");
+      for (const cell of block.headers) {
+        const th = el(doc, "th", "", typeof cell === "string" ? cell : "");
+        th.setAttribute("scope", "col");
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+      if (Array.isArray(block.rows) && block.rows.length > 0) {
+        const tbody = el(doc, "tbody");
+        for (const row of block.rows) {
+          if (!Array.isArray(row)) continue;
+          const tr = el(doc, "tr");
+          for (const cell of row) {
+            tr.append(el(doc, "td", "", typeof cell === "string" ? cell : ""));
+          }
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      tableWrap.append(table);
+      body.append(tableWrap);
+    } else if (block.type === "rule") {
+      body.append(doc.createElement("hr"));
+    }
+  }
+  if (body.childNodes.length === 0) {
+    body.append(el(doc, "p", "ov-panel-empty", "Resume document is empty."));
+  }
+
+  dialog.append(head, body);
+  modal.append(dialog);
+  return modal;
+}
+
+/**
+ * OV10: Tools summary rows with working "Recheck All" action (reuses GET /api/tools
+ * and POST /api/tools/recheck).
+ *
+ * @param {Document} doc
+ * @param {OverviewToolsSummary} tools
+ * @param {boolean} rechecking
+ * @param {string | null} toolsError
+ * @param {() => void} onRecheckAll
+ * @returns {HTMLElement}
+ */
+function buildToolsSection(doc, tools, rechecking, toolsError, onRecheckAll) {
+  const card = el(doc, "section", "ov-panel ov-tools-panel");
+  card.setAttribute("aria-labelledby", "ov-tools-heading");
+  card.setAttribute("data-testid", "overview-tools");
+
+  const head = el(doc, "div", "ov-panel-head");
+  const titleWrap = el(doc, "div", "ov-panel-title-wrap");
+  const title = el(doc, "h2", "ov-panel-title", "Tools and Connectors");
+  title.id = "ov-tools-heading";
+  titleWrap.append(title);
+
+  if (tools.available) {
+    const summaryRow = el(doc, "div", "ov-tools-summary");
+    /** @type {Array<["red" | "yellow" | "gray" | "green", string]>} */
+    const specs = [
+      ["red", "broken"],
+      ["yellow", "need a look"],
+      ["gray", "not checked"],
+      ["green", "working"],
+    ];
+    for (const [key, word] of specs) {
+      const n = tools.counts[key];
+      if (n <= 0) continue;
+      const chip = el(doc, "span", "ov-tools-count");
+      chip.setAttribute("data-status", key);
+      const dot = el(doc, "span", "ov-tools-dot");
+      dot.setAttribute("aria-hidden", "true");
+      chip.append(dot, doc.createTextNode(`${n} ${word}`));
+      summaryRow.append(chip);
+    }
+    const when = el(
+      doc,
+      "span",
+      "ov-tools-when",
+      tools.updated ? `Checked ${formatRelativeChecked(tools.updated)}.` : "Not checked yet.",
+    );
+    summaryRow.append(when);
+    if (tools.hiddenCount > 0) {
+      summaryRow.append(
+        el(
+          doc,
+          "span",
+          "ov-tools-when",
+          tools.hiddenCount === 1
+            ? "Counts include 1 hidden tool."
+            : `Counts include ${tools.hiddenCount} hidden tools.`,
+        ),
+      );
+    }
+    titleWrap.append(summaryRow);
+  }
+
+  const headActions = el(doc, "div", "ov-tools-actions");
+  const fullLink = doc.createElement("a");
+  fullLink.className = "ov-btn-link";
+  fullLink.href = hashFor("tools");
+  fullLink.setAttribute("data-ov-link", "tools-full");
+  fullLink.textContent = "Full List";
+
+  const recheckBtn = doc.createElement("button");
+  recheckBtn.type = "button";
+  recheckBtn.className = "ov-btn-primary";
+  recheckBtn.setAttribute("data-testid", "overview-tools-recheck");
+  recheckBtn.setAttribute("data-ov-link", "tools-recheck");
+  const busy = rechecking || tools.running;
+  if (busy || !tools.available) {
+    recheckBtn.setAttribute("aria-disabled", "true");
+  }
+  recheckBtn.textContent = busy ? "Checking..." : "Recheck All";
+  recheckBtn.addEventListener("click", () => {
+    if (busy || !tools.available) return;
+    onRecheckAll();
+  });
+
+  headActions.append(fullLink, recheckBtn);
+  head.append(titleWrap, headActions);
+  card.append(head);
+
+  if (toolsError) {
+    card.append(el(doc, "p", "ov-tools-error", toolsError));
+  }
+
+  if (!tools.available || tools.visibleTools.length === 0) {
+    card.append(el(doc, "p", "ov-panel-empty", "Tool status is not available yet."));
+    return card;
+  }
+
+  const list = el(doc, "ul", "ov-tools-grid");
+  for (const t of tools.visibleTools) {
+    const li = el(doc, "li", "ov-tool-row");
+    li.setAttribute("data-status", t.status);
+    li.setAttribute("data-testid", `overview-tool-${t.id}`);
+
+    const dot = el(doc, "span", "ov-tools-dot ov-tool-row-dot");
+    dot.setAttribute("aria-hidden", "true");
+
+    const main = el(doc, "div", "ov-tool-main");
+    const nameRow = el(doc, "div", "ov-tool-name-row");
+    nameRow.append(el(doc, "strong", "ov-tool-name", t.name));
+    if (t.purpose) {
+      nameRow.append(el(doc, "span", "ov-tool-purpose", t.purpose));
+    }
+    main.append(nameRow);
+    if (t.reason) {
+      main.append(el(doc, "p", "ov-tool-reason", t.reason));
+    }
+    if (t.note) {
+      main.append(el(doc, "p", "ov-tool-note", `Note: ${t.note}`));
+    }
+
+    const statusWords = {
+      green: "Working",
+      yellow: "Needs a Look",
+      red: "Broken",
+      gray: "Not Checked",
+    };
+    const side = el(doc, "div", "ov-tool-side");
+    const statusLabel = el(doc, "span", "ov-tool-status", statusWords[t.status] ?? "Not Checked");
+    statusLabel.setAttribute("data-status", t.status);
+    side.append(statusLabel, el(doc, "span", "ov-tool-checked", formatRelativeChecked(t.checked)));
+    li.append(dot, main, side);
+    list.append(li);
+  }
+  card.append(list);
+  return card;
+}
+
+/**
  * Mounts the War Room Overview page and loads live index data from
  * GET /api/overview. Supports SSE-driven refresh with AbortController and
  * request-sequence race safety.
@@ -619,10 +1687,62 @@ export function mountOverview(doc, options = {}) {
   let currentData = null;
   /** @type {unknown} */
   let currentLayout = getCurrentWarroomLayout();
+  /** @type {unknown} */
+  let readyPayload = null;
+  /** @type {string | null} */
+  let readyError = null;
+  /** @type {unknown} */
+  let profilePayload = null;
+  /** @type {string | null} */
+  let profileError = null;
+  /** @type {unknown} */
+  let toolsPayload = null;
+  /** @type {unknown} */
+  let actionQueuePayload = null;
+  /** @type {string | null} */
+  let actionQueueError = null;
+  /** @type {string | null} */
+  let selectedWeekFrom = null;
+  let toolsRechecking = false;
+  // Bumped on every Recheck All so a page load that started earlier cannot
+  // overwrite the fresh tool status with stale results.
+  let toolsRecheckSeq = 0;
+  /** @type {string | null} */
+  let toolsError = null;
+  /** @type {HTMLDialogElement | null} */
+  let resumeModal = null;
   let loading = true;
   /** @type {string | null} */
   let errorMessage = null;
   let destroyed = false;
+  /** @type {Set<string>} */
+  let enabledModules = new Set();
+
+  const closeResumeModal = () => {
+    if (resumeModal !== null) {
+      const modal = resumeModal;
+      // Clear the reference first so the dialog close event cannot re-enter this cleanup.
+      resumeModal = null;
+      if (modal.open) modal.close();
+      modal.remove();
+      const trigger = section.querySelector('[data-testid="overview-resume-read"]');
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+    }
+  };
+
+  const openResumeModal = () => {
+    closeResumeModal();
+    const summary = summarizeMasterResume(profilePayload);
+    if (!summary.readable) return;
+    const modal = buildResumeReaderModal(doc, summary, closeResumeModal);
+    resumeModal = modal;
+    doc.body.append(modal);
+    if (typeof modal.showModal === "function") {
+      modal.showModal();
+    }
+    const closeBtn = modal.querySelector('[data-testid="overview-resume-close"]');
+    if (closeBtn instanceof HTMLElement) closeBtn.focus();
+  };
   /** @type {ReturnType<typeof setTimeout> | null} */
   let loadingAnnounceTimer = null;
 
@@ -655,6 +1775,50 @@ export function mountOverview(doc, options = {}) {
           : `${currentData.issues} sync issues were logged during the latest workspace scan.`;
       banner.append(el(doc, "p", "ov-notice-text", label));
       bannerSlot.append(banner);
+    }
+  };
+
+  /**
+   * @param {DocumentFragment} target
+   */
+  const appendWorkspacePanels = (target) => {
+    // OV8 Monthly Costs + OV9 Master Resume (hidden when their module is not mounted)
+    const showCosts = enabledModules.has("ready");
+    const showResume = enabledModules.has("profile");
+    if (showCosts || showResume) {
+      const workspacePair = el(doc, "div", "ov-workspace-pair");
+      if (showCosts) {
+        workspacePair.append(
+          buildCostsSection(doc, summarizeCareerCosts(readyPayload), readyError),
+        );
+      }
+      if (showResume) {
+        workspacePair.append(
+          buildMasterResumeSection(
+            doc,
+            summarizeMasterResume(profilePayload),
+            profileError,
+            openResumeModal,
+          ),
+        );
+      }
+      if (!(showCosts && showResume)) workspacePair.classList.add("ov-workspace-pair-single");
+      target.append(workspacePair);
+    }
+
+    // OV10 Tools and Connectors (hidden when the tools module is not mounted)
+    if (enabledModules.has("tools")) {
+      target.append(
+        buildToolsSection(
+          doc,
+          summarizeToolsForOverview(toolsPayload),
+          toolsRechecking,
+          toolsError,
+          () => {
+            void recheckAllTools();
+          },
+        ),
+      );
     }
   };
 
@@ -730,6 +1894,17 @@ export function mountOverview(doc, options = {}) {
         buildNeedsYou(doc, currentData.pulse),
         card,
       );
+      // Optional modules can hold data even when the tracker has no rows.
+      if (enabledModules.has("action-queue") || currentData.nextActions.length > 0) {
+        emptyWrap.append(
+          buildNextActionsSection(
+            doc,
+            mergeNextActions(actionQueuePayload, currentData.nextActions),
+            actionQueueError,
+          ),
+        );
+      }
+      appendWorkspacePanels(emptyWrap);
       bodySlot.replaceChildren(emptyWrap);
       restoreFocusKey(section, focusKey, heading);
       return;
@@ -740,9 +1915,31 @@ export function mountOverview(doc, options = {}) {
     fragment.append(buildNeedsYou(doc, currentData.pulse));
     fragment.append(buildKpiGrid(doc, currentData));
 
+    // OV5 Pipeline Flow + OV6 Applications per Week
+    const analyticsRow = el(doc, "div", "ov-analytics-grid");
+    analyticsRow.append(
+      buildFlowSection(doc, currentData.flow),
+      buildWeeklySection(doc, currentData.weekly, selectedWeekFrom, (from) => {
+        selectedWeekFrom = from;
+        render();
+      }),
+    );
+    fragment.append(analyticsRow);
+
+    // OV7 Insights
+    fragment.append(buildInsightsSection(doc, currentData.insights));
+
+    // OV11 Pipeline Board
+    fragment.append(buildPipelineBoardSection(doc, currentData.board));
+
+    // Operations 2-column grid (OV12 Next Actions + Part 1 Attention / Breakdown / Activity)
     const columns = el(doc, "div", "ov-columns");
     const primaryCol = el(doc, "div", "ov-col-primary");
-    primaryCol.append(buildAttentionSection(doc, currentData.attention));
+    const mergedNext = mergeNextActions(actionQueuePayload, currentData.nextActions);
+    primaryCol.append(
+      buildNextActionsSection(doc, mergedNext, actionQueueError),
+      buildAttentionSection(doc, currentData.attention),
+    );
 
     const secondaryCol = el(doc, "div", "ov-col-secondary");
     secondaryCol.append(
@@ -753,6 +1950,8 @@ export function mountOverview(doc, options = {}) {
     columns.append(primaryCol, secondaryCol);
     fragment.append(columns);
 
+    appendWorkspacePanels(fragment);
+
     bodySlot.replaceChildren(fragment);
     if (currentLayout !== null) applyWarroomLayoutToDom(section, currentLayout);
     restoreFocusKey(section, focusKey, heading);
@@ -761,6 +1960,8 @@ export function mountOverview(doc, options = {}) {
   const loadOverview = async () => {
     if (destroyed) return;
     const { seq, signal } = guard.next();
+    const recheckSeqAtStart = toolsRecheckSeq;
+    const recheckBusyAtStart = toolsRechecking;
 
     const wasLoaded = currentData !== null;
     if (!wasLoaded) {
@@ -777,6 +1978,28 @@ export function mountOverview(doc, options = {}) {
     }
 
     try {
+      /**
+       * @param {string} url
+       * @param {string} fallbackError
+       * @returns {Promise<{ data: unknown, error: string | null }>}
+       */
+      const fetchModuleJson = async (url, fallbackError) => {
+        try {
+          const r = await fetchFn(url, {
+            headers: { Accept: "application/json" },
+            cache: "no-store",
+            signal,
+          });
+          if (!r.ok) {
+            return { data: null, error: fallbackError };
+          }
+          return { data: await r.json(), error: null };
+        } catch (err) {
+          if (isAbortError(err)) return { data: null, error: null };
+          return { data: null, error: fallbackError };
+        }
+      };
+
       const response = await fetchFn("/api/overview", {
         headers: { Accept: "application/json" },
         cache: "no-store",
@@ -786,7 +2009,13 @@ export function mountOverview(doc, options = {}) {
       if (!response.ok) {
         throw new Error(`Server returned ${response.status}.`);
       }
-      /** @type {unknown} */
+      const modHeader = response.headers?.get("x-arsenal-modules") ?? "";
+      enabledModules = new Set(
+        modHeader
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
       const payload = await response.json();
       if (!guard.isCurrent(seq) || destroyed) return;
       if (!isValidOverviewResponse(payload)) {
@@ -796,12 +2025,53 @@ export function mountOverview(doc, options = {}) {
         clearTimeout(loadingAnnounceTimer);
         loadingAnnounceTimer = null;
       }
+      // Render the core Overview as soon as it arrives. Optional modules fill in
+      // their own cards afterwards, so one slow module cannot hold the page.
       currentData = payload;
       loading = false;
       errorMessage = null;
       liveRegion.textContent = wasLoaded
         ? `Overview updated. ${payload.kpis.active} active of ${payload.total} total.`
         : `Overview loaded. ${payload.kpis.active} active of ${payload.total} total.`;
+      render();
+
+      const emptyMod = Promise.resolve({ data: null, error: null });
+      const [readyRes, profileRes, toolsRes, aqRes] = await Promise.all([
+        enabledModules.has("ready")
+          ? fetchModuleJson("/api/ready", "Could not load monthly costs right now.")
+          : emptyMod,
+        enabledModules.has("profile")
+          ? fetchModuleJson("/api/profile", "Could not load master resume right now.")
+          : emptyMod,
+        enabledModules.has("tools")
+          ? fetchModuleJson("/api/tools", "Could not load tool status right now.")
+          : emptyMod,
+        enabledModules.has("action-queue")
+          ? fetchModuleJson("/api/action-queue", "Could not load Action Queue.")
+          : emptyMod,
+      ]);
+      if (!guard.isCurrent(seq) || destroyed) return;
+      readyPayload = readyRes.data;
+      readyError = readyRes.error;
+      profilePayload = profileRes.data;
+      profileError = profileRes.error;
+      if (!toolsRechecking && !recheckBusyAtStart && recheckSeqAtStart === toolsRecheckSeq) {
+        toolsPayload = toolsRes.data;
+        toolsError = toolsRes.error;
+      }
+      if (!enabledModules.has("action-queue")) {
+        actionQueuePayload = null;
+        actionQueueError = null;
+      } else if (aqRes.error) {
+        // Keep the last successful queue so a failed refresh does not read as caught up.
+        actionQueueError = "Could not load Action Queue. Showing the last loaded items.";
+        if (actionQueuePayload === null) {
+          actionQueueError = "Could not load Action Queue right now.";
+        }
+      } else {
+        actionQueuePayload = aqRes.data;
+        actionQueueError = null;
+      }
       render();
     } catch (error) {
       if (isAbortError(error) || !guard.isCurrent(seq) || destroyed) return;
@@ -811,6 +2081,49 @@ export function mountOverview(doc, options = {}) {
           ? "Could not refresh overview. Showing the last synced view."
           : "The local server could not load the overview right now.";
       render();
+    }
+  };
+
+  const recheckAllTools = async () => {
+    if (destroyed || toolsRechecking) return;
+    toolsRechecking = true;
+    toolsRecheckSeq += 1;
+    toolsError = null;
+    render();
+    try {
+      const res = await fetchFn("/api/tools/recheck", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify({ id: "all" }),
+      });
+      if (destroyed) return;
+      if (!res.ok) {
+        throw new Error(`Recheck failed (${res.status}).`);
+      }
+      /** @type {unknown} */
+      const body = await res.json();
+      if (destroyed) return;
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "data" in body &&
+        typeof (/** @type {Record<string, unknown>} */ (body).data) === "object"
+      ) {
+        toolsPayload = /** @type {Record<string, unknown>} */ (body).data;
+      }
+      liveRegion.textContent = "Tool status checks refreshed.";
+    } catch {
+      if (destroyed) return;
+      toolsError = "Could not recheck tools right now. Try again or open the full Tools page.";
+    } finally {
+      if (!destroyed) {
+        toolsRechecking = false;
+        render();
+      }
     }
   };
 
@@ -846,6 +2159,7 @@ export function mountOverview(doc, options = {}) {
     },
     destroy: () => {
       destroyed = true;
+      closeResumeModal();
       window.removeEventListener(EDIT_LAYOUT_EVENT, onLayoutEvent);
       doc.removeEventListener("visibilitychange", onVisibility);
       clearInterval(ageTimer);
