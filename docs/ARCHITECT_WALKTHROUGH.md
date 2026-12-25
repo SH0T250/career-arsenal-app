@@ -1433,11 +1433,12 @@ The repository already had a short security policy, but it did not explain how t
 
 ### What changed
 
-- **`SECURITY.md`.** Keeps the rule to report privately and adds a supported versions table (`main` and the `v0.1.0` early preview), reporting steps, a summary of the security model, and a list of what is out of scope. The summary covers loopback-only binding, the `Host`, `Origin`, and `X-Dashboard` checks on writes, the strict Content Security Policy, DOM-only rendering, path and symlink confinement, atomic writes with conflict checks, launcher-owned shutdown, and network use. It names the one outbound request: the Learn page can download the public `sindresorhus/awesome` list from GitHub and cache it for 7 days.
+- **`SECURITY.md`.** Keeps the rule to report privately and adds a supported versions table (`main` and the `v0.1.0` early preview), reporting steps, a summary of the security model, and a list of what is out of scope. The summary covers loopback-only binding, the `Host`, `Origin`, and `X-Dashboard` checks on writes, the strict Content Security Policy, DOM-only rendering, path and symlink confinement, atomic writes with conflict checks, launcher-owned shutdown, and network use. It names the one outbound request: the Learn page can download the public Awesome index from GitHub and cache it for 7 days.
 - **`docs/ARCHITECTURE.md`.** A new engineering overview with design principles, a Mermaid diagram of the parts and how data moves between them, the repository layout and the untouched `engine/` boundary, the server and its write gates, SQLite with WAL, 12 numbered migrations and FTS5 search, atomic file writes, the plain JavaScript frontend, the desktop launcher and file opener, the checks and the cross-platform CI matrix, and the trade-offs behind leaving out a framework, a bundler, a vector database, and Electron or Tauri.
 - **Not changed.** `README.md`, `CHANGELOG.md`, `engine/`, and all app code are untouched.
 
 ### How it is tested
 
-- Every claim was checked against the code on `main` at `e30aaab`. Every relative link was checked to point at a real file.
-- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and the guard and shell static tests. The diff went through Claude Code and Codex review, and the valid accuracy findings were fixed.
+- Claims were compared with the code on `main` at `e30aaab`, and every relative link was checked by script to point at a real file.
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npx vitest run tests/guard.test.ts tests/shell-static.test.ts`.
+- Claude Code and Codex reviewed the diff against the repository files. Their accuracy findings, such as the scope of the search index, per-route body limits, backup steps for the WAL database, and the private reporting steps, were fixed in a follow-up commit.

@@ -10,26 +10,28 @@ issue, a pull request, or a commit.
 
 ## Supported versions
 
-| Version                              | Supported |
-| ------------------------------------ | --------- |
-| `main`                               | Yes       |
-| `v0.1.0` (Early Preview pre-release) | Yes       |
+| Version                              | Reports accepted | Where fixes land |
+| ------------------------------------ | ---------------- | ---------------- |
+| `main`                               | Yes              | `main`           |
+| `v0.1.0` (Early Preview pre-release) | Yes              | `main`           |
 
-Security fixes land on `main`. There is no separate maintenance branch. Until a
-newer release is published, please check whether the problem still happens on
-the current `main` before you report it.
+Security fixes land on `main`. There is no separate maintenance branch. When
+practical, please check whether the problem still happens on the current `main`
+before you report it.
 
 ## Reporting a vulnerability
 
 Please report privately. Do not open a public issue for a vulnerability.
 
-1. Contact the maintainer, @SH0T250, through GitHub, and ask for a private way
-   to share the details before you send them.
-2. If GitHub shows a **Report a vulnerability** button on the **Security** tab
-   of this repository, you can use it to open a private report instead.
-3. Include the steps that show the problem, the commit or version you tested,
-   your operating system, and your Node.js version. Use the fictional `demo/`
-   workspace instead of real data.
+1. If the **Security** tab of this repository shows a **Report a vulnerability**
+   button, use it. It opens a private report that only you and the maintainer
+   can see.
+2. If that button is not shown, open a public issue that only asks the
+   maintainer, @SH0T250, for a private way to share the report. Do not include
+   any details of the vulnerability in that issue.
+3. Once you have a private channel, include the steps that show the problem,
+   the commit or version you tested, your operating system, and your Node.js
+   version. Use the fictional `demo/` workspace instead of real data.
 
 Please keep the report private until a fix is available, unless the maintainer
 asks you to share it.
@@ -41,8 +43,8 @@ as part of a report.
 
 The main threat the app defends against is a web page open in your browser
 trying to read or change your local data through the local server. The controls
-below are in the code on `main`, and each one is covered by tests in `tests/`
-or `e2e/`.
+below are in the code on `main`, and they are covered by tests in
+`tests/` or `e2e/`.
 
 ### Loopback only
 
@@ -51,25 +53,29 @@ or `e2e/`.
 - Every request must carry exactly one `Host` header naming `localhost`,
   `127.0.0.1`, or `[::1]` with the exact port. This refuses DNS rebinding, where
   another site points its own name at `127.0.0.1`.
-- The server sets short timeouts for headers, whole requests, and idle
-  connections, and caps total header size at 16 KiB.
+- The server sets short timeouts for receiving headers and requests, and for
+  idle connections, and caps total header size at 16 KiB. The live update
+  stream turns off the idle timeout while it is open.
 
 ### Write request gates
 
-- `GET` and `HEAD` only read. Every other method is a write.
+- `GET` and `HEAD` are exempt from the write gates. Every other method is
+  treated as a write. One read endpoint, `GET /api/learn/index`, can refresh a
+  local cache.
 - A write must carry an `Origin` header that matches this same server, and the
   custom header `X-Dashboard: 1`. A custom header forces a browser preflight,
   and this server never approves cross-origin requests.
 - The live update stream (`GET /api/events`) refuses a foreign `Origin` and a
   `Sec-Fetch-Site` value other than `same-origin` or `none`.
-- JSON bodies are capped by size (64 KiB by default, smaller on some routes).
-  A body sent with `Expect: 100-continue` is invited only after the gates pass.
-- Errors use one JSON shape and never echo request bodies, file paths, or
-  parser messages that could hold private text.
+- Each route sets its own JSON body size limit. A body sent with
+  `Expect: 100-continue` is invited only after the gates pass.
+- Errors raised as HTTP errors use one JSON shape. A malformed JSON body gets a
+  fixed message, and an unexpected error gets a generic message, so neither
+  echoes the request body or a parser message.
 
 ### Strict Content Security Policy
 
-Every response carries these headers: `Content-Security-Policy`,
+Responses from the application carry these headers: `Content-Security-Policy`,
 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
 `Referrer-Policy: no-referrer`.
 
@@ -97,24 +103,28 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   Windows stream names.
 - Files are served only when their real path, after following symlinks and
   Windows junctions, is still inside the real served folder. The check compares
-  device and file numbers, so a case-sensitive Windows folder cannot be fooled
-  by a sibling with the same name in different case.
+  device and file numbers when the file system reports them, so a
+  case-sensitive Windows folder cannot be fooled by a sibling with the same
+  name in different case.
 - The SQLite database is never placed inside `engine/`, even through a link.
   Data roots inside a Claude Code plugin install copy are refused.
 - Opening a packet file or folder from the Documents page resolves the target
-  inside the configured mirror folder, allows only known file types for files, and runs
-  the operating system opener without a shell.
+  inside the configured mirror folder, allows only files with an extension on
+  its allowlist, and runs the operating system opener without a shell.
 
 ### Safe file writes
 
-- Workspace files are written atomically: the new content goes to a temporary
-  file in the same folder, is flushed to disk, and is then renamed over the
-  target.
-- Application edits carry the revision the page loaded. If the file changed in
-  the meantime, the write is refused with `409` instead of overwriting it.
-  Tracker writes also take the same directory lock the imported engine uses.
-- Edit mode refuses a save when the target no longer matches the snapshot the
-  edit was based on, and keeps history so changes can be undone.
+- The application tracker writer and Edit mode replace workspace files
+  atomically: the new content goes to a temporary file in the same folder, is
+  flushed to disk, and is then renamed over the target. Other writers use
+  temporary files and renames too, but not every writer flushes first.
+- Application edits carry a revision of the row (its alias, status, and notes)
+  from when the page loaded it. If the row changed since then, the write is
+  refused with `409` instead of overwriting it. Tracker writes also take the
+  same directory lock the imported engine uses.
+- Edit mode refuses a save with `409` when the target changed between the
+  server's own snapshot and the write, and keeps history so changes can be
+  undone.
 
 ### Launcher-owned shutdown
 
@@ -124,26 +134,29 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
 - `POST /api/desktop/shutdown` compares the instance id and token with
   `timingSafeEqual` and refuses a mismatch.
 - Before stopping, the launcher checks that the server on the port is the
-  instance it recorded. It never kills a process by a saved process id alone,
-  and it reports success only after the port is free and the process has
-  exited.
+  instance it recorded. It never kills a process by a saved process id alone.
+  After it sends the shutdown request, it reports success only once the port is
+  free and the process has exited.
 
 ### Network use and privacy
 
 - The app has no accounts, no analytics, and no telemetry.
 - The one outbound request in the server is on the Learn page:
-  `GET /api/learn/index` downloads the public `sindresorhus/awesome` README
-  from GitHub when its cached copy is missing or older than 7 days. The
-  download is capped at 2 MB, and the cached copy is used when offline.
+  `GET /api/learn/index` downloads the public Awesome index README from GitHub
+  when its cached copy is missing, has an invalid timestamp, or is at least 7
+  days old. The download is capped at 2 MiB. When the download fails, a usable
+  cached copy is served instead.
 - The weekly upstream sync workflow and `npm run sync` use git to check the
   imported engine for new releases. They are maintainer tools, not part of the
   running dashboard.
 
 ## Out of scope and non-goals
 
-- **Single-user trust boundary.** The app assumes one person uses one computer
-  account. It has no login, and it does not separate users who share an
-  operating system account.
+- **Single-user trust boundary.** The app assumes one person uses the computer.
+  It has no login. The server listens on the machine's loopback address, so any
+  local program, including one run by another operating system account on the
+  same machine, can reach it unless the operating system restricts that
+  access.
 - **A malicious program or administrator on the same machine.** A program that
   can already write inside the served folder, the workspace, or the launcher
   state folder can change what the app serves or reads. The code comments in
