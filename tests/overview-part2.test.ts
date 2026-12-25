@@ -226,6 +226,199 @@ describe("Overview parity Part 2 analytics", () => {
     expect(dupWeekly.weeks[7]?.applied).toBe(2);
   });
 
+  it("counts each duplicated tracker row once in Applications per week even when events exist", () => {
+    const base = sampleApps()[0]!;
+    const dupApps: AnalyticsAppInput[] = [
+      { ...base, id: "dup-a", num: 99, duplicateNum: true, effectiveDate: "2026-12-22" },
+      { ...base, id: "dup-b", num: 99, duplicateNum: true, effectiveDate: "2026-12-23" },
+    ];
+    const events: AnalyticsEventInput[] = [
+      { num: 99, date: "2026-12-22", toState: "Applied" },
+      { num: 99, date: "2026-12-23", toState: "Interview" },
+    ];
+    const weekly = buildOverviewWeekly(dupApps, events, "2026-12-24");
+    // Two rows share #99, so the week shows 2 sent, not 3.
+    expect(weekly.weeks[7]?.applied).toBe(2);
+    // Replies and interviews for a shared number cannot be matched to one row.
+    expect(weekly.weeks[7]?.replies).toBe(0);
+    expect(weekly.weeks[7]?.interviews).toBe(0);
+
+    // Rows that share a number without the duplicate flag are treated the same way.
+    const unflagged = dupApps.map((app) => ({ ...app, duplicateNum: false }));
+    const unflaggedWeekly = buildOverviewWeekly(unflagged, events, "2026-12-24");
+    expect(unflaggedWeekly.weeks[7]?.applied).toBe(2);
+    expect(unflaggedWeekly.weeks[7]?.interviews).toBe(0);
+  });
+
+  it("keeps Speculative roles on the Pipeline board and matches the Active KPI count", () => {
+    const base = sampleApps()[0]!;
+    const apps: AnalyticsAppInput[] = [
+      ...sampleApps(),
+      {
+        ...base,
+        id: "6",
+        num: 6,
+        company: "Cedar Ridge Health",
+        statusId: "speculative",
+        terminal: false,
+      },
+      {
+        ...base,
+        id: "7",
+        num: 7,
+        company: "Lumen Freight",
+        statusId: "offer",
+        terminal: true,
+      },
+      {
+        ...base,
+        id: "8",
+        num: 8,
+        company: "Atlas Field Services",
+        statusId: "hired",
+        terminal: true,
+      },
+    ];
+    const board = buildOverviewBoard(apps);
+    const applied = board.columns.find((c) => c.id === "applied");
+    expect(applied?.items.map((item) => item.company)).toContain("Cedar Ridge Health");
+    expect(applied?.count).toBe(2);
+    const offer = board.columns.find((c) => c.id === "offer");
+    // Outstanding offers stay in the Offer column; hired roles are archived as closed.
+    expect(offer?.count).toBe(1);
+    expect(offer?.items.map((item) => item.company)).toEqual(["Lumen Freight"]);
+    // Active = non-terminal roles with a status: #1 applied, #2 interview, #3 evaluated, #6 speculative.
+    expect(board.activeCount).toBe(4);
+    expect(board.activeCount).toBe(
+      apps.filter((app) => app.statusId !== null && !app.terminal).length,
+    );
+    // Rejected, SKIP, and Hired are archived as closed.
+    expect(board.closedCount).toBe(3);
+
+    const flow = buildOverviewFlow(apps);
+    // Sent roles: #1, #2, #4, #6 speculative, #7 offer, #8 hired.
+    expect(flow.total).toBe(6);
+    expect(flow.outcomes.find((o) => o.id === "waiting")?.count).toBe(2);
+  });
+
+  it("writes interview dates and times in Next actions and Insights as readable copy", () => {
+    const pulse = samplePulse();
+    pulse.interviews.soon = 1;
+    pulse.interviews.soonToday = 0;
+    pulse.interviews.next = { company: "Paper Lantern Studio", date: "2026-12-25", time: "14:00" };
+    const actions = buildOverviewNextActions(sampleApps(), pulse, "2026-12-24");
+    expect(actions[0]?.detail).toBe("Scheduled Dec 25 at 2:00 PM");
+
+    const morning = samplePulse();
+    morning.interviews.soon = 1;
+    morning.interviews.next = {
+      company: "Paper Lantern Studio",
+      date: "2026-12-25",
+      time: "09:30",
+    };
+    expect(buildOverviewNextActions([], morning, "2026-12-24")[0]?.detail).toBe(
+      "Scheduled Dec 25 at 9:30 AM",
+    );
+
+    const insightPulse = samplePulse();
+    insightPulse.interviews.nextSevenDays = 1;
+    insightPulse.interviews.next = {
+      company: "Paper Lantern Studio",
+      date: "2026-12-28",
+      time: "14:00",
+    };
+    insightPulse.ready.pending = 0;
+    const apps = sampleApps().filter((app) => app.statusId !== "evaluated");
+    const weekly = buildOverviewWeekly(apps, [], "2026-12-24");
+    const insights = buildOverviewInsights(
+      apps.map((app) => ({ ...app, effectiveDate: "2026-12-23" })),
+      weekly,
+      insightPulse,
+      "2026-12-24",
+    );
+    const upcoming = insights.find((i) => i.id === "upcoming-interviews");
+    expect(upcoming?.body).toBe("Next up: Paper Lantern Studio on Dec 28.");
+  });
+
+  it("ignores future-dated sends, replies, and interviews in Applications per week", () => {
+    const base = sampleApps()[0]!;
+    const apps: AnalyticsAppInput[] = [
+      { ...base, id: "f1", num: 21, effectiveDate: "2026-12-26" },
+      { ...base, id: "f2", num: 22, effectiveDate: "2026-12-22" },
+    ];
+    const events: AnalyticsEventInput[] = [
+      { num: 22, date: "2026-12-26", toState: "interview" },
+      { num: 23, date: "2026-12-27", toState: "applied" },
+    ];
+    const weekly = buildOverviewWeekly(apps, events, "2026-12-24");
+    // Only #22 (applied Dec 22) has happened by Thursday Dec 24.
+    expect(weekly.weeks[7]?.applied).toBe(1);
+    expect(weekly.weeks[7]?.replies).toBe(0);
+    expect(weekly.weeks[7]?.interviews).toBe(0);
+    expect(weekly.weeks.reduce((sum, w) => sum + w.applied, 0)).toBe(1);
+  });
+
+  it("does not claim no reply was logged when the ledger already has a reply", () => {
+    const stale = sampleApps().map((app) =>
+      app.statusId === "applied" ? { ...app, effectiveDate: "2026-11-03" } : app,
+    );
+    const weekly = buildOverviewWeekly(stale, [], "2026-12-24");
+    const pulse = samplePulse();
+    const withoutReply = buildOverviewInsights(stale, weekly, pulse, "2026-12-24", []);
+    expect(withoutReply.some((i) => i.id === "waiting-14d")).toBe(true);
+    expect(
+      buildOverviewNextActions(stale, pulse, "2026-12-24", []).some(
+        (a) => a.id === "next-followup-1",
+      ),
+    ).toBe(true);
+
+    // Role #1 was moved back to Applied after an earlier reply.
+    const events: AnalyticsEventInput[] = [
+      { num: 1, date: "2026-11-03", toState: "applied" },
+      { num: 1, date: "2026-11-10", toState: "responded" },
+    ];
+    const withReply = buildOverviewInsights(stale, weekly, pulse, "2026-12-24", events);
+    expect(withReply.some((i) => i.id === "waiting-14d")).toBe(false);
+    expect(
+      buildOverviewNextActions(stale, pulse, "2026-12-24", events).some(
+        (a) => a.id === "next-followup-1",
+      ),
+    ).toBe(false);
+  });
+
+  it("counts weekly milestones stored with status aliases such as entrevista", () => {
+    const weeklyFor = (alias: boolean) => {
+      const dir = mkdtempSync(join(tmpdir(), "arsenal-ov-p2-alias-"));
+      dirs.push(dir);
+      cpSync(demoDir, dir, { recursive: true });
+      const db = openDatabase(MEMORY);
+      opened.push(db);
+      migrate(db);
+      syncApplications(db, { dataRoot: dir, engineDir, env: {} });
+      if (alias) {
+        // Simulate ledger rows kept as configured aliases, for example from an older index.
+        db.prepare(
+          "UPDATE main.status_events SET to_state = 'entrevista' WHERE to_state = 'Interview'",
+        ).run();
+        db.prepare(
+          "UPDATE main.status_events SET to_state = 'sent' WHERE to_state = 'Applied'",
+        ).run();
+      }
+      return queryOverview(db, {
+        dataRoot: dir,
+        now: () => new Date("2026-12-24T12:00:00Z"),
+      }).weekly;
+    };
+    const canonical = weeklyFor(false);
+    const aliased = weeklyFor(true);
+    // Interviews have no date fallback, so this only passes when aliases resolve.
+    expect(canonical.weeks.reduce((sum, w) => sum + w.interviews, 0)).toBeGreaterThan(0);
+    expect(aliased.weeks.map((w) => w.interviews)).toEqual(
+      canonical.weeks.map((w) => w.interviews),
+    );
+    expect(aliased.weeks.map((w) => w.replies)).toEqual(canonical.weeks.map((w) => w.replies));
+  });
+
   it("returns valid strict Zod Part 2 fields from queryOverview on the demo workspace", () => {
     const dir = mkdtempSync(join(tmpdir(), "arsenal-ov-p2-"));
     dirs.push(dir);

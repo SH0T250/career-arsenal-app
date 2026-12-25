@@ -1011,6 +1011,39 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ov-flow-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.ov-flow-pill-tier[data-tier="strong"] .ov-flow-pill-dot {
+  background: var(--accent);
+}
+
+.ov-flow-pill-tier[data-tier="good"] .ov-flow-pill-dot {
+  background: var(--violet);
+}
+
+.ov-flow-pill-tier[data-tier="explore"] .ov-flow-pill-dot {
+  background: var(--gold);
+}
+
+.ov-flow-pill-tier[data-tier="unscored"] .ov-flow-pill-dot {
+  background: var(--muted);
+}
+
+/* On phones the 600-unit chart shrinks below half size, so its fixed-size labels
+   become unreadable. Hide them there and rely on the summary pills below. */
+@media (max-width: 480px) {
+  .ov-flow-val,
+  .ov-flow-lbl {
+    display: none;
+  }
+}
+
 /* OV6 Applications per Week */
 
 .ov-weekly-legend {
@@ -1470,6 +1503,10 @@
   min-width: 0;
 }
 
+.ov-workspace-pair.ov-workspace-pair-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .ov-costs-total {
   display: flex;
   flex-wrap: wrap;
@@ -1663,6 +1700,42 @@
   margin-bottom: 4px;
 }
 
+.ov-rv-code {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-small);
+  white-space: pre;
+}
+
+.ov-rv-table-wrap {
+  margin: 0 0 var(--space-3);
+  overflow-x: auto;
+}
+
+.ov-rv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+
+.ov-rv-table th,
+.ov-rv-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ov-rv-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .ov-rv-quote {
   margin: 0 0 var(--space-3);
   padding-left: var(--space-3);
@@ -1833,4 +1906,76 @@
   .ov-tool-checked {
     grid-column: 2;
   }
+}
+
+/* OV5 readable tier-to-outcome paths */
+.ov-flow-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  font-size: var(--text-small);
+}
+
+.ov-flow-path {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ov-flow-path-label {
+  color: var(--muted);
+}
+
+.ov-flow-path-count {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* OV12 Action Queue error note and button-style items */
+.ov-next-error {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--gold);
+  border-radius: var(--radius-sm);
+  color: var(--gold);
+  font-size: var(--text-small);
+}
+
+button.ov-next-link {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* OV10 visible per-tool status text */
+.ov-tool-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+}
+
+.ov-tool-status {
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ov-tool-status[data-status="green"] {
+  color: var(--accent);
+}
+
+.ov-tool-status[data-status="yellow"] {
+  color: var(--gold);
+}
+
+.ov-tool-status[data-status="red"] {
+  color: #ff6b6b;
 }
