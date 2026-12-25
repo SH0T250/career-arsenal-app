@@ -194,6 +194,8 @@ export function mountInterviews(doc) {
   let studyDialogReturnFocusId = null;
   /** @type {StudyBlockRecord | null} */
   let editingStudyBlock = null;
+  let studyDialogSession = 0;
+  let isSavingStudyBlock = false;
   /** @type {string} */
   let lastAutoFilledAppId = "";
 
@@ -849,7 +851,7 @@ export function mountInterviews(doc) {
   studyDurationInput.name = "durationMinutes";
   studyDurationInput.min = "15";
   studyDurationInput.max = "480";
-  studyDurationInput.step = "5";
+  studyDurationInput.step = "1";
   studyDurationInput.required = true;
   studyDurationInput.placeholder = "90";
 
@@ -927,10 +929,13 @@ export function mountInterviews(doc) {
    * @param {HTMLElement | null} trigger
    */
   function openStudyDialog(block, trigger) {
+    studyDialogSession += 1;
     editingStudyBlock = block;
     studyDialogReturnFocusId = trigger?.dataset.focusId ?? null;
     setStudyDialogError(null);
     studySubmitBtn.disabled = false;
+    studyCancelBtn.disabled = false;
+    studyDialogCloseBtn.disabled = false;
 
     if (block) {
       studyDialogTitle.textContent = "Edit study block";
@@ -968,6 +973,7 @@ export function mountInterviews(doc) {
 
   /** @param {boolean} [restoreFocus] */
   function closeStudyDialog(restoreFocus = true) {
+    studyDialogSession += 1;
     if (studyDialog.open) {
       studyDialog.close();
     }
@@ -979,11 +985,15 @@ export function mountInterviews(doc) {
     }
   }
 
-  studyDialogCloseBtn.addEventListener("click", () => closeStudyDialog(true));
-  studyCancelBtn.addEventListener("click", () => closeStudyDialog(true));
+  studyDialogCloseBtn.addEventListener("click", () => {
+    if (!isSavingStudyBlock) closeStudyDialog(true);
+  });
+  studyCancelBtn.addEventListener("click", () => {
+    if (!isSavingStudyBlock) closeStudyDialog(true);
+  });
   studyDialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    closeStudyDialog(true);
+    if (!isSavingStudyBlock) closeStudyDialog(true);
   });
   addStudyButton.addEventListener("click", () => openStudyDialog(null, addStudyButton));
 
@@ -995,6 +1005,11 @@ export function mountInterviews(doc) {
     const selectedDays = [];
     for (const [id, cb] of studyDayCheckboxes) {
       if (cb.checked) selectedDays.push(id);
+    }
+
+    if (studyStartDateInput.validity.badInput) {
+      setStudyDialogError("Start date must be a valid calendar date (YYYY-MM-DD).");
+      return;
     }
 
     const checked = validateStudyBlockForm({
@@ -1012,8 +1027,12 @@ export function mountInterviews(doc) {
       return;
     }
 
+    const submitSession = studyDialogSession;
     isMutating = true;
+    isSavingStudyBlock = true;
     studySubmitBtn.disabled = true;
+    studyCancelBtn.disabled = true;
+    studyDialogCloseBtn.disabled = true;
     setStudyDialogError(null);
     setActionError(null);
 
@@ -1038,15 +1057,34 @@ export function mountInterviews(doc) {
         },
         body: JSON.stringify(body),
       });
+      if (destroyed || submitSession !== studyDialogSession) return;
       if (!response.ok) {
         const err = await readApiError(response, "Could not save study block.");
-        setStudyDialogError(err.message);
-        if (response.status === 409) {
-          void loadData({ background: true });
+        if (isEdit && (response.status === 409 || response.status === 404)) {
+          await loadData({ background: true });
+          if (destroyed || submitSession !== studyDialogSession) return;
+          const latest =
+            currentPayload?.studyBlocks.find((item) => item.id === targetBlock.id) ?? null;
+          if (latest !== null) {
+            editingStudyBlock = latest;
+            setStudyDialogError(
+              "This study block changed in another tab. Review your draft and click Save changes again, or Cancel.",
+            );
+          } else {
+            editingStudyBlock = null;
+            studyDialogTitle.textContent = "Add study block";
+            studySubmitBtn.textContent = "Add study block";
+            setStudyDialogError(
+              "This study block was deleted in another tab. Click Add study block to recreate it, or Cancel.",
+            );
+          }
+          return;
         }
+        setStudyDialogError(err.message);
         return;
       }
       const saved = /** @type {unknown} */ (await response.json());
+      if (destroyed || submitSession !== studyDialogSession) return;
       const savedId =
         saved !== null &&
         typeof saved === "object" &&
@@ -1063,10 +1101,15 @@ export function mountInterviews(doc) {
       announce(isEdit ? "Study block updated." : "Study block added.");
       await loadData({ background: true, focusId: nextFocus, fallbackHeading: true });
     } catch {
-      setStudyDialogError("Could not reach the local server. Try again.");
+      if (!destroyed && submitSession === studyDialogSession) {
+        setStudyDialogError("Could not reach the local server. Try again.");
+      }
     } finally {
       isMutating = false;
+      isSavingStudyBlock = false;
       studySubmitBtn.disabled = false;
+      studyCancelBtn.disabled = false;
+      studyDialogCloseBtn.disabled = false;
     }
   });
 
@@ -1094,7 +1137,7 @@ export function mountInterviews(doc) {
       if (!response.ok) {
         const err = await readApiError(response, "Could not update study block.");
         setActionError(err.message);
-        if (response.status === 409) {
+        if (response.status === 409 || response.status === 404) {
           await loadData({ background: true, focusId, fallbackHeading: true });
         }
         return;
@@ -1120,7 +1163,7 @@ export function mountInterviews(doc) {
     ) {
       pendingStudyDelete = { id: block.id, version: block.version };
       if (currentPayload) {
-        renderPayload(currentPayload, `study-delete:${block.id}`);
+        renderPayload(currentPayload, `study-delete-cancel:${block.id}`);
       }
       return;
     }
@@ -1245,17 +1288,28 @@ export function mountInterviews(doc) {
         events.append(chip);
       }
       for (const occ of day.studyBlocks) {
-        const chip = doc.createElement("button");
-        chip.type = "button";
-        chip.className = "iv-cal-chip iv-cal-chip-study";
-        chip.dataset.focusId = `cal-study:${day.date}:${occ.blockId}`;
-        chip.textContent = `${formatTimeLabel(occ.startTime)} ${occ.title}`;
-        chip.title = `Study: ${occ.title} (${formatTimeRange(occ.startTime, occ.endTime)})`;
         const block = studyById.get(occ.blockId) ?? null;
+        const rangeText = formatTimeRange(occ.startTime, occ.endTime);
         if (block) {
+          const chip = doc.createElement("button");
+          chip.type = "button";
+          chip.className = "iv-cal-chip iv-cal-chip-study";
+          chip.dataset.focusId = `cal-study:${day.date}:${occ.blockId}`;
+          chip.textContent = `${formatTimeLabel(occ.startTime)} ${occ.title}`;
+          chip.title = `Study: ${occ.title} (${rangeText})`;
+          chip.setAttribute("aria-label", `Study: ${occ.title}, ${rangeText}, edit study block`);
           chip.addEventListener("click", () => openStudyDialog(block, chip));
+          events.append(chip);
+        } else {
+          const chip = el(
+            doc,
+            "span",
+            "iv-cal-chip iv-cal-chip-study",
+            `${formatTimeLabel(occ.startTime)} ${occ.title}`,
+          );
+          chip.title = `Study: ${occ.title} (${rangeText})`;
+          events.append(chip);
         }
-        events.append(chip);
       }
       if (
         day.interviews.length === 0 &&
@@ -1398,6 +1452,7 @@ export function mountInterviews(doc) {
         const cancelDeleteBtn = doc.createElement("button");
         cancelDeleteBtn.type = "button";
         cancelDeleteBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+        cancelDeleteBtn.dataset.focusId = `study-delete-cancel:${block.id}`;
         cancelDeleteBtn.textContent = "Cancel";
         cancelDeleteBtn.addEventListener("click", () => {
           pendingStudyDelete = null;

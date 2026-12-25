@@ -670,7 +670,7 @@
 }
 
 .iv-cal-chip-study {
-  background: rgb(139 132 255 / 14%);
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
   border-color: var(--violet);
   color: var(--ink);
 }
@@ -703,7 +703,6 @@
 
 .iv-study-card-paused {
   border-left-color: var(--line-strong);
-  opacity: 0.82;
 }
 
 .iv-study-title {
@@ -722,7 +721,7 @@
 }
 
 .iv-pill-study-active {
-  background: rgb(139 132 255 / 14%);
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
   border-color: var(--violet);
   color: var(--ink);
 }
@@ -779,9 +778,21 @@
 }
 
 .iv-day-checkbox:checked + .iv-day-pill {
-  background: rgb(139 132 255 / 18%);
+  background: color-mix(in srgb, var(--violet) 18%, transparent);
   border-color: var(--violet);
   color: var(--ink);
+}
+
+.iv-day-checkbox:checked + .iv-day-pill::before {
+  content: "\2713\00a0";
+}
+
+@media (forced-colors: active) {
+  .iv-day-checkbox:checked + .iv-day-pill {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }
 
 .iv-day-checkbox:focus-visible + .iv-day-pill {
