@@ -884,7 +884,8 @@
   color: var(--accent-ink);
 }
 
-.ov-btn-primary:disabled {
+.ov-btn-primary:disabled,
+.ov-btn-primary[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -1588,14 +1589,17 @@
 
 /* Master Resume Reader Modal */
 
-.ov-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
+.ov-modal-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-height: 85vh;
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+}
+
+.ov-modal-dialog::backdrop {
   background: rgb(5 9 11 / 78%);
 }
 

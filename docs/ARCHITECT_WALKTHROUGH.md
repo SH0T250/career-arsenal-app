@@ -1449,7 +1449,7 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 
 ## Overview parity Part 2 (OV5 to OV12)
 
-What this stacked pull request builds (on top of Overview parity Part 1, PR #41):
+What this pull request builds on top of Overview parity Part 1 (PR #41):
 
 - **OV5 Pipeline Flow (`arsenal/src/overview/analytics.ts`, `arsenal/public/js/pages/overview.js`):** Groups every sent application by score tier (Strong Fit 4.0+, Good Fit 3.0 to 3.9, Explore below 3.0, Unscored) and connects it with pure SVG ribbons to its current outcome (Waiting, Talking, Offer, Closed). Unsent roles (Evaluated, SKIP, Discarded) are left out.
 - **OV6 Applications per Week:** Aggregates the last 8 Monday-to-Sunday weeks from surviving status log events (with a fallback to applied dates when a workspace has no status log), showing sent applications, first replies, and interviews. Clicking or tabbing across the 8 week pills updates the live readout above the chart.

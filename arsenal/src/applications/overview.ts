@@ -553,6 +553,7 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
       scoreText: app.score_text,
       statusId: app.status_id,
       terminal: app.status_id !== null && terminalIds.has(app.status_id),
+      duplicateNum: app.duplicate_num === 1,
     }));
 
     const chronologicalEvents: AnalyticsEventInput[] = [...events]

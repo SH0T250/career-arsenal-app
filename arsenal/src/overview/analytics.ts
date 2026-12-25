@@ -165,6 +165,7 @@ export interface AnalyticsAppInput {
   scoreText: string;
   statusId: string | null;
   terminal: boolean;
+  duplicateNum?: boolean;
 }
 
 export interface AnalyticsEventInput {
@@ -373,10 +374,22 @@ export function buildOverviewWeekly(
     if (state === "interview") record(seenInterviews, "interviews", ev.num, date);
   }
 
+  const seenFallbackIds = new Set<string>();
   for (const app of apps) {
     const outcome = outcomeOfStatus(app.statusId, app.terminal);
     if (outcome === null) continue;
-    if (app.effectiveDate !== null && !seenApplied.has(app.num)) {
+    if (app.effectiveDate === null) continue;
+    if (app.duplicateNum) {
+      if (seenFallbackIds.has(app.id) || !parseUtcDay(app.effectiveDate)) continue;
+      seenFallbackIds.add(app.id);
+      const idx = indexByStart.get(weekStartMonday(app.effectiveDate));
+      if (idx !== undefined) {
+        const bucket = weeks[idx];
+        if (bucket) bucket.applied += 1;
+      }
+      continue;
+    }
+    if (!seenApplied.has(app.num)) {
       record(seenApplied, "applied", app.num, app.effectiveDate);
     }
   }
@@ -604,17 +617,20 @@ export function buildOverviewNextActions(
     });
   }
 
-  if (pulse.interviews.followUpsDue > 0) {
-    const count = pulse.interviews.followUpsDue;
+  const totalFollowUps = pulse.interviews.followUpsDue + pulse.interviews.followUpsOverdue;
+  if (totalFollowUps > 0) {
     actions.push({
       id: "next-interview-followups",
       kind: "followup",
-      title: count === 1 ? "Send 1 interview follow-up" : `Send ${count} interview follow-ups`,
+      title:
+        totalFollowUps === 1
+          ? "Send 1 interview follow-up"
+          : `Send ${totalFollowUps} interview follow-ups`,
       detail:
         pulse.interviews.followUpsOverdue > 0
           ? `${pulse.interviews.followUpsOverdue} overdue`
-          : "Due soon in Interviews",
-      badge: pulse.interviews.followUpsOverdue > 0 ? "Overdue" : "Due soon",
+          : "Due today in Interviews",
+      badge: pulse.interviews.followUpsOverdue > 0 ? "Overdue" : "Due today",
       tone: pulse.interviews.followUpsOverdue > 0 ? "warn" : "gold",
       href: "#interviews",
     });
@@ -677,7 +693,7 @@ export function buildOverviewNextActions(
       detail: `${app.role} (${days}d since applied)`,
       badge: "14d+",
       tone: "gold",
-      href: `#applications?id=${encodeURIComponent(app.id)}`,
+      href: `#applications/${encodeURIComponent(app.id)}`,
     });
   }
 
@@ -693,7 +709,7 @@ export function buildOverviewNextActions(
       detail: app.role,
       badge: app.scoreText || "Evaluated",
       tone: "neutral",
-      href: `#applications?id=${encodeURIComponent(app.id)}`,
+      href: `#applications/${encodeURIComponent(app.id)}`,
     });
   }
 

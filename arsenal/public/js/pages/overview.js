@@ -743,11 +743,11 @@ function buildFlowSection(doc, flow) {
  *
  * @param {Document} doc
  * @param {OverviewWeekly} weekly
- * @param {number | null} selectedWeek
- * @param {(index: number) => void} onSelectWeek
+ * @param {string | null} selectedWeekFrom
+ * @param {(from: string) => void} onSelectWeek
  * @returns {HTMLElement}
  */
-function buildWeeklySection(doc, weekly, selectedWeek, onSelectWeek) {
+function buildWeeklySection(doc, weekly, selectedWeekFrom, onSelectWeek) {
   const card = el(doc, "section", "ov-panel ov-weekly-panel");
   card.setAttribute("aria-labelledby", "ov-weekly-heading");
   card.setAttribute("data-testid", "overview-weekly");
@@ -774,10 +774,9 @@ function buildWeeklySection(doc, weekly, selectedWeek, onSelectWeek) {
     return card;
   }
 
-  const activeIdx =
-    selectedWeek !== null && weekly.weeks[selectedWeek]
-      ? selectedWeek
-      : (weekly.hotIndex ?? weekly.weeks.length - 1);
+  const matchedIdx =
+    selectedWeekFrom !== null ? weekly.weeks.findIndex((w) => w.from === selectedWeekFrom) : -1;
+  const activeIdx = matchedIdx >= 0 ? matchedIdx : (weekly.hotIndex ?? weekly.weeks.length - 1);
   const activeWeek = weekly.weeks[activeIdx];
   const isCurrentWeek = activeIdx === weekly.weeks.length - 1;
 
@@ -894,7 +893,7 @@ function buildWeeklySection(doc, weekly, selectedWeek, onSelectWeek) {
       `Week of ${label}: ${w.applied} sent, ${w.replies} replies, ${w.interviews} interviews`,
     );
     btn.textContent = label;
-    btn.addEventListener("click", () => onSelectWeek(i));
+    btn.addEventListener("click", () => onSelectWeek(w.from));
     selector.append(btn);
   }
   card.append(selector);
@@ -1129,9 +1128,10 @@ function buildNextActionsSection(doc, actions) {
  *
  * @param {Document} doc
  * @param {OverviewCostsSummary} costs
+ * @param {string | null} costsError
  * @returns {HTMLElement}
  */
-function buildCostsSection(doc, costs) {
+function buildCostsSection(doc, costs, costsError) {
   const card = el(doc, "section", "ov-panel ov-costs-panel");
   card.setAttribute("aria-labelledby", "ov-costs-heading");
   card.setAttribute("data-testid", "overview-costs");
@@ -1146,10 +1146,14 @@ function buildCostsSection(doc, costs) {
   manageLink.className = "ov-btn-link";
   manageLink.href = hashFor("ready");
   manageLink.setAttribute("data-ov-link", "costs-manage");
-  manageLink.textContent = "Manage in Ready";
+  manageLink.textContent = "Ready to Send";
   head.append(titleWrap, manageLink);
   card.append(head);
 
+  if (costsError) {
+    card.append(el(doc, "p", "ov-tools-error", costsError));
+    return card;
+  }
   if (!costs.available || costs.items.length === 0) {
     card.append(
       el(
@@ -1211,10 +1215,11 @@ function buildCostsSection(doc, costs) {
  *
  * @param {Document} doc
  * @param {OverviewResumeSummary} resume
+ * @param {string | null} resumeError
  * @param {() => void} onOpenReader
  * @returns {HTMLElement}
  */
-function buildMasterResumeSection(doc, resume, onOpenReader) {
+function buildMasterResumeSection(doc, resume, resumeError, onOpenReader) {
   const card = el(doc, "section", "ov-panel ov-resume-panel");
   card.setAttribute("aria-labelledby", "ov-resume-heading");
   card.setAttribute("data-testid", "overview-resume");
@@ -1233,6 +1238,16 @@ function buildMasterResumeSection(doc, resume, onOpenReader) {
   head.append(titleWrap);
   card.append(head);
 
+  if (resumeError) {
+    card.append(el(doc, "p", "ov-tools-error", resumeError));
+    return card;
+  }
+  if (resume.available && resume.present && !resume.readable) {
+    card.append(
+      el(doc, "p", "ov-tools-error", resume.readError || "Could not read master resume (cv.md)."),
+    );
+    return card;
+  }
   if (!resume.available || !resume.present) {
     card.append(
       el(doc, "p", "ov-panel-empty", "No master resume (cv.md) found in this workspace yet."),
@@ -1309,17 +1324,20 @@ function buildMasterResumeSection(doc, resume, onOpenReader) {
  * @param {Document} doc
  * @param {OverviewResumeSummary} resume
  * @param {() => void} onClose
- * @returns {HTMLElement}
+ * @returns {HTMLDialogElement}
  */
 function buildResumeReaderModal(doc, resume, onClose) {
-  const backdrop = el(doc, "div", "ov-modal-backdrop");
-  backdrop.setAttribute("role", "dialog");
-  backdrop.setAttribute("aria-modal", "true");
-  backdrop.setAttribute("aria-labelledby", "ov-resume-modal-title");
-  backdrop.setAttribute("data-testid", "overview-resume-modal");
+  const modal = doc.createElement("dialog");
+  modal.className = "ov-modal-dialog";
+  modal.setAttribute("aria-labelledby", "ov-resume-modal-title");
+  modal.setAttribute("data-testid", "overview-resume-modal");
 
-  backdrop.addEventListener("click", (ev) => {
-    if (ev.target === backdrop) onClose();
+  modal.addEventListener("click", (ev) => {
+    if (ev.target === modal) onClose();
+  });
+  modal.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    onClose();
   });
 
   const dialog = el(doc, "div", "ov-modal-card");
@@ -1358,8 +1376,8 @@ function buildResumeReaderModal(doc, resume, onClose) {
   }
 
   dialog.append(head, body);
-  backdrop.append(dialog);
-  return backdrop;
+  modal.append(dialog);
+  return modal;
 }
 
 /**
@@ -1426,9 +1444,14 @@ function buildToolsSection(doc, tools, rechecking, toolsError, onRecheckAll) {
   recheckBtn.setAttribute("data-testid", "overview-tools-recheck");
   recheckBtn.setAttribute("data-ov-link", "tools-recheck");
   const busy = rechecking || tools.running;
-  recheckBtn.disabled = busy || !tools.available;
-  recheckBtn.textContent = busy ? "Checking..." : "Recheck All";
-  recheckBtn.addEventListener("click", onRecheckAll);
+  if (busy || !tools.available) {
+    recheckBtn.setAttribute("aria-disabled", "true");
+  }
+  recheckBtn.textContent = busy ? "Checking..." : "Recheck all";
+  recheckBtn.addEventListener("click", () => {
+    if (busy || !tools.available) return;
+    onRecheckAll();
+  });
 
   headActions.append(fullLink, recheckBtn);
   head.append(titleWrap, headActions);
@@ -1532,18 +1555,22 @@ export function mountOverview(doc, options = {}) {
   let currentLayout = getCurrentWarroomLayout();
   /** @type {unknown} */
   let readyPayload = null;
+  /** @type {string | null} */
+  let readyError = null;
   /** @type {unknown} */
   let profilePayload = null;
+  /** @type {string | null} */
+  let profileError = null;
   /** @type {unknown} */
   let toolsPayload = null;
   /** @type {unknown} */
   let actionQueuePayload = null;
-  /** @type {number | null} */
-  let selectedWeek = null;
+  /** @type {string | null} */
+  let selectedWeekFrom = null;
   let toolsRechecking = false;
   /** @type {string | null} */
   let toolsError = null;
-  /** @type {HTMLElement | null} */
+  /** @type {HTMLDialogElement | null} */
   let resumeModal = null;
   let loading = true;
   /** @type {string | null} */
@@ -1552,30 +1579,25 @@ export function mountOverview(doc, options = {}) {
 
   const closeResumeModal = () => {
     if (resumeModal !== null) {
+      if (resumeModal.open) resumeModal.close();
       resumeModal.remove();
       resumeModal = null;
-      doc.removeEventListener("keydown", onModalKeydown);
       const trigger = section.querySelector('[data-testid="overview-resume-read"]');
       if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
-    }
-  };
-
-  /** @param {KeyboardEvent} ev */
-  const onModalKeydown = (ev) => {
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      closeResumeModal();
     }
   };
 
   const openResumeModal = () => {
     closeResumeModal();
     const summary = summarizeMasterResume(profilePayload);
-    if (!summary.present) return;
-    resumeModal = buildResumeReaderModal(doc, summary, closeResumeModal);
-    doc.body.append(resumeModal);
-    doc.addEventListener("keydown", onModalKeydown);
-    const closeBtn = resumeModal.querySelector('[data-testid="overview-resume-close"]');
+    if (!summary.readable) return;
+    const modal = buildResumeReaderModal(doc, summary, closeResumeModal);
+    resumeModal = modal;
+    doc.body.append(modal);
+    if (typeof modal.showModal === "function") {
+      modal.showModal();
+    }
+    const closeBtn = modal.querySelector('[data-testid="overview-resume-close"]');
     if (closeBtn instanceof HTMLElement) closeBtn.focus();
   };
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -1699,8 +1721,8 @@ export function mountOverview(doc, options = {}) {
     const analyticsRow = el(doc, "div", "ov-analytics-grid");
     analyticsRow.append(
       buildFlowSection(doc, currentData.flow),
-      buildWeeklySection(doc, currentData.weekly, selectedWeek, (idx) => {
-        selectedWeek = idx;
+      buildWeeklySection(doc, currentData.weekly, selectedWeekFrom, (from) => {
+        selectedWeekFrom = from;
         render();
       }),
     );
@@ -1733,8 +1755,13 @@ export function mountOverview(doc, options = {}) {
     // OV8 Monthly Costs + OV9 Master Resume
     const workspacePair = el(doc, "div", "ov-workspace-pair");
     workspacePair.append(
-      buildCostsSection(doc, summarizeCareerCosts(readyPayload)),
-      buildMasterResumeSection(doc, summarizeMasterResume(profilePayload), openResumeModal),
+      buildCostsSection(doc, summarizeCareerCosts(readyPayload), readyError),
+      buildMasterResumeSection(
+        doc,
+        summarizeMasterResume(profilePayload),
+        profileError,
+        openResumeModal,
+      ),
     );
     fragment.append(workspacePair);
 
@@ -1775,18 +1802,25 @@ export function mountOverview(doc, options = {}) {
     }
 
     try {
-      /** @param {string} url */
-      const fetchOptionalJson = async (url) => {
+      /**
+       * @param {string} url
+       * @param {string} fallbackError
+       * @returns {Promise<{ data: unknown, error: string | null }>}
+       */
+      const fetchModuleJson = async (url, fallbackError) => {
         try {
           const r = await fetchFn(url, {
             headers: { Accept: "application/json" },
             cache: "no-store",
             signal,
           });
-          if (!r.ok) return null;
-          return await r.json();
-        } catch {
-          return null;
+          if (!r.ok) {
+            return { data: null, error: fallbackError };
+          }
+          return { data: await r.json(), error: null };
+        } catch (err) {
+          if (isAbortError(err)) return { data: null, error: null };
+          return { data: null, error: fallbackError };
         }
       };
 
@@ -1806,12 +1840,21 @@ export function mountOverview(doc, options = {}) {
           .map((s) => s.trim())
           .filter(Boolean),
       );
+      const emptyMod = Promise.resolve({ data: null, error: null });
       const [payload, readyRes, profileRes, toolsRes, aqRes] = await Promise.all([
         /** @type {Promise<unknown>} */ (response.json()),
-        mods.has("ready") ? fetchOptionalJson("/api/ready") : Promise.resolve(null),
-        mods.has("profile") ? fetchOptionalJson("/api/profile") : Promise.resolve(null),
-        mods.has("tools") ? fetchOptionalJson("/api/tools") : Promise.resolve(null),
-        mods.has("action-queue") ? fetchOptionalJson("/api/action-queue") : Promise.resolve(null),
+        mods.has("ready")
+          ? fetchModuleJson("/api/ready", "Could not load monthly costs right now.")
+          : emptyMod,
+        mods.has("profile")
+          ? fetchModuleJson("/api/profile", "Could not load master resume right now.")
+          : emptyMod,
+        mods.has("tools")
+          ? fetchModuleJson("/api/tools", "Could not load tool status right now.")
+          : emptyMod,
+        mods.has("action-queue")
+          ? fetchModuleJson("/api/action-queue", "Could not load Action Queue.")
+          : emptyMod,
       ]);
       if (!guard.isCurrent(seq) || destroyed) return;
       if (!isValidOverviewResponse(payload)) {
@@ -1822,10 +1865,15 @@ export function mountOverview(doc, options = {}) {
         loadingAnnounceTimer = null;
       }
       currentData = payload;
-      readyPayload = readyRes;
-      profilePayload = profileRes;
-      toolsPayload = toolsRes;
-      actionQueuePayload = aqRes;
+      readyPayload = readyRes.data;
+      readyError = readyRes.error;
+      profilePayload = profileRes.data;
+      profileError = profileRes.error;
+      if (!toolsRechecking) {
+        toolsPayload = toolsRes.data;
+        toolsError = toolsRes.error;
+      }
+      actionQueuePayload = aqRes.data;
       loading = false;
       errorMessage = null;
       liveRegion.textContent = wasLoaded
