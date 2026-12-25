@@ -36,6 +36,8 @@ export interface ApplicationsRoutesOptions {
   /** Workspace folder, used to read the scan run log for the Overview status lights. */
   dataRoot?: string | undefined;
   workspace?: ApplicationsWorkspaceWriteOptions;
+  /** Optional secondary API modules mounted alongside /api/overview. */
+  overviewModules?: readonly string[];
 }
 
 /**
@@ -150,6 +152,9 @@ export function applicationsRoutes(options: ApplicationsRoutesOptions): Route[] 
 
   const overviewHandler = (req: IncomingMessage, res: ServerResponse): void => {
     res.setHeader("Cache-Control", "no-store");
+    if (options.overviewModules && options.overviewModules.length > 0) {
+      res.setHeader("X-Arsenal-Modules", options.overviewModules.join(","));
+    }
     const rawQuery = parseQueryRecord(req);
     if (Object.keys(rawQuery).length > 0) {
       throw new HttpError(400, "bad_query", "This endpoint takes no query parameters.");

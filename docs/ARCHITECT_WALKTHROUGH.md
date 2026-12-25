@@ -1447,6 +1447,20 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 
 - `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
+## Overview parity Part 2 (OV5 to OV12)
+
+What this stacked pull request builds (on top of Overview parity Part 1, PR #41):
+
+- **OV5 Pipeline Flow (`arsenal/src/overview/analytics.ts`, `arsenal/public/js/pages/overview.js`):** Groups every sent application by score tier (Strong Fit 4.0+, Good Fit 3.0 to 3.9, Explore below 3.0, Unscored) and connects it with pure SVG ribbons to its current outcome (Waiting, Talking, Offer, Closed). Unsent roles (Evaluated, SKIP, Discarded) are left out.
+- **OV6 Applications per Week:** Aggregates the last 8 Monday-to-Sunday weeks from surviving status log events (with a fallback to applied dates when a workspace has no status log), showing sent applications, first replies, and interviews. Clicking or tabbing across the 8 week pills updates the live readout above the chart.
+- **OV7 Insights:** Surfaces up to 3 plain-language, data-backed cards (applications waiting 14 days or more, this week's pace versus the prior 4-week average, high-scoring evaluated roles not sent yet, upcoming interviews, or ready packets awaiting review). Only real pipeline signals appear here.
+- **OV8 Monthly Costs:** Reuses the existing `GET /api/ready` career costs store to display monthly equivalent spend, next upcoming charge, active recurring tools, and a link to manage items on Ready to Send.
+- **OV9 Master Resume:** Reuses `GET /api/profile` (`cv.md`) to display section, word, and certification counts, an Open Profile link, and a Read Resume modal built with pure DOM nodes (Escape closes and restores focus).
+- **OV10 Tools and Connectors:** Reuses `GET /api/tools` and `POST /api/tools/recheck` to show visible tool health rows, status summary counts, a Full List link, and a working Recheck All button.
+- **OV11 Pipeline Board:** Displays active roles across 5 progression columns (Evaluated, Applied, Responded, Interview, Offer) linking directly to each application detail view, plus an archived closed-role summary in the footer. Uses a clean responsive 5-column grid instead of a 2D/3D tilted canvas.
+- **OV12 Next Actions:** Merges open Action Queue items from `GET /api/action-queue` ahead of prioritized pipeline next steps (upcoming interviews, due follow-ups, ready packets, email actions, unread leads, stale applications, and top evaluated roles).
+- **Strict CSP and Tests:** Zero inline styles, zero `.style` assignments in browser JS, zero `innerHTML`, strict Zod `.strict()` schemas at the API boundary, unit and route tests in `tests/overview-part2.test.ts`, and Chromium E2E tests in `e2e/overview.spec.ts` covering interactions, strict CSP, and zero horizontal overflow across `1440x900`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+
 ## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.

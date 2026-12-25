@@ -4,6 +4,25 @@ import {
   overviewPulseSchema,
   type OverviewPulseOptions,
 } from "../overview/pulse.ts";
+import {
+  buildOverviewBoard,
+  buildOverviewFlow,
+  buildOverviewInsights,
+  buildOverviewNextActions,
+  buildOverviewWeekly,
+  overviewBoardSchema,
+  overviewFlowSchema,
+  overviewInsightSchema,
+  overviewNextActionSchema,
+  overviewWeeklySchema,
+  type AnalyticsAppInput,
+  type AnalyticsEventInput,
+  type OverviewBoard,
+  type OverviewFlow,
+  type OverviewInsight,
+  type OverviewNextAction,
+  type OverviewWeekly,
+} from "../overview/analytics.ts";
 import type { Database } from "../db/database.ts";
 import { withReadSnapshot } from "./query.ts";
 import {
@@ -103,8 +122,15 @@ export const overviewResponseSchema = z
     attention: z.array(overviewAttentionItemSchema),
     activity: z.array(overviewActivityItemSchema),
     pulse: overviewPulseSchema,
+    flow: overviewFlowSchema,
+    weekly: overviewWeeklySchema,
+    insights: z.array(overviewInsightSchema),
+    board: overviewBoardSchema,
+    nextActions: z.array(overviewNextActionSchema),
   })
   .strict();
+
+export type { OverviewBoard, OverviewFlow, OverviewInsight, OverviewNextAction, OverviewWeekly };
 
 export type OverviewKpis = z.infer<typeof overviewKpisSchema>;
 export type OverviewStatusBucket = z.infer<typeof overviewStatusBucketSchema>;
@@ -504,6 +530,51 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
       });
     }
 
+    const pulse = buildOverviewPulse(
+      db,
+      apps.map((app) => ({
+        id: app.id,
+        num: app.num,
+        effectiveDate: effectiveIsoDate(app),
+        active: app.status_id !== null && !terminalIds.has(app.status_id),
+        scored: app.score !== null && Number.isFinite(app.score),
+      })),
+      { ...options, now: () => now },
+    );
+
+    const analyticsApps: AnalyticsAppInput[] = apps.map((app) => ({
+      id: app.id,
+      num: app.num,
+      company: app.company,
+      role: app.role,
+      date: app.date,
+      effectiveDate: effectiveIsoDate(app),
+      score: app.score,
+      scoreText: app.score_text,
+      statusId: app.status_id,
+      terminal: app.status_id !== null && terminalIds.has(app.status_id),
+    }));
+
+    const chronologicalEvents: AnalyticsEventInput[] = [...events]
+      .sort((a, b) => {
+        const aDate = isValidCalendarIsoDate(a.date) ? a.date.trim() : "";
+        const bDate = isValidCalendarIsoDate(b.date) ? b.date.trim() : "";
+        if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+        if (a.line_no !== b.line_no) return a.line_no - b.line_no;
+        return a.id - b.id;
+      })
+      .map((ev) => ({
+        num: ev.num,
+        date: ev.date,
+        toState: ev.to_state,
+      }));
+
+    const flow = buildOverviewFlow(analyticsApps);
+    const weekly = buildOverviewWeekly(analyticsApps, chronologicalEvents, todayIso);
+    const insights = buildOverviewInsights(analyticsApps, weekly, pulse, todayIso);
+    const board = buildOverviewBoard(analyticsApps);
+    const nextActions = buildOverviewNextActions(analyticsApps, pulse, todayIso);
+
     return overviewResponseSchema.parse({
       ok: true,
       trackerFound,
@@ -523,17 +594,12 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
       breakdown,
       attention,
       activity,
-      pulse: buildOverviewPulse(
-        db,
-        apps.map((app) => ({
-          id: app.id,
-          num: app.num,
-          effectiveDate: effectiveIsoDate(app),
-          active: app.status_id !== null && !terminalIds.has(app.status_id),
-          scored: app.score !== null && Number.isFinite(app.score),
-        })),
-        { ...options, now: () => now },
-      ),
+      pulse,
+      flow,
+      weekly,
+      insights,
+      board,
+      nextActions,
     });
   });
 }
