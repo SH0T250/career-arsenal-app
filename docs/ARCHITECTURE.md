@@ -108,16 +108,16 @@ builds it, and `arsenal/src/server/security.ts` holds the small pure checks.
   treated as a write. A write needs an `Origin` that matches this server and
   `X-Dashboard: 1`. The custom header forces a CORS preflight, which the server
   never approves.
-- **Limits.** Headers are capped at 16 KiB. Each route passes its own JSON body
-  size limit to the body reader. Timeouts for receiving headers and requests,
+- **Limits.** Headers are capped at 16 KiB. Each route that reads a JSON body passes
+  its own size limit to the body reader. Timeouts for receiving headers and requests,
   and for idle connections, are short. The live update stream turns off the
   idle timeout while it is open.
 - **Static files.** Request paths are checked by `safeRelativePath`, then
   `streamConfinedFile` serves a file only if its real path stays inside the
   real static folder.
 - **Errors.** Errors raised as HTTP errors leave as
-  `{ ok: false, error: { code, message } }`, plus an optional
-  `snapshotRevision` for some conflicts. Unexpected errors are logged with
+  `{ ok: false, error: { code, message } }`, with an optional
+  `snapshotRevision` inside `error` for some conflicts. Unexpected errors are logged with
   fixed labels only, never with paths or request content.
 - **Shutdown.** On close, the server stops accepting connections, lets
   in-flight requests finish within a grace period, then closes the database.
@@ -155,9 +155,10 @@ assembled in `arsenal/src/server/routes.ts`.
   into SQLite, and the FTS5 table `search_index` holds searchable copies of
   those applications. These can be rebuilt from the files.
 - **App-owned records.** Some features, such as Interviews, Job leads, and
-  Email sweep, store their records in SQLite tables. Back up
-  `.arsenal/arsenal.db` together with the workspace. Stop the War Room cleanly
-  before copying it, and include `.arsenal/arsenal.db-wal` and
+  Email sweep, store their records in SQLite tables. Back up the database,
+  from the location described under SQLite above, together with the workspace.
+  Stop the War Room cleanly, and let any command line job that uses the
+  database finish, before copying it. Include `.arsenal/arsenal.db-wal` and
   `.arsenal/arsenal.db-shm` if they exist after an unclean exit.
 
 ### Search
@@ -212,8 +213,9 @@ interviews and job leads.
   `status`, and `shortcut`, wired to `npm run app` and the `app:*` scripts.
 - The launcher starts the server as a child process and waits for
   `GET /api/health` to report the instance id it expects. When it finds a
-  server already listening, it reuses it only if the health response matches
-  the recorded instance and workspace. It then opens a
+  server already listening, it reuses it only if the health response names
+  the same workspace. For `open`, and for `toggle` when it starts the app,
+  the launcher then opens a
   Chromium-based browser in app mode when one is found. Otherwise it opens the
   default browser.
 - It records the instance in a state file written atomically, with `0600`
@@ -236,14 +238,14 @@ interviews and job leads.
 
 ## Guardrails and testing
 
-| Layer            | Command                | What it checks                                                                                                                                                                                             |
-| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Formatting       | `npm run format:check` | Prettier formatting across the repository                                                                                                                                                                  |
-| Repository guard | `npm run guard`        | Tracked and untracked, non-ignored files for personal data patterns, email addresses outside example domains, excluded feature names, the upstream product name outside its allowlist, and em or en dashes |
-| Lint             | `npm run lint`         | ESLint with typescript-eslint                                                                                                                                                                              |
-| Types            | `npm run typecheck`    | Strict TypeScript for server code, browser scripts, and DOM tests                                                                                                                                          |
-| Unit and server  | `npm test`             | Vitest tests in `tests/`                                                                                                                                                                                   |
-| Browser          | `npm run test:e2e`     | Playwright tests in Chromium against a temporary workspace                                                                                                                                                 |
+| Layer            | Command                | What it checks                                                                                                                                                                                                         |
+| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Formatting       | `npm run format:check` | Prettier formatting across the repository                                                                                                                                                                              |
+| Repository guard | `npm run guard`        | Tracked and untracked, non-ignored files for personal data patterns, email addresses outside example and noreply domains, excluded feature names, the upstream product name outside its allowlist, and em or en dashes |
+| Lint             | `npm run lint`         | ESLint with typescript-eslint                                                                                                                                                                                          |
+| Types            | `npm run typecheck`    | Strict TypeScript for server code, browser scripts, and DOM tests                                                                                                                                                      |
+| Unit and server  | `npm test`             | Vitest tests in `tests/`                                                                                                                                                                                               |
+| Browser          | `npm run test:e2e`     | Playwright tests in Chromium against a temporary workspace                                                                                                                                                             |
 
 `npm run check` runs type checking, linting, formatting, unit tests, and the
 guard in one command.
@@ -265,8 +267,9 @@ runs.
   also reruns the server and database tests on Node 22.18.0, the oldest
   supported version.
 - **`engine`** runs the imported engine's own quick test suite
-  (`test-all.mjs --quick`) in shards, on the same operating systems as `check`
-  for each event, and judges known failures against
+  (`test-all.mjs --quick`) in shards, on Linux (Ubuntu 24.04), Windows, and macOS
+  for full runs, and on Ubuntu 24.04 only for a push event on another
+  branch, and judges known failures against
   `arsenal/known-engine-failures.json`.
 
 In `ci.yml`, workflow permissions are read-only, and checkouts do not keep
