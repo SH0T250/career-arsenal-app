@@ -678,6 +678,11 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
       await expect(page.getByTestId("overview-costs")).toContainText("Job Board Pro");
       await expect(page.getByTestId("overview-costs")).toContainText("$29.00");
 
+      // OV5 summary pills list score tiers and outcomes as readable text
+      const flowSummary = page.getByTestId("overview-flow").locator(".ov-flow-summary");
+      await expect(flowSummary.locator(".ov-flow-pill-tier").first()).toBeVisible();
+      await expect(flowSummary.locator("[data-outcome]").first()).toBeVisible();
+
       const week0 = page.getByTestId("overview-week-0");
       await week0.click();
       await expect(week0).toHaveAttribute("aria-pressed", "true");
@@ -700,7 +705,7 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
       const recheckBtn = page.getByTestId("overview-tools-recheck");
       await recheckBtn.focus();
       await recheckBtn.click();
-      await expect(recheckBtn).toHaveText("Recheck all", { timeout: 15_000 });
+      await expect(recheckBtn).toHaveText("Recheck All", { timeout: 15_000 });
       await expect(recheckBtn).toBeFocused();
       await expect(page.getByTestId("overview-tools")).toContainText("Checked");
 
@@ -744,6 +749,15 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
         }
         await page.goto(srv.url);
         await expect(page.getByTestId("overview-tools")).toBeVisible();
+        const flowLabel = page.getByTestId("overview-flow").locator(".ov-flow-lbl").first();
+        if (vp.width <= 480) {
+          await expect(flowLabel).toBeHidden();
+          await expect(
+            page.getByTestId("overview-flow").locator(".ov-flow-pill-tier").first(),
+          ).toBeVisible();
+        } else {
+          await expect(flowLabel).toBeVisible();
+        }
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
         );

@@ -249,6 +249,38 @@ function daysBetween(laterIso: string, earlierIso: string): number {
   return Math.round((a.getTime() - b.getTime()) / DAY_MS);
 }
 
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/** "Dec 25" from a YYYY-MM-DD day, or the original text when it is not a valid day. */
+function humanDay(iso: string): string {
+  const d = parseUtcDay(iso);
+  if (!d) return iso;
+  const month = SHORT_MONTHS[d.getUTCMonth()];
+  return month ? `${month} ${d.getUTCDate()}` : iso;
+}
+
+/** "2:00 PM" from "HH:MM", or the original text when it is not a valid clock time. */
+function humanClock(time: string): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
+  if (!m) return time;
+  const h = Number(m[1]);
+  if (h > 23 || Number(m[2]) > 59) return time;
+  return `${((h + 11) % 12) + 1}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
+}
+
 function tierOfScore(score: number | null): OverviewFlowTierId {
   if (score === null || !Number.isFinite(score)) return "unscored";
   if (score >= 4.0) return "strong";
@@ -260,7 +292,7 @@ function outcomeOfStatus(statusId: string | null, terminal: boolean): OverviewFl
   if (statusId === null) return null;
   const s = statusId.toLowerCase();
   if (s === "evaluated" || s === "skip" || s === "discarded" || s === "draft") return null;
-  if (s === "applied") return "waiting";
+  if (s === "applied" || s === "speculative") return "waiting";
   if (s === "responded" || s === "interview" || s === "assessment" || s === "screening") {
     return "talking";
   }
@@ -269,6 +301,21 @@ function outcomeOfStatus(statusId: string | null, terminal: boolean): OverviewFl
     return "closed";
   }
   return null;
+}
+
+/**
+ * Tracker numbers with a surviving reply, interview, offer, or rejection event on or before
+ * today. A role moved back to Applied can still have replied earlier, so follow-up copy must
+ * not claim that no reply was logged for these numbers.
+ */
+function repliedTrackerNums(events: readonly AnalyticsEventInput[], todayIso: string): Set<number> {
+  const replied = new Set<number>();
+  for (const ev of events) {
+    const date = ev.date.trim();
+    if (!parseUtcDay(date) || date > todayIso) continue;
+    if (REPLY_STATES.has(ev.toState.trim().toLowerCase())) replied.add(ev.num);
+  }
+  return replied;
 }
 
 /**
@@ -345,6 +392,19 @@ export function buildOverviewWeekly(
     };
   });
   const indexByStart = new Map(weeks.map((w, i) => [w.from, i]));
+  // Tracker numbers shared by more than one row (or flagged as duplicates) cannot be
+  // matched to a single row, so their status events are ignored in every column and
+  // each sent row falls back to its own applied date, counted once per row id.
+  const rowsByNum = new Map<number, number>();
+  const duplicatedNums = new Set<number>();
+  for (const app of apps) {
+    rowsByNum.set(app.num, (rowsByNum.get(app.num) ?? 0) + 1);
+    if (app.duplicateNum) duplicatedNums.add(app.num);
+  }
+  for (const [num, rows] of rowsByNum) {
+    if (rows > 1) duplicatedNums.add(num);
+  }
+
   const seenApplied = new Set<number>();
   const seenReplies = new Set<number>();
   const seenInterviews = new Set<number>();
@@ -356,7 +416,7 @@ export function buildOverviewWeekly(
     iso: string,
   ): void => {
     if (seen.has(num)) return;
-    if (!parseUtcDay(iso)) return;
+    if (!parseUtcDay(iso) || iso.trim() > todayIso) return;
     seen.add(num);
     const idx = indexByStart.get(weekStartMonday(iso));
     if (idx !== undefined) {
@@ -367,7 +427,8 @@ export function buildOverviewWeekly(
 
   for (const ev of events) {
     const date = ev.date.trim();
-    if (!parseUtcDay(date)) continue;
+    if (!parseUtcDay(date) || date > todayIso) continue;
+    if (duplicatedNums.has(ev.num)) continue;
     const state = ev.toState.trim().toLowerCase();
     if (state === "applied") record(seenApplied, "applied", ev.num, date);
     if (REPLY_STATES.has(state)) record(seenReplies, "replies", ev.num, date);
@@ -378,8 +439,8 @@ export function buildOverviewWeekly(
   for (const app of apps) {
     const outcome = outcomeOfStatus(app.statusId, app.terminal);
     if (outcome === null) continue;
-    if (app.effectiveDate === null) continue;
-    if (app.duplicateNum) {
+    if (app.effectiveDate === null || app.effectiveDate > todayIso) continue;
+    if (app.duplicateNum || duplicatedNums.has(app.num)) {
       if (seenFallbackIds.has(app.id) || !parseUtcDay(app.effectiveDate)) continue;
       seenFallbackIds.add(app.id);
       const idx = indexByStart.get(weekStartMonday(app.effectiveDate));
@@ -419,12 +480,15 @@ export function buildOverviewInsights(
   weekly: OverviewWeekly,
   pulse: OverviewPulse,
   todayIso: string,
+  events: readonly AnalyticsEventInput[] = [],
 ): OverviewInsight[] {
   const out: OverviewInsight[] = [];
 
+  const repliedNums = repliedTrackerNums(events, todayIso);
   const waiting14 = apps.filter(
     (app) =>
       app.statusId === "applied" &&
+      !repliedNums.has(app.num) &&
       app.effectiveDate !== null &&
       daysBetween(todayIso, app.effectiveDate) >= 14,
   );
@@ -495,7 +559,7 @@ export function buildOverviewInsights(
           : `${count} interviews scheduled in the next 7 days`,
       body:
         pulse.interviews.next !== null
-          ? `Next up: ${pulse.interviews.next.company} on ${pulse.interviews.next.date}.`
+          ? `Next up: ${pulse.interviews.next.company} on ${humanDay(pulse.interviews.next.date)}.`
           : "Review your prep pack and schedule before the call.",
       cta: "Open Interviews",
       href: "#interviews",
@@ -538,7 +602,6 @@ export function buildOverviewBoard(apps: readonly AnalyticsAppInput[]): Overview
   const grouped = new Map<OverviewBoardStageId, AnalyticsAppInput[]>();
   for (const [id] of BOARD_STAGES) grouped.set(id, []);
 
-  let activeCount = 0;
   let closedCount = 0;
 
   for (const app of apps) {
@@ -551,13 +614,11 @@ export function buildOverviewBoard(apps: readonly AnalyticsAppInput[]): Overview
       s === "offer"
     ) {
       grouped.get(s)?.push(app);
-      activeCount += 1;
+    } else if (s === "speculative") {
+      // A create-a-role pitch in flight sits with sent applications until a reply.
+      grouped.get("applied")?.push(app);
     } else if (s === "assessment" || s === "screening") {
       grouped.get("responded")?.push(app);
-      activeCount += 1;
-    } else if (s === "hired") {
-      grouped.get("offer")?.push(app);
-      activeCount += 1;
     } else if (
       app.terminal ||
       s === "rejected" ||
@@ -570,6 +631,11 @@ export function buildOverviewBoard(apps: readonly AnalyticsAppInput[]): Overview
       closedCount += 1;
     }
   }
+
+  // Same rule as the Part 1 Active KPI: a role with a known status that is not terminal.
+  // Offer is terminal but still needs a decision, so it stays in the Offer column.
+  // Hired is terminal and finished, so it is archived with the closed roles.
+  const activeCount = apps.filter((app) => app.statusId !== null && !app.terminal).length;
 
   const columns = BOARD_STAGES.map(([id, label]) => {
     const list = (grouped.get(id) ?? []).sort(compareBoardItems);
@@ -602,6 +668,7 @@ export function buildOverviewNextActions(
   apps: readonly AnalyticsAppInput[],
   pulse: OverviewPulse,
   todayIso: string,
+  events: readonly AnalyticsEventInput[] = [],
 ): OverviewNextAction[] {
   const actions: OverviewNextAction[] = [];
 
@@ -610,7 +677,7 @@ export function buildOverviewNextActions(
       id: "next-interview-soon",
       kind: "interview",
       title: `Prepare for ${pulse.interviews.next.company}`,
-      detail: `Scheduled ${pulse.interviews.next.date}${pulse.interviews.next.time ? ` at ${pulse.interviews.next.time}` : ""}`,
+      detail: `Scheduled ${humanDay(pulse.interviews.next.date)}${pulse.interviews.next.time ? ` at ${humanClock(pulse.interviews.next.time)}` : ""}`,
       badge: pulse.interviews.soonToday > 0 ? "Today" : "Tomorrow",
       tone: "warn",
       href: "#interviews",
@@ -675,10 +742,12 @@ export function buildOverviewNextActions(
     });
   }
 
+  const repliedNums = repliedTrackerNums(events, todayIso);
   const staleApplied = apps
     .filter(
       (app) =>
         app.statusId === "applied" &&
+        !repliedNums.has(app.num) &&
         app.effectiveDate !== null &&
         daysBetween(todayIso, app.effectiveDate) >= 14,
     )

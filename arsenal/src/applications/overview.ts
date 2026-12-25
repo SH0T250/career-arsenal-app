@@ -307,6 +307,7 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
     for (const s of states) {
       stateIdByLower.set(s.id.toLowerCase(), s.id);
       stateIdByLower.set(s.label.toLowerCase(), s.id);
+      for (const alias of s.aliases) stateIdByLower.set(alias.toLowerCase(), s.id);
     }
     const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
 
@@ -567,14 +568,26 @@ export function queryOverview(db: Database, options: OverviewPulseOptions = {}):
       .map((ev) => ({
         num: ev.num,
         date: ev.date,
-        toState: ev.to_state,
+        // Resolve configured labels and aliases to canonical ids before counting milestones.
+        toState: stateIdByLower.get(ev.to_state.trim().toLowerCase()) ?? ev.to_state,
       }));
 
     const flow = buildOverviewFlow(analyticsApps);
     const weekly = buildOverviewWeekly(analyticsApps, chronologicalEvents, todayIso);
-    const insights = buildOverviewInsights(analyticsApps, weekly, pulse, todayIso);
+    const insights = buildOverviewInsights(
+      analyticsApps,
+      weekly,
+      pulse,
+      todayIso,
+      chronologicalEvents,
+    );
     const board = buildOverviewBoard(analyticsApps);
-    const nextActions = buildOverviewNextActions(analyticsApps, pulse, todayIso);
+    const nextActions = buildOverviewNextActions(
+      analyticsApps,
+      pulse,
+      todayIso,
+      chronologicalEvents,
+    );
 
     return overviewResponseSchema.parse({
       ok: true,

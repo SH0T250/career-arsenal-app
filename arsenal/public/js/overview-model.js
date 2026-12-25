@@ -1294,6 +1294,8 @@ export function summarizeCareerCosts(readyPayload) {
  * @property {string} [text]
  * @property {boolean} [ordered]
  * @property {string[]} [items]
+ * @property {string[]} [headers]
+ * @property {string[][]} [rows]
  *
  * @typedef {object} OverviewResumeSummary
  * @property {boolean} available
@@ -1411,6 +1413,7 @@ export function summarizeMasterResume(profilePayload) {
  * @property {number} nextRefreshMinutes
  * @property {{ green: number, yellow: number, red: number, gray: number }} counts
  * @property {OverviewToolRow[]} visibleTools
+ * @property {number} hiddenCount
  */
 
 /**
@@ -1429,6 +1432,7 @@ export function summarizeToolsForOverview(toolsPayload) {
       nextRefreshMinutes: 30,
       counts: emptyCounts,
       visibleTools: [],
+      hiddenCount: 0,
     };
   }
   const t = /** @type {Record<string, unknown>} */ (toolsPayload);
@@ -1440,6 +1444,7 @@ export function summarizeToolsForOverview(toolsPayload) {
       nextRefreshMinutes: 30,
       counts: emptyCounts,
       visibleTools: [],
+      hiddenCount: 0,
     };
   }
   const rawCounts =
@@ -1485,6 +1490,7 @@ export function summarizeToolsForOverview(toolsPayload) {
         : 30,
     counts,
     visibleTools,
+    hiddenCount: t.tools.length - visibleTools.length,
   };
 }
 
@@ -1536,7 +1542,21 @@ export function mergeNextActions(actionQueuePayload, pipelineActions, limit = 8)
               ? `Added ${added}`
               : "Open item in Action Queue";
         const rawLink = typeof item.link === "string" ? item.link.trim() : "";
-        const href = /^#[\w/-]{1,40}$/.test(rawLink) ? rawLink : "#overview";
+        // Keep in-app hash links and safe https links. Anything else gets an empty href,
+        // and the Overview renders that item as a button that jumps to the Action Queue.
+        let href = "";
+        if (/^#[\w/-]{1,40}$/.test(rawLink)) {
+          href = rawLink;
+        } else if (/^https:\/\//i.test(rawLink)) {
+          try {
+            const parsed = new URL(rawLink);
+            if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+              href = parsed.href;
+            }
+          } catch {
+            href = "";
+          }
+        }
         const badge = added ? `Added ${added}` : "Action Queue";
         merged.push({
           id,

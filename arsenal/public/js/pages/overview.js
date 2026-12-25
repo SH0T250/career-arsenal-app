@@ -722,8 +722,22 @@ function buildFlowSection(doc, flow) {
   wrap.append(svg);
   card.append(wrap);
 
-  // Compact mobile-friendly summary pills below the SVG
+  // Readable summary pills (real list) for score tiers and outcomes. They stay legible on
+  // phones and grow with the 200% text setting, unlike the fixed-size SVG labels.
   const legend = el(doc, "ul", "ov-flow-summary");
+  legend.setAttribute("aria-label", "Pipeline Flow Summary");
+  for (const tier of flow.tiers) {
+    const li = el(doc, "li", "ov-flow-pill ov-flow-pill-tier");
+    li.setAttribute("data-tier", tier.id);
+    const dot = el(doc, "span", "ov-flow-pill-dot");
+    dot.setAttribute("aria-hidden", "true");
+    li.append(
+      dot,
+      el(doc, "span", "ov-flow-pill-label", tier.label),
+      el(doc, "span", "ov-flow-pill-count", `${tier.count} (${tier.share}%)`),
+    );
+    legend.append(li);
+  }
   for (const out of flow.outcomes) {
     const li = el(doc, "li", "ov-flow-pill");
     li.setAttribute("data-outcome", out.id);
@@ -734,6 +748,28 @@ function buildFlowSection(doc, flow) {
     legend.append(li);
   }
   card.append(legend);
+  // Tier-to-outcome counts as readable text, so the ribbon details are not tooltip-only.
+  if (flow.links.length > 0) {
+    const tierLabels = new Map(flow.tiers.map((tier) => [tier.id, tier.label]));
+    const outcomeLabels = new Map(flow.outcomes.map((out) => [out.id, out.label]));
+    const paths = el(doc, "ul", "ov-flow-paths");
+    paths.setAttribute("aria-label", "Pipeline Flow Paths");
+    paths.setAttribute("data-testid", "overview-flow-paths");
+    for (const link of flow.links) {
+      const li = el(doc, "li", "ov-flow-path");
+      li.append(
+        el(
+          doc,
+          "span",
+          "ov-flow-path-label",
+          `${tierLabels.get(link.from) ?? link.from} to ${outcomeLabels.get(link.to) ?? link.to}`,
+        ),
+        el(doc, "span", "ov-flow-path-count", String(link.count)),
+      );
+      paths.append(li);
+    }
+    card.append(paths);
+  }
   return card;
 }
 
@@ -1071,9 +1107,10 @@ function buildPipelineBoardSection(doc, board) {
  *
  * @param {Document} doc
  * @param {OverviewNextAction[]} actions
+ * @param {string | null} [queueError]
  * @returns {HTMLElement}
  */
-function buildNextActionsSection(doc, actions) {
+function buildNextActionsSection(doc, actions, queueError = null) {
   const card = el(doc, "section", "ov-panel ov-next-panel");
   card.setAttribute("aria-labelledby", "ov-next-heading");
   card.setAttribute("data-testid", "overview-next-actions");
@@ -1089,9 +1126,23 @@ function buildNextActionsSection(doc, actions) {
   head.append(title, countBadge);
   card.append(head);
 
+  if (queueError) {
+    const note = el(doc, "p", "ov-next-error", queueError);
+    note.setAttribute("role", "status");
+    note.setAttribute("data-testid", "overview-next-queue-error");
+    card.append(note);
+  }
+
   if (actions.length === 0) {
     card.append(
-      el(doc, "p", "ov-panel-empty", "All caught up. No immediate next actions waiting on you."),
+      el(
+        doc,
+        "p",
+        "ov-panel-empty",
+        queueError
+          ? "Pipeline next steps will show here once they apply."
+          : "All caught up. No immediate next actions waiting on you.",
+      ),
     );
     return card;
   }
@@ -1101,9 +1152,33 @@ function buildNextActionsSection(doc, actions) {
     const li = el(doc, "li", "ov-next-item");
     li.setAttribute("data-testid", `overview-next-${item.id}`);
 
-    const link = doc.createElement("a");
+    /** @type {HTMLAnchorElement | HTMLButtonElement} */
+    let link;
+    if (item.href) {
+      const anchor = doc.createElement("a");
+      anchor.href = item.href;
+      if (/^https:\/\//i.test(item.href)) {
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      }
+      link = anchor;
+    } else {
+      // No usable destination: jump to the Action Queue panel on this page.
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => {
+        const queue = doc.getElementById("action-queue");
+        if (!(queue instanceof HTMLElement) || queue.hidden) return;
+        queue.scrollIntoView({ block: "start" });
+        const queueHeading = queue.querySelector("h2");
+        if (queueHeading instanceof HTMLElement) {
+          queueHeading.tabIndex = -1;
+          queueHeading.focus({ preventScroll: true });
+        }
+      });
+      link = button;
+    }
     link.className = "ov-next-link";
-    link.href = item.href;
     link.setAttribute("data-ov-link", `next-${item.id}`);
 
     const main = el(doc, "div", "ov-next-main");
@@ -1339,6 +1414,8 @@ function buildResumeReaderModal(doc, resume, onClose) {
     ev.preventDefault();
     onClose();
   });
+  // Some browsers close a dialog on a repeated Escape without firing cancel.
+  modal.addEventListener("close", () => onClose());
 
   const dialog = el(doc, "div", "ov-modal-card");
   const head = el(doc, "div", "ov-modal-head");
@@ -1367,6 +1444,42 @@ function buildResumeReaderModal(doc, resume, onClose) {
       body.append(list);
     } else if (block.type === "quote") {
       body.append(el(doc, "blockquote", "ov-rv-quote", block.text ?? ""));
+    } else if (block.type === "code") {
+      const pre = el(doc, "pre", "ov-rv-code");
+      pre.tabIndex = 0;
+      pre.setAttribute("role", "region");
+      pre.setAttribute("aria-label", "Resume code block");
+      pre.append(el(doc, "code", "", block.text ?? ""));
+      body.append(pre);
+    } else if (block.type === "table" && Array.isArray(block.headers)) {
+      const tableWrap = el(doc, "div", "ov-rv-table-wrap");
+      tableWrap.tabIndex = 0;
+      tableWrap.setAttribute("role", "region");
+      tableWrap.setAttribute("aria-label", "Resume table");
+      const table = el(doc, "table", "ov-rv-table");
+      const thead = el(doc, "thead");
+      const headRow = el(doc, "tr");
+      for (const cell of block.headers) {
+        const th = el(doc, "th", "", typeof cell === "string" ? cell : "");
+        th.setAttribute("scope", "col");
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+      if (Array.isArray(block.rows) && block.rows.length > 0) {
+        const tbody = el(doc, "tbody");
+        for (const row of block.rows) {
+          if (!Array.isArray(row)) continue;
+          const tr = el(doc, "tr");
+          for (const cell of row) {
+            tr.append(el(doc, "td", "", typeof cell === "string" ? cell : ""));
+          }
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      tableWrap.append(table);
+      body.append(tableWrap);
     } else if (block.type === "rule") {
       body.append(doc.createElement("hr"));
     }
@@ -1428,6 +1541,18 @@ function buildToolsSection(doc, tools, rechecking, toolsError, onRecheckAll) {
       tools.updated ? `Checked ${formatRelativeChecked(tools.updated)}.` : "Not checked yet.",
     );
     summaryRow.append(when);
+    if (tools.hiddenCount > 0) {
+      summaryRow.append(
+        el(
+          doc,
+          "span",
+          "ov-tools-when",
+          tools.hiddenCount === 1
+            ? "Counts include 1 hidden tool."
+            : `Counts include ${tools.hiddenCount} hidden tools.`,
+        ),
+      );
+    }
     titleWrap.append(summaryRow);
   }
 
@@ -1447,7 +1572,7 @@ function buildToolsSection(doc, tools, rechecking, toolsError, onRecheckAll) {
   if (busy || !tools.available) {
     recheckBtn.setAttribute("aria-disabled", "true");
   }
-  recheckBtn.textContent = busy ? "Checking..." : "Recheck all";
+  recheckBtn.textContent = busy ? "Checking..." : "Recheck All";
   recheckBtn.addEventListener("click", () => {
     if (busy || !tools.available) return;
     onRecheckAll();
@@ -1489,7 +1614,16 @@ function buildToolsSection(doc, tools, rechecking, toolsError, onRecheckAll) {
       main.append(el(doc, "p", "ov-tool-note", `Note: ${t.note}`));
     }
 
-    const side = el(doc, "span", "ov-tool-checked", formatRelativeChecked(t.checked));
+    const statusWords = {
+      green: "Working",
+      yellow: "Needs a Look",
+      red: "Broken",
+      gray: "Not Checked",
+    };
+    const side = el(doc, "div", "ov-tool-side");
+    const statusLabel = el(doc, "span", "ov-tool-status", statusWords[t.status] ?? "Not Checked");
+    statusLabel.setAttribute("data-status", t.status);
+    side.append(statusLabel, el(doc, "span", "ov-tool-checked", formatRelativeChecked(t.checked)));
     li.append(dot, main, side);
     list.append(li);
   }
@@ -1566,8 +1700,13 @@ export function mountOverview(doc, options = {}) {
   /** @type {unknown} */
   let actionQueuePayload = null;
   /** @type {string | null} */
+  let actionQueueError = null;
+  /** @type {string | null} */
   let selectedWeekFrom = null;
   let toolsRechecking = false;
+  // Bumped on every Recheck All so a page load that started earlier cannot
+  // overwrite the fresh tool status with stale results.
+  let toolsRecheckSeq = 0;
   /** @type {string | null} */
   let toolsError = null;
   /** @type {HTMLDialogElement | null} */
@@ -1576,12 +1715,16 @@ export function mountOverview(doc, options = {}) {
   /** @type {string | null} */
   let errorMessage = null;
   let destroyed = false;
+  /** @type {Set<string>} */
+  let enabledModules = new Set();
 
   const closeResumeModal = () => {
     if (resumeModal !== null) {
-      if (resumeModal.open) resumeModal.close();
-      resumeModal.remove();
+      const modal = resumeModal;
+      // Clear the reference first so the dialog close event cannot re-enter this cleanup.
       resumeModal = null;
+      if (modal.open) modal.close();
+      modal.remove();
       const trigger = section.querySelector('[data-testid="overview-resume-read"]');
       if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
     }
@@ -1632,6 +1775,50 @@ export function mountOverview(doc, options = {}) {
           : `${currentData.issues} sync issues were logged during the latest workspace scan.`;
       banner.append(el(doc, "p", "ov-notice-text", label));
       bannerSlot.append(banner);
+    }
+  };
+
+  /**
+   * @param {DocumentFragment} target
+   */
+  const appendWorkspacePanels = (target) => {
+    // OV8 Monthly Costs + OV9 Master Resume (hidden when their module is not mounted)
+    const showCosts = enabledModules.has("ready");
+    const showResume = enabledModules.has("profile");
+    if (showCosts || showResume) {
+      const workspacePair = el(doc, "div", "ov-workspace-pair");
+      if (showCosts) {
+        workspacePair.append(
+          buildCostsSection(doc, summarizeCareerCosts(readyPayload), readyError),
+        );
+      }
+      if (showResume) {
+        workspacePair.append(
+          buildMasterResumeSection(
+            doc,
+            summarizeMasterResume(profilePayload),
+            profileError,
+            openResumeModal,
+          ),
+        );
+      }
+      if (!(showCosts && showResume)) workspacePair.classList.add("ov-workspace-pair-single");
+      target.append(workspacePair);
+    }
+
+    // OV10 Tools and Connectors (hidden when the tools module is not mounted)
+    if (enabledModules.has("tools")) {
+      target.append(
+        buildToolsSection(
+          doc,
+          summarizeToolsForOverview(toolsPayload),
+          toolsRechecking,
+          toolsError,
+          () => {
+            void recheckAllTools();
+          },
+        ),
+      );
     }
   };
 
@@ -1707,6 +1894,17 @@ export function mountOverview(doc, options = {}) {
         buildNeedsYou(doc, currentData.pulse),
         card,
       );
+      // Optional modules can hold data even when the tracker has no rows.
+      if (enabledModules.has("action-queue") || currentData.nextActions.length > 0) {
+        emptyWrap.append(
+          buildNextActionsSection(
+            doc,
+            mergeNextActions(actionQueuePayload, currentData.nextActions),
+            actionQueueError,
+          ),
+        );
+      }
+      appendWorkspacePanels(emptyWrap);
       bodySlot.replaceChildren(emptyWrap);
       restoreFocusKey(section, focusKey, heading);
       return;
@@ -1739,7 +1937,7 @@ export function mountOverview(doc, options = {}) {
     const primaryCol = el(doc, "div", "ov-col-primary");
     const mergedNext = mergeNextActions(actionQueuePayload, currentData.nextActions);
     primaryCol.append(
-      buildNextActionsSection(doc, mergedNext),
+      buildNextActionsSection(doc, mergedNext, actionQueueError),
       buildAttentionSection(doc, currentData.attention),
     );
 
@@ -1752,31 +1950,7 @@ export function mountOverview(doc, options = {}) {
     columns.append(primaryCol, secondaryCol);
     fragment.append(columns);
 
-    // OV8 Monthly Costs + OV9 Master Resume
-    const workspacePair = el(doc, "div", "ov-workspace-pair");
-    workspacePair.append(
-      buildCostsSection(doc, summarizeCareerCosts(readyPayload), readyError),
-      buildMasterResumeSection(
-        doc,
-        summarizeMasterResume(profilePayload),
-        profileError,
-        openResumeModal,
-      ),
-    );
-    fragment.append(workspacePair);
-
-    // OV10 Tools and Connectors
-    fragment.append(
-      buildToolsSection(
-        doc,
-        summarizeToolsForOverview(toolsPayload),
-        toolsRechecking,
-        toolsError,
-        () => {
-          void recheckAllTools();
-        },
-      ),
-    );
+    appendWorkspacePanels(fragment);
 
     bodySlot.replaceChildren(fragment);
     if (currentLayout !== null) applyWarroomLayoutToDom(section, currentLayout);
@@ -1786,6 +1960,8 @@ export function mountOverview(doc, options = {}) {
   const loadOverview = async () => {
     if (destroyed) return;
     const { seq, signal } = guard.next();
+    const recheckSeqAtStart = toolsRecheckSeq;
+    const recheckBusyAtStart = toolsRechecking;
 
     const wasLoaded = currentData !== null;
     if (!wasLoaded) {
@@ -1834,28 +2010,13 @@ export function mountOverview(doc, options = {}) {
         throw new Error(`Server returned ${response.status}.`);
       }
       const modHeader = response.headers?.get("x-arsenal-modules") ?? "";
-      const mods = new Set(
+      enabledModules = new Set(
         modHeader
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
       );
-      const emptyMod = Promise.resolve({ data: null, error: null });
-      const [payload, readyRes, profileRes, toolsRes, aqRes] = await Promise.all([
-        /** @type {Promise<unknown>} */ (response.json()),
-        mods.has("ready")
-          ? fetchModuleJson("/api/ready", "Could not load monthly costs right now.")
-          : emptyMod,
-        mods.has("profile")
-          ? fetchModuleJson("/api/profile", "Could not load master resume right now.")
-          : emptyMod,
-        mods.has("tools")
-          ? fetchModuleJson("/api/tools", "Could not load tool status right now.")
-          : emptyMod,
-        mods.has("action-queue")
-          ? fetchModuleJson("/api/action-queue", "Could not load Action Queue.")
-          : emptyMod,
-      ]);
+      const payload = await response.json();
       if (!guard.isCurrent(seq) || destroyed) return;
       if (!isValidOverviewResponse(payload)) {
         throw new Error("Received an unexpected overview payload.");
@@ -1864,21 +2025,53 @@ export function mountOverview(doc, options = {}) {
         clearTimeout(loadingAnnounceTimer);
         loadingAnnounceTimer = null;
       }
+      // Render the core Overview as soon as it arrives. Optional modules fill in
+      // their own cards afterwards, so one slow module cannot hold the page.
       currentData = payload;
-      readyPayload = readyRes.data;
-      readyError = readyRes.error;
-      profilePayload = profileRes.data;
-      profileError = profileRes.error;
-      if (!toolsRechecking) {
-        toolsPayload = toolsRes.data;
-        toolsError = toolsRes.error;
-      }
-      actionQueuePayload = aqRes.data;
       loading = false;
       errorMessage = null;
       liveRegion.textContent = wasLoaded
         ? `Overview updated. ${payload.kpis.active} active of ${payload.total} total.`
         : `Overview loaded. ${payload.kpis.active} active of ${payload.total} total.`;
+      render();
+
+      const emptyMod = Promise.resolve({ data: null, error: null });
+      const [readyRes, profileRes, toolsRes, aqRes] = await Promise.all([
+        enabledModules.has("ready")
+          ? fetchModuleJson("/api/ready", "Could not load monthly costs right now.")
+          : emptyMod,
+        enabledModules.has("profile")
+          ? fetchModuleJson("/api/profile", "Could not load master resume right now.")
+          : emptyMod,
+        enabledModules.has("tools")
+          ? fetchModuleJson("/api/tools", "Could not load tool status right now.")
+          : emptyMod,
+        enabledModules.has("action-queue")
+          ? fetchModuleJson("/api/action-queue", "Could not load Action Queue.")
+          : emptyMod,
+      ]);
+      if (!guard.isCurrent(seq) || destroyed) return;
+      readyPayload = readyRes.data;
+      readyError = readyRes.error;
+      profilePayload = profileRes.data;
+      profileError = profileRes.error;
+      if (!toolsRechecking && !recheckBusyAtStart && recheckSeqAtStart === toolsRecheckSeq) {
+        toolsPayload = toolsRes.data;
+        toolsError = toolsRes.error;
+      }
+      if (!enabledModules.has("action-queue")) {
+        actionQueuePayload = null;
+        actionQueueError = null;
+      } else if (aqRes.error) {
+        // Keep the last successful queue so a failed refresh does not read as caught up.
+        actionQueueError = "Could not load Action Queue. Showing the last loaded items.";
+        if (actionQueuePayload === null) {
+          actionQueueError = "Could not load Action Queue right now.";
+        }
+      } else {
+        actionQueuePayload = aqRes.data;
+        actionQueueError = null;
+      }
       render();
     } catch (error) {
       if (isAbortError(error) || !guard.isCurrent(seq) || destroyed) return;
@@ -1894,6 +2087,7 @@ export function mountOverview(doc, options = {}) {
   const recheckAllTools = async () => {
     if (destroyed || toolsRechecking) return;
     toolsRechecking = true;
+    toolsRecheckSeq += 1;
     toolsError = null;
     render();
     try {
