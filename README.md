@@ -2,7 +2,7 @@
 
 <h1 align="center">Career Arsenal</h1>
 
-<p align="center"><b>A local-first job search command center.</b><br>The War Room runs on your own computer and gives you one dashboard to see where every application stands.</p>
+<p align="center"><b>A local-first job search command center.</b><br>The War Room runs on your own computer and puts every application, interview, lead, and follow-up in one dashboard.</p>
 
 <p align="center">
   <a href="https://github.com/SH0T250/career-arsenal-app/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SH0T250/career-arsenal-app/ci.yml?branch=main&label=CI&style=for-the-badge"></a>
@@ -10,7 +10,7 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge"></a>
 </p>
 
-![Career Arsenal War Room Overview page with pipeline KPIs, a Needs attention queue, a pipeline breakdown, and recent activity, using fictional demo data](docs/assets/war-room-overview.png)
+![Career Arsenal War Room Overview page with the top bar, the Action Queue strip, pipeline KPIs, a Needs attention queue, a pipeline breakdown, and recent activity, using fictional demo data](docs/assets/war-room-overview-current.png)
 
 <p align="center"><sub>The Overview page, the first page the War Room opens. Every screenshot in this README uses the fictional data in <code>demo/</code>.</sub></p>
 
@@ -45,7 +45,7 @@ $env:CAREER_OPS_ROOT = $demoCopy
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch to **Applications** or **Settings**. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving status or notes edits writes back to the active workspace's `applications.md` and `status-log.tsv`. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the left rail to switch pages. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving edits writes back to the active workspace. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
@@ -64,14 +64,15 @@ $env:PORT = "8080"
 npm start
 ```
 
-Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. `.env.example` lists the setting names.
+Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. [`.env.example`](.env.example) lists the setting names.
 
 ### Open it like an app
 
-Launch the War Room in a dedicated app window (Chrome, Edge, Brave, or Chromium in app mode, or your default browser) and manage the background server from one command:
+Launch the War Room in a dedicated app window (Chrome, Edge, Brave, or Chromium in app mode, or your default browser) and manage the background server with these commands:
 
 ```bash
 npm run app           # start the server if needed and open the app window
+npm run app:start     # start the background server without opening a window
 npm run app:status    # check whether Career Arsenal is running
 npm run app:stop      # stop a launcher-managed server cleanly
 npm run app:toggle    # stop if running, otherwise start and open
@@ -82,34 +83,58 @@ npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 
 ---
 
-## What works today
+## Features
 
-- **Overview page.** The landing page of the War Room. Summary cards show active roles, interviews and offers, roles updated or applied in the last 7 days, and the average score. Below them sit a prioritized **Needs attention** queue, a pipeline breakdown by status, and a **Recent activity** feed. Every item in the queue links to that application on the Applications page, and so does each activity entry that matches exactly one application, and the page refreshes on its own when watched workspace files change.
-- **Applications page.** Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.
-- **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Each application has its own link, such as `#applications/2`. On a narrow screen the panel opens full width.
-- **Live updates.** When a watched workspace file changes on disk, such as the tracker in `data/`, the open tab refreshes the Overview page, the Applications list, and the open detail panel in place. The top bar shows a `Live (local)` status chip and a **Refresh** button.
-- **Settings.** Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.
-- **Local API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail?id=2`, and `GET /api/applications/states` serve the index, `PATCH /api/applications/detail` writes status and notes edits back to your workspace files, and `GET /api/events` streams live change notices.
-- **Checks.** Type checking, linting, formatting, unit tests, repository guards, and real-browser Playwright tests run in CI on Ubuntu, Windows, and macOS.
+The left rail lists 16 pages. Each page has its own link, such as `#interviews`.
 
-![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications.png)
+| Page                    | What it does                                                                                                                                                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **War Room** (Overview) | Summary cards for active roles, interviews and offers, roles updated or applied in the last 7 days, and the average score, plus a prioritized **Needs attention** queue, a pipeline breakdown by status, and a **Recent activity** feed. |
+| **Applications**        | Every application in your tracker, read from your files into a local SQLite index. Filter by status or age, search by company, role, location, or notes, and sort by date, score, company, status, or number.                            |
+| **Interviews**          | Track interview rounds with dates, outcomes, and follow-ups on a two-week schedule, and compile interview prep packs.                                                                                                                    |
+| **Email Sweep**         | Log inbox action items, replies, application confirmations, recruiter outreach, and gig platform messages, and see which applications still have no confirmation.                                                                        |
+| **Job Leads**           | Triage incoming postings, LinkedIn recruiter messages, and on-site roles in your configured region.                                                                                                                                      |
+| **Ready to Send**       | Review prepared application packets and mark each one Approve, Skip, or Hold, with Approve All and Undo. Nothing is sent or submitted from this page.                                                                                    |
+| **Documents**           | Browse tailored resumes, cover letters, job descriptions, evaluation reports, and interview prep, mirrored into per-company packet folders.                                                                                              |
+| **Answers**             | Keep a local bank of answers to application form questions, including questions that still need your answer.                                                                                                                             |
+| **Learn**               | See skill gaps from your evaluated jobs, build step-by-step learning paths, and track certifications.                                                                                                                                    |
+| **Platforms**           | Track AI-training and freelance gig platforms and your status on each one.                                                                                                                                                               |
+| **Websites**            | Browse a saved job search website directory by category, and download it as CSV or Excel.                                                                                                                                                |
+| **Targeting**           | Inspect, edit, save, and switch the presets and files that control which roles to search for and how postings are triaged.                                                                                                               |
+| **Scans**               | Review daily scan runs, source health for each job board, and the job boards in your portals file.                                                                                                                                       |
+| **Tools**               | Check the status of local tools and external connectors, with a plain-English reason for each one.                                                                                                                                       |
+| **Profile**             | Read the profile, CV, narrative, and targeting brief files in your workspace, in four tabs.                                                                                                                                              |
+| **Settings**            | Pick one of six War Room accent colors: Mint, Ice, Amber, Silver, Red, or Blue. The choice is saved in your browser on this computer.                                                                                                    |
+
+### Across every page
+
+- **Top bar.** A Ready to Send pill with the pending count, a search profile switcher, the date, the last scan, upcoming interviews, the live status, global search across applications, interviews, and job leads (`/` or `Ctrl+K`, or `Cmd+K` on macOS), and an accent color button.
+- **Action Queue.** A strip on every page for the things only you can unblock, such as a key, a yes, or a login.
+- **Edit mode.** A drawer for customizing War Room panels, Tools rows, and application follow-up dates, with automatic backups and Undo.
+- **Detail panel.** Open any application to see its dates, source, location, notes, status history, and its linked evaluation report when one is available. Edit its status and notes in place. Each application has its own link, such as `#applications/2`.
+- **Interview prep packs.** Compile a structured preparation brief for an application from local workspace files, track a checklist, save prep notes, and read, print, or download the pack.
+- **Live updates.** When a watched workspace file changes on disk, open tabs refresh in place.
+
+![Career Arsenal War Room Applications page with the detail panel open, using fictional demo data](docs/assets/war-room-applications-current.png)
 
 <p align="center"><sub>The Applications page with a detail panel open.</sub></p>
 
-![Career Arsenal War Room Settings page with six accent colors](docs/assets/war-room-settings.png)
+![Career Arsenal War Room Profile page showing the fictional demo candidate summary](docs/assets/war-room-profile-current.png)
 
-<p align="center"><sub>The Settings page with the six War Room accents.</sub></p>
+<p align="center"><sub>The Profile page, showing the fictional demo candidate.</sub></p>
 
 ---
 
-## Why local-first
+## Architecture and security
 
 - **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
-- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search lives in an `.arsenal/` folder that this repository ignores: the applications index rebuilds automatically from your files, while app-owned records like Interviews and Job leads (`interviews`, `job_leads`, `job_leads_settings`, `email_sweep_meta`, and `email_sweep_items`) are stored in `.arsenal/arsenal.db`. Back up that file with your workspace, and stop War Room cleanly before copying it so recent changes are written into the file (include `.arsenal/arsenal.db-wal` and `.arsenal/arsenal.db-shm` if they exist after an unclean exit).
-- **Email sweep** (`#mail`): track inbox action items, replies, live application confirmations, recruiter outreach, and gig platforms in SQLite.
+- **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search lives in an `.arsenal/` folder that this repository ignores. The applications index rebuilds automatically from your files, while app-owned records such as interviews, job leads, and email sweep items are stored in `.arsenal/arsenal.db`. Back up that file with your workspace, and stop the War Room cleanly before copying it so recent changes are written into the file (include `.arsenal/arsenal.db-wal` and `.arsenal/arsenal.db-shm` if they exist after an unclean exit).
+- **Validated boundaries.** Data read from files and requests sent to the local API are checked with [Zod](https://zod.dev/) schemas. Database changes are applied through numbered migrations.
+- **Protected writes.** Write requests must come from the War Room itself: the server checks the loopback host, the same-origin headers, and a dashboard header, and limits request sizes.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
 - **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up, and they send nothing to a hosted service.
-- **Keep it private.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in `.gitignore`, but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+- **Keep it private.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in [`.gitignore`](.gitignore), but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
+- **Local API.** Read endpoints such as `GET /api/overview`, `GET /api/applications`, `GET /api/search`, and `GET /api/interviews` serve the dashboard, write endpoints such as `PATCH /api/applications/detail` save edits, and `GET /api/events` streams live change notices.
 
 ---
 
@@ -119,7 +144,25 @@ npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 npm run check
 ```
 
-`npm run check` type-checks, lints, checks formatting, runs the unit tests, and runs the guards.
+`npm run check` runs `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, and `npm run guard`, in that order.
+
+| Command                   | What it does                                                              |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `npm start`               | Start the War Room server                                                 |
+| `npm run app`             | Start the server if needed and open the app window                        |
+| `npm run seed`            | Write the fictional demo files to `demo/`                                 |
+| `npm run answers`         | Look up, log, and list answers in the local answer bank                   |
+| `npm run learn`           | Set or list learning paths in the local Learn store                       |
+| `npm run websites:import` | Build the Websites directory files for a workspace                        |
+| `npm run sync`            | Check for a newer release of the imported engine                          |
+| `npm run typecheck`       | Type-check the server, browser scripts, and DOM tests                     |
+| `npm run lint`            | Lint with ESLint                                                          |
+| `npm run format`          | Format files with Prettier                                                |
+| `npm run format:check`    | Check formatting without changing files                                   |
+| `npm test`                | Run the Vitest unit and server tests                                      |
+| `npm run test:e2e`        | Run the Playwright browser tests                                          |
+| `npm run guard`           | Scan tracked files for personal data, banned phrases, and dash characters |
+| `npm run check`           | Run every check above except the browser tests                            |
 
 Real-browser tests:
 
@@ -157,6 +200,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 - [Security policy](SECURITY.md): how to report a vulnerability privately.
 - [Contributing](.github/CONTRIBUTING.md): how to build and develop.
 - [Repository settings](docs/REPO_SETTINGS.md): GitHub settings the owner applies by hand.
+- [Demo data](demo/README.md): the fictional workspace used by tests, examples, and screenshots.
 
 ## Project layout
 
@@ -174,7 +218,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. The Overview page, editing application status and notes from the Applications page, the Profile tabs page, the Interviews page, and the Job leads inbox have shipped. Next up come email sweep, documents, and packaged downloads. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+Career Arsenal is built one small pull request at a time. Every page in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls have shipped. Still planned are one-line installers and packaged downloads, plus the demo mode, documentation, and first release steps. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 

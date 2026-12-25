@@ -1446,6 +1446,24 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 - **Review hardening.** Future timestamps, including times only a minute ahead, and impossible dates are warnings. A newest scan log row that cannot be parsed also warns, instead of leaving an older run looking current. Loose sweep dates such as a spelled-out impossible day are rejected. Interview rows with impossible dates are left out of counts, the next interview, and the sparkline. Ready to Send counts use the same packet rules as the Ready page. A career-cost read failure no longer hides packets, and if packet data itself cannot be read the Ready light says "Could not read packets" with a "Check Ready to Send" chip. Pulse tests use local noon so they pass in every time zone.
 
 - `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+## Docs note. README showcase refresh
+
+### Why this pull request exists
+
+The README still described the War Room as it looked after the first Overview release. Its "What works today" list named only Overview, Applications, the detail panel, live updates, and Settings, and the roadmap still said "Next up come email sweep, documents", even though both pages, and many more, had shipped. Its three screenshots showed the early three-page layout, before the current top bar, Action Queue, and icon rail.
+
+### What changed
+
+- **Features.** "What works today" became a **Features** table listing all 16 pages in the left rail, using the rail labels, followed by an **Across every page** list for the top bar, the Action Queue strip, Edit mode, the Applications detail panel, interview prep packs, and live updates. Only features merged on `main` are listed.
+- **Architecture and security.** "Why local-first" became **Architecture and security**, keeping the loopback-only, file-first, strict Content Security Policy, privacy, and no-accounts points, and adding short notes on Zod validation at boundaries, numbered migrations, and the checks on write requests.
+- **Commands.** The desktop launcher list now includes `npm run app:start`. A command table lists every script in `package.json`, and each name was checked against that file.
+- **Screenshots.** Three new screenshots show the current interface, captured at 1440x900 with double pixel density from a disposable copy of the fictional `demo/` workspace: `docs/assets/war-room-overview-current.png`, `docs/assets/war-room-applications-current.png` (with a detail panel open), and `docs/assets/war-room-profile-current.png`. The earlier screenshots stay in `docs/assets/` unchanged, and the logo file is untouched.
+- **Roadmap.** The roadmap now lists what has shipped and names only the remaining planned work: one-line installers and packaged downloads, plus demo mode, documentation, and the first release.
+- **Links.** Every relative link in the README was checked to resolve to a file in the repository. `CHANGELOG.md` gained the pages missing from its Added list and a note about this README refresh.
+
+### How it is tested
+
+- `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npm test` on Linux, plus `npm run format:check` and `npm run guard` on Windows. Claude Code and Codex reviewed the diff.
 
 ## Interviews recurring study blocks
 
