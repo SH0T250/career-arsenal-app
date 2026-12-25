@@ -1417,16 +1417,16 @@ The README still described the War Room as it looked after the first Overview re
 
 ### What changed
 
-- **Features.** "What works today" became a **Features** table listing all 16 pages in the left rail, using the rail labels, followed by an **Across every page** list for the top bar, the Action Queue strip, Edit mode, the Applications detail panel, interview prep packs, and live updates. Only features merged on `main` are listed.
+- **Features.** "What works today" became a **Features** table listing all 16 pages in the navigation menu, using the menu labels, followed by a **Shared controls and workflows** list for the top bar, the Action Queue strip, Edit mode, the Applications detail panel, interview prep packs, and live updates. Only features merged on `main` are listed.
 - **Architecture and security.** "Why local-first" became **Architecture and security**, keeping the loopback-only, file-first, strict Content Security Policy, privacy, and no-accounts points, and adding short notes on Zod validation at boundaries, numbered migrations, and the checks on write requests.
-- **Commands.** The desktop launcher list now includes `npm run app:start`. A command table lists every script in `package.json`, and each name was checked against that file.
+- **Commands.** The desktop launcher list now includes `npm run app:start`. Together, the launcher list and a new command table cover every script in `package.json`, and each name was checked against that file.
 - **Screenshots.** Three new screenshots show the current interface, captured at 1440x900 with double pixel density from a disposable copy of the fictional `demo/` workspace: `docs/assets/war-room-overview-current.png`, `docs/assets/war-room-applications-current.png` (with a detail panel open), and `docs/assets/war-room-profile-current.png`. The earlier screenshots stay in `docs/assets/` unchanged, and the logo file is untouched.
-- **Roadmap.** The roadmap now lists what has shipped and names only the remaining planned work: one-line installers and packaged downloads, plus demo mode, documentation, and the first release.
-- **Links.** Every relative link in the README was checked to resolve to a file in the repository. `CHANGELOG.md` gained the pages missing from its Added list and a note about this README refresh.
+- **Roadmap.** The roadmap now lists what has shipped and names only the remaining planned work: one-line installers, packaged downloads, a demo mode, and more documentation.
+- **Links.** Every relative link in the README was checked to resolve to a file in the repository. `CHANGELOG.md` gained an `Unreleased` section for the features merged since the `v0.1.0` early preview, and the `0.1.0` section now carries its publication date, 2026-12-19, instead of "Unreleased".
 
 ### How it is tested
 
-- `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npm test` on Linux, plus `npm run format:check` and `npm run guard` on Windows. Claude Code and Codex reviewed the diff.
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npm test`. Windows: `npm run format:check` and `npm run guard`. Every relative README link and every npm script name was checked by script. The diff went through Claude Code and Codex review rounds, and the valid accuracy findings were fixed.
 
 ## PR 23. Engine additions: parsers and sources
 
