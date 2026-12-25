@@ -2,14 +2,41 @@
 
 All notable changes to Career Arsenal are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - Unreleased
+## [Unreleased]
 
-The initial release of Career Arsenal. It is prepared but not published yet. The release date is added when the `v0.1.0` tag and GitHub Release are published.
+Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Added
 
+- **Application editing.** Edit an application's status and notes from the detail panel. Changes are written back to the workspace tracker files.
+- **Profile page.** A read-only view of the workspace profile, CV, narrative, and targeting brief files, in four tabs.
+- **Interviews page.** Track interview rounds, outcomes, and follow-ups on a two-week schedule.
+- **Job Leads page.** Triage postings, LinkedIn recruiter messages, and on-site roles in a configurable region.
+- **Email Sweep page.** Log inbox action items, replies, confirmations, recruiter outreach, and gig platform messages.
+- **Action Queue.** A strip shown above the pages for items only the user can unblock.
+- **Ready to Send page.** Review prepared packets and record Approve, Skip, or Hold decisions, with Approve All and an Undo for that batch approval. Nothing is sent from this page.
+- **Documents page.** Browse packet files mirrored into per-company folders.
+- **Answers page.** A local answer bank for application form questions, with a command line helper (`npm run answers`).
+- **Learn page.** Skill gaps from evaluated jobs, learning paths, and certifications.
+- **Platforms and Websites pages.** Gig platform tracking, and a saved website directory with CSV and Excel downloads.
+- **Targeting page.** Inspect, edit, save, and switch targeting presets and files.
+- **Scans page.** Daily scan runs, source health, and configured job boards.
+- **Tools page.** Status checks for local tools and external connectors.
+- **Edit mode.** A drawer for customizing panels, Tools rows, and follow-up dates, with automatic backups and Undo.
+- **Interview prep packs.** Local prep briefs compiled from workspace files, with a checklist, notes, and a reader.
 - **Top bar and header controls.** Ready to Send pill with live pending count, header profile switcher (loaded from `config/search-profiles.yml` with an `All` fallback) wired to global search filtering, quiet Outfit-numeral status cluster (Date, Last Scan link, Interviews link, Live status), global SQLite FTS5 workspace search (`GET /api/search`, `/` and `Ctrl/Cmd+K`), and a single 6-accent popover button synced with Settings (`GET /api/topbar`).
 - **Desktop integration.** Cross-platform desktop launcher (`npm run app`, `app:start`, `app:stop`, `app:toggle`, `app:status`, `app:shortcut`) with Chromium app mode, per-user shortcuts, atomic launcher state, loopback graceful shutdown (`POST /api/desktop/shutdown`), health identity (`GET /api/health`), generated icon assets under `arsenal/assets/icons/`, and Windows/macOS/Linux document openers.
+
+### Changed
+
+- **README.** Refreshed to describe the current War Room, with a feature table of all 16 pages, an architecture and security section, a command reference, a corrected roadmap, and current screenshots from the fictional `demo/` workspace.
+
+## [0.1.0] - 2026-12-19
+
+The initial early preview release of Career Arsenal, published as the `v0.1.0` GitHub pre-release.
+
+### Added
+
 - **Local index.** Applications are read from the workspace tracker files into a local SQLite database with FTS5 full-text search. The index lives in an ignored `.arsenal/` folder and can always be rebuilt from the files.
 - **Local server.** A Node.js server that listens on `127.0.0.1` only, serves the War Room with a strict Content Security Policy, and needs no accounts or API keys.
 - **Live updates.** Watched workspace files are monitored, and open War Room tabs refresh through Server-Sent Events when those files change.
