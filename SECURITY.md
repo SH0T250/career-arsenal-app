@@ -24,11 +24,12 @@ before you report it.
 Please report privately. Do not open a public issue for a vulnerability.
 
 1. If the **Security** tab of this repository shows a **Report a vulnerability**
-   button, use it. It opens a private report that only you and the maintainer
-   can see.
-2. If that button is not shown, open a public issue that only asks the
-   maintainer, @SH0T250, for a private way to share the report. Do not include
-   any details of the vulnerability in that issue.
+   button, use it. It opens a private report that only you, the maintainer,
+   and anyone the maintainer adds to the report can see.
+2. If that button is not shown, do not post the details anywhere public.
+   Contact the maintainer, @SH0T250, through the GitHub profile linked from
+   this repository, and ask for a private way to share the report without
+   including any details of the vulnerability.
 3. Once you have a private channel, include the steps that show the problem,
    the commit or version you tested, your operating system, and your Node.js
    version. Use the fictional `demo/` workspace instead of real data.
@@ -67,7 +68,7 @@ below are in the code on `main`, and they are covered by tests in
   and this server never approves cross-origin requests.
 - The live update stream (`GET /api/events`) refuses a foreign `Origin` and a
   `Sec-Fetch-Site` value other than `same-origin` or `none`.
-- Each route sets its own JSON body size limit. A body sent with
+- Each route that reads a JSON body sets its own size limit. A body sent with
   `Expect: 100-continue` is invited only after the gates pass.
 - Errors raised as HTTP errors use one JSON shape. A malformed JSON body gets a
   fixed message, and an unexpected error gets a generic message, so neither
@@ -107,17 +108,20 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   case-sensitive Windows folder cannot be fooled by a sibling with the same
   name in different case.
 - The SQLite database is never placed inside `engine/`, even through a link.
-  Data roots inside a Claude Code plugin install copy are refused.
+  Explicitly configured data roots inside a Claude Code plugin install copy
+  are refused.
 - Opening a packet file or folder from the Documents page resolves the target
   inside the configured mirror folder, allows only files with an extension on
-  its allowlist, and runs the operating system opener without a shell.
+  its allowlist, and runs the operating system opener without passing the
+  path through a shell command string.
 
 ### Safe file writes
 
 - The application tracker writer and Edit mode replace workspace files
   atomically: the new content goes to a temporary file in the same folder, is
-  flushed to disk, and is then renamed over the target. Other writers use
-  temporary files and renames too, but not every writer flushes first.
+  flushed to disk, and is then renamed over the target. Some other writers,
+  such as Targeting presets, write a temporary file and rename it without an
+  explicit flush.
 - Application edits carry a revision of the row (its alias, status, and notes)
   from when the page loaded it. If the row changed since then, the write is
   refused with `409` instead of overwriting it. Tracker writes also take the
@@ -143,8 +147,8 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
 - The app has no accounts, no analytics, and no telemetry.
 - The one outbound request in the server is on the Learn page:
   `GET /api/learn/index` downloads the public Awesome index README from GitHub
-  when its cached copy is missing, has an invalid timestamp, or is at least 7
-  days old. The download is capped at 2 MiB. When the download fails, a usable
+  when its cached copy is missing, has an invalid or future timestamp, or is
+  at least 7 days old. The download is capped at 2 MiB. When the download fails, a usable
   cached copy is served instead.
 - The weekly upstream sync workflow and `npm run sync` use git to check the
   imported engine for new releases. They are maintainer tools, not part of the
