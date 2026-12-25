@@ -60,7 +60,7 @@ export function extractToc(markdown: string): PrepTocItem[] {
         continue;
       }
     }
-    if (/^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
+    if (openFence === null && /^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
     else if (openFence === null && line.trim() !== "" && !/^\s/.test(line)) listContext = false;
     const fenceMatch = (listContext ? /^ *(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/).exec(
       line,
