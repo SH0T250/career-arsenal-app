@@ -117,7 +117,7 @@ function escapeAttr(value) {
 function captureFocusKey(doc, container) {
   const active = doc.activeElement;
   if (!(active instanceof HTMLElement) || !container.contains(active)) return null;
-  for (const attr of ["data-ov-link", "data-testid"]) {
+  for (const attr of ["data-ov-link", "data-focus-key", "data-testid"]) {
     const val = active.getAttribute(attr);
     if (val !== null) return { attr, value: val };
   }
@@ -195,7 +195,7 @@ function buildNeedsYou(doc, pulse) {
   box.setAttribute("aria-labelledby", "ov-needs-heading");
   box.setAttribute("data-testid", "overview-needs");
   const head = el(doc, "div", "ov-needs-head");
-  const title = el(doc, "h2", "ov-needs-title", "Needs you now");
+  const title = el(doc, "h2", "ov-needs-title", "Needs You Now");
   title.id = "ov-needs-heading";
   head.append(title);
   if (chips.length > 0) {
@@ -362,7 +362,7 @@ function buildKpiGrid(doc, data) {
       buildSparkline(
         doc,
         sparks.scored,
-        "Scored roles by their date",
+        "Average Score, scored roles by their date",
         windowText,
         "kpi-score-spark",
       ),
@@ -383,7 +383,7 @@ function buildAttentionSection(doc, items) {
   card.setAttribute("data-ed-panel", "attention");
 
   const head = el(doc, "div", "ov-panel-head");
-  const title = el(doc, "h2", "ov-panel-title", "Needs attention");
+  const title = el(doc, "h2", "ov-panel-title", "Needs Attention");
   title.setAttribute("data-ed-title-for", "attention");
   title.id = "ov-attention-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(items.length));
@@ -456,7 +456,7 @@ function buildBreakdownSection(doc, breakdown, total) {
   card.setAttribute("data-ed-panel", "breakdown");
 
   const head = el(doc, "div", "ov-panel-head");
-  const title = el(doc, "h2", "ov-panel-title", "Pipeline breakdown");
+  const title = el(doc, "h2", "ov-panel-title", "Pipeline Breakdown");
   title.setAttribute("data-ed-title-for", "breakdown");
   title.id = "ov-breakdown-heading";
   const totalBadge = el(doc, "span", "ov-panel-count", `${total} total`);
@@ -502,7 +502,7 @@ function buildBreakdownSection(doc, breakdown, total) {
   allLink.className = "ov-inline-link";
   allLink.href = hashFor("applications");
   allLink.setAttribute("data-ov-link", "breakdown-all");
-  allLink.textContent = "Browse all applications";
+  allLink.textContent = "Browse All Applications";
   footer.append(allLink);
   card.append(footer);
 
@@ -521,7 +521,7 @@ function buildActivitySection(doc, activity) {
   card.setAttribute("data-ed-panel", "activity");
 
   const head = el(doc, "div", "ov-panel-head");
-  const title = el(doc, "h2", "ov-panel-title", "Recent activity");
+  const title = el(doc, "h2", "ov-panel-title", "Recent Activity");
   title.setAttribute("data-ed-title-for", "activity");
   title.id = "ov-activity-heading";
   const countBadge = el(doc, "span", "ov-panel-count", String(activity.length));
@@ -817,7 +817,6 @@ function buildWeeklySection(doc, weekly, selectedWeekFrom, onSelectWeek) {
   const isCurrentWeek = activeIdx === weekly.weeks.length - 1;
 
   const readout = el(doc, "div", "ov-weekly-readout");
-  readout.setAttribute("aria-live", "polite");
   readout.setAttribute("data-testid", "overview-weekly-readout");
   if (activeWeek) {
     const rangeLabel = `${formatWeekRange(activeWeek.from, activeWeek.to)}${isCurrentWeek ? " (This week)" : ""}`;
@@ -922,7 +921,8 @@ function buildWeeklySection(doc, weekly, selectedWeekFrom, onSelectWeek) {
     btn.className = "ov-weekly-tab";
     btn.setAttribute("aria-pressed", i === activeIdx ? "true" : "false");
     btn.setAttribute("data-testid", `overview-week-${i}`);
-    btn.setAttribute("data-ov-link", `week-${i}`);
+    // Key by week start date so focus stays on the same week after a Monday rollover.
+    btn.setAttribute("data-ov-link", `week-${w.from}`);
     const label = formatShortDay(w.from) || w.from;
     btn.setAttribute(
       "aria-label",
@@ -1074,6 +1074,8 @@ function buildPipelineBoardSection(doc, board) {
         more.className = "ov-board-more";
         more.href = hashFor("applications");
         more.textContent = `+${col.overflowCount} more`;
+        more.setAttribute("data-focus-key", `board-more-${col.id}`);
+        more.setAttribute("data-ov-link", `board-more-${col.id}`);
         colEl.append(more);
       }
     }
@@ -1303,6 +1305,8 @@ function buildMasterResumeSection(doc, resume, resumeError, onOpenReader) {
   const titleWrap = el(doc, "div", "ov-panel-title-wrap");
   const title = el(doc, "h2", "ov-panel-title", "Master Resume");
   title.id = "ov-resume-heading";
+  title.tabIndex = -1;
+  title.setAttribute("data-ov-link", "resume-heading");
   const sub = el(
     doc,
     "p",
@@ -1668,7 +1672,7 @@ export function mountOverview(doc, options = {}) {
   appsCta.className = "ov-cta-link";
   appsCta.href = hashFor("applications");
   appsCta.setAttribute("data-ov-link", "header-applications");
-  appsCta.textContent = "All applications";
+  appsCta.textContent = "All Applications";
   headerMeta.append(syncMeta, appsCta);
 
   header.append(titleGroup, headerMeta);
@@ -1681,7 +1685,14 @@ export function mountOverview(doc, options = {}) {
   const bannerSlot = el(doc, "div", "ov-banner-slot");
   const bodySlot = el(doc, "div", "ov-body");
 
-  section.append(header, liveRegion, bannerSlot, bodySlot);
+  // Persistent polite live region for the Applications per Week readout. The
+  // readout itself is rebuilt on every render, so announcements live here.
+  const weeklyLive = el(doc, "p", "ov-sr-only");
+  weeklyLive.setAttribute("aria-live", "polite");
+  weeklyLive.setAttribute("aria-atomic", "true");
+  weeklyLive.setAttribute("data-testid", "overview-weekly-live");
+
+  section.append(header, liveRegion, weeklyLive, bannerSlot, bodySlot);
 
   /** @type {OverviewResponse | null} */
   let currentData = null;
@@ -1703,6 +1714,7 @@ export function mountOverview(doc, options = {}) {
   let actionQueueError = null;
   /** @type {string | null} */
   let selectedWeekFrom = null;
+  let weeklyAnnouncePending = false;
   let toolsRechecking = false;
   // Bumped on every Recheck All so a page load that started earlier cannot
   // overwrite the fresh tool status with stale results.
@@ -1726,7 +1738,29 @@ export function mountOverview(doc, options = {}) {
       if (modal.open) modal.close();
       modal.remove();
       const trigger = section.querySelector('[data-testid="overview-resume-read"]');
-      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+      if (trigger instanceof HTMLElement) {
+        trigger.focus({ preventScroll: true });
+      } else if (!destroyed) {
+        // A refresh removed the Read Resume trigger while the modal was open.
+        // Land on the Master Resume heading, or the page heading, not body.
+        const resumeHeading = section.querySelector("#ov-resume-heading");
+        const target =
+          resumeHeading instanceof HTMLElement && resumeHeading.getClientRects().length > 0
+            ? resumeHeading
+            : heading;
+        if (
+          target instanceof HTMLElement &&
+          target.isConnected &&
+          target.getClientRects().length > 0
+        ) {
+          target.tabIndex = -1;
+          target.focus({ preventScroll: true });
+        } else if (section.isConnected) {
+          // Last resort, for example when the Overview header is hidden in Edit mode.
+          section.tabIndex = -1;
+          section.focus({ preventScroll: true });
+        }
+      }
     }
   };
 
@@ -1921,6 +1955,7 @@ export function mountOverview(doc, options = {}) {
       buildFlowSection(doc, currentData.flow),
       buildWeeklySection(doc, currentData.weekly, selectedWeekFrom, (from) => {
         selectedWeekFrom = from;
+        weeklyAnnouncePending = true;
         render();
       }),
     );
@@ -1955,6 +1990,25 @@ export function mountOverview(doc, options = {}) {
     bodySlot.replaceChildren(fragment);
     if (currentLayout !== null) applyWarroomLayoutToDom(section, currentLayout);
     restoreFocusKey(section, focusKey, heading);
+    syncWeeklyLive();
+  };
+
+  const syncWeeklyLive = () => {
+    const readout = section.querySelector('[data-testid="overview-weekly-readout"]');
+    const text = readout
+      ? Array.from(readout.children)
+          .map((part) => (part.textContent ?? "").trim())
+          .filter((part) => part !== "")
+          .join(". ")
+      : "";
+    if (weeklyAnnouncePending && text !== "") {
+      weeklyLive.textContent = text;
+    } else if (weeklyLive.textContent !== "" && weeklyLive.textContent !== text) {
+      // A passive redraw changed the readout, so drop the old announcement
+      // instead of leaving stale week figures in the accessibility tree.
+      weeklyLive.textContent = "";
+    }
+    weeklyAnnouncePending = false;
   };
 
   const loadOverview = async () => {
