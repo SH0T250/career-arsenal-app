@@ -1424,3 +1424,20 @@ Not started. This section will be written when that pull request is built.
 ## PR 26. Demo mode, docs, and first release
 
 Not started. This section will be written when that pull request is built.
+
+## Docs note. Architecture and security documents
+
+### Why this pull request exists
+
+The repository already had a short security policy, but it did not explain how the app protects your data. There was also no single document that showed how the server, storage, dashboard, and desktop launcher fit together. This pull request expands `SECURITY.md` and adds `docs/ARCHITECTURE.md`, so a reviewer can check the design and the security controls against the code.
+
+### What changed
+
+- **`SECURITY.md`.** Keeps the rule to report privately and adds a supported versions table (`main` and the `v0.1.0` early preview), reporting steps, a summary of the security model, and a list of what is out of scope. The summary covers loopback-only binding, the `Host`, `Origin`, and `X-Dashboard` checks on writes, the strict Content Security Policy, DOM-only rendering, path and symlink confinement, atomic writes with conflict checks, launcher-owned shutdown, and network use. It names the one outbound request: the Learn page can download the public `sindresorhus/awesome` list from GitHub and cache it for 7 days.
+- **`docs/ARCHITECTURE.md`.** A new engineering overview with design principles, a Mermaid diagram of the parts and how data moves between them, the repository layout and the untouched `engine/` boundary, the server and its write gates, SQLite with WAL, 12 numbered migrations and FTS5 search, atomic file writes, the plain JavaScript frontend, the desktop launcher and file opener, the checks and the cross-platform CI matrix, and the trade-offs behind leaving out a framework, a bundler, a vector database, and Electron or Tauri.
+- **Not changed.** `README.md`, `CHANGELOG.md`, `engine/`, and all app code are untouched.
+
+### How it is tested
+
+- Every claim was checked against the code on `main` at `e30aaab`. Every relative link was checked to point at a real file.
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and the guard and shell static tests. The diff went through Claude Code and Codex review, and the valid accuracy findings were fixed.
