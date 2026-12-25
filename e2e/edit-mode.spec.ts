@@ -733,7 +733,7 @@ test("a drawer rebuild after another load changes the title length does not reus
       return [el.selectionStart, el.selectionEnd];
     });
     // The old range 0..5 belonged to "Needs attention" and must not select all of "Queue".
-    expect(selection).not.toEqual([0, 5]);
+    expect(selection[0]).toBe(selection[1]);
   } finally {
     releaseLoads();
     await srv.close();

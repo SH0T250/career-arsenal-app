@@ -333,4 +333,39 @@ describe("topbar API routes", () => {
     );
     expect(shared.status).toBe(400);
   });
+
+  it("keeps an exact 32 character profile id when a longer id starts with it", async () => {
+    const { server, dir } = await setup();
+    const exact = "senior-product-manager-analytics";
+    expect(exact.length).toBe(32);
+    writeFileSync(
+      join(dir, "config", "search-profiles.yml"),
+      [
+        "profiles:",
+        `  ${exact}:`,
+        "    label: Exact",
+        "    description: Exact roles",
+        "    title_keywords:",
+        "      - Operations",
+        `  ${exact}-growth:`,
+        "    label: Longer",
+        "    description: Longer roles",
+        "    title_keywords:",
+        "      - Engineer",
+      ].join("\n"),
+      "utf8",
+    );
+    const topbar = await fetch(`${server.url}/api/topbar`);
+    const summary = (await topbar.json()) as { profiles: { id: string; label: string }[] };
+    expect(summary.profiles.find((p) => p.label === "Exact")?.id).toBe(exact);
+    const longer = summary.profiles.find((p) => p.label === "Longer")?.id ?? "";
+    expect(longer).not.toBe(exact);
+    expect(longer.length).toBeLessThanOrEqual(32);
+    const res = await fetch(`${server.url}/api/search?q=Northwind&profile=${exact}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items: { kind: string; subtitle: string }[] };
+    expect(body.items.filter((i) => i.kind === "application").map((i) => i.subtitle)).toEqual([
+      "Principal Operations Manager",
+    ]);
+  });
 });

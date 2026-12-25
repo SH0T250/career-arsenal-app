@@ -1686,3 +1686,116 @@ describe("prep pack deferred edge cases", () => {
     ]);
   });
 });
+
+describe("prep pack review follow-up", () => {
+  const checklist = [{ id: "review-jd", label: "Review job description", done: false }];
+
+  it("keeps user text inside an unclosed fence that contains sample managed headings", () => {
+    const md = [
+      "# Pack",
+      "",
+      "```",
+      "## 7. Prep checklist",
+      "sample",
+      "## 8. Personal prep notes",
+      "",
+      "user observations",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## Appendix",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(md, checklist, "notes");
+    expect(synced).toContain("sample");
+    expect(synced).toContain("user observations");
+    expect(synced).toContain("## Appendix");
+  });
+
+  it("keeps a user heading that follows a closing comment marker on the same line", () => {
+    const md = [
+      "# Pack",
+      "",
+      PREP_CHECKLIST_START_MARKER,
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "<!-- note --> ### Appendix",
+      "",
+      "appendix body",
+      "",
+      PREP_NOTES_START_MARKER,
+      "## 8. Personal prep notes",
+      "",
+      "notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(md, checklist, "notes");
+    expect(synced).toContain("<!-- note --> ### Appendix");
+    expect(synced).toContain("appendix body");
+  });
+
+  it("closes an excerpt comment that follows another closed comment on the same line", () => {
+    const jdText = [
+      "Intro",
+      "",
+      "<!-- first --> <!-- second never closes",
+      "filler text ".repeat(400),
+    ].join("\n");
+    const built = buildPrepMarkdown({
+      application: {
+        id: "42",
+        num: 42,
+        company: "Northstar Systems",
+        role: "Engineer",
+        location: "Remote",
+        url: "",
+        scoreText: "",
+        statusRaw: "Interview",
+        appliedDate: "",
+        notes: "",
+        reportFile: null,
+        reportText: null,
+      },
+      interviews: [],
+      answers: [],
+      jdText,
+      storyBankText: null,
+      profileHighlights: [],
+      checklist,
+      customNotes: "Ask about the team.",
+      builtAtIso: "2026-12-24T12:00:00.000Z",
+    });
+    const cut = built.markdown.indexOf("*(Excerpt truncated for quick reading.)*");
+    expect(built.markdown.slice(0, cut)).toContain("\n-->\n");
+    expect(
+      extractToc(built.markdown)
+        .map((item) => item.text)
+        .includes("5. Story bank and saved answers"),
+    ).toBe(true);
+  });
+
+  it("lists the same headings as the reader around list fences and adjacent comments", () => {
+    expect(
+      extractToc(["- item", "  ```", "  code", "    ```", "", "## H"].join("\n")).map(
+        (item) => item.text,
+      ),
+    ).toEqual(["H"]);
+    expect(
+      extractToc(["## A", "<!-- x --> <!-- y", "## Hidden", "## B"].join("\n")).map(
+        (item) => item.text,
+      ),
+    ).toEqual(["A"]);
+  });
+});
