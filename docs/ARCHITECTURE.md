@@ -19,11 +19,13 @@ For a plain-English tour of each pull request, see
   SQLite comes from Node.js itself (`node:sqlite`), including FTS5 full-text
   search. There is no database server, container, bundler, or cloud service.
 - **Strict boundary validation.** Environment settings, request bodies, query
-  strings, launcher state, and API responses are validated with Zod. Invalid
-  input is refused with a clear error instead of being guessed at.
-- **Read and write safety.** Reads follow symlinks only to stay inside allowed
-  folders. Writes are atomic, check for outside changes, and never land inside
-  `engine/`.
+  strings, and launcher state are validated with Zod, and many API responses
+  are checked against Zod schemas before they are sent. Invalid input is
+  refused with a clear error instead of being guessed at.
+- **Read and write safety.** Reads follow symlinks, then serve a file only if
+  its real path is still inside an allowed folder. The tracker and Edit mode
+  writers replace files atomically and check for outside changes. The SQLite
+  database is never placed inside `engine/`.
 - **Strict Content Security Policy.** Pages load scripts and styles only from
   the app itself, with no inline script or style.
 - **Plain files stay readable.** The tracker and workspace files remain normal
@@ -45,10 +47,10 @@ flowchart LR
   launcher -->|"start, status, stop"| server
   launcher -->|"opens app window"| browser
   browser -->|"static files, JSON API, live events"| server
-  server -->|"read and atomic write"| files
+  server -->|"read and write"| files
   server -->|"index, search, app records"| db
   server -->|"parsers and tracker lock"| engine
-  files -.->|"file watcher triggers reindex"| server
+  files -.->|"file watcher triggers sync"| server
 ```
 
 A typical request goes through the same path:
@@ -57,9 +59,10 @@ A typical request goes through the same path:
 2. The server adds security headers, then checks the `Host` header, and for
    writes also the `Origin` header and the `X-Dashboard: 1` header.
 3. A route validates its input with Zod, reads or writes files or SQLite, and
-   returns JSON in one consistent shape.
-4. When a watched workspace file changes, the watcher reindexes it and the
-   server tells open tabs to refresh through `GET /api/events`.
+   returns JSON, or a file, a download, or an event stream.
+4. When a watched workspace file changes, the watcher triggers a sync of the
+   applications index, and the server tells open tabs to refresh through
+   `GET /api/events`.
 
 ## Repository layout
 
@@ -95,24 +98,27 @@ builds it, and `arsenal/src/server/security.ts` holds the small pure checks.
 - **Binding.** `startServer` listens on `LOOPBACK_HOST`, which is `127.0.0.1`.
   The default port is `7777` and can be changed with `PORT`. Port 80 is refused
   because browsers leave `:80` out of `Host` and `Origin`.
-- **Headers.** Every response gets the Content Security Policy,
+- **Headers.** Responses from the application get the Content Security Policy,
   `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
   `Referrer-Policy: no-referrer`.
 - **Host check.** Every request needs exactly one `Host` header equal to
   `localhost`, `127.0.0.1`, or `[::1]` plus the listening port. This blocks DNS
   rebinding.
-- **Write gates.** Any method other than `GET` or `HEAD` is a write. A write
-  needs an `Origin` that matches this server and `X-Dashboard: 1`. The custom
-  header forces a CORS preflight, which the server never approves.
-- **Limits.** Headers are capped at 16 KiB. JSON bodies are capped at 64 KiB by
-  default, and routes can set a smaller cap. Header, request, and idle timeouts
-  are short.
+- **Write gates.** `GET` and `HEAD` skip the write gates. Any other method is
+  treated as a write. A write needs an `Origin` that matches this server and
+  `X-Dashboard: 1`. The custom header forces a CORS preflight, which the server
+  never approves.
+- **Limits.** Headers are capped at 16 KiB. Each route passes its own JSON body
+  size limit to the body reader. Timeouts for receiving headers and requests,
+  and for idle connections, are short. The live update stream turns off the
+  idle timeout while it is open.
 - **Static files.** Request paths are checked by `safeRelativePath`, then
   `streamConfinedFile` serves a file only if its real path stays inside the
   real static folder.
-- **Errors.** Every error leaves as `{ ok: false, error: { code, message } }`.
-  Unexpected errors are logged with fixed labels only, never with paths or
-  request content.
+- **Errors.** Errors raised as HTTP errors leave as
+  `{ ok: false, error: { code, message } }`, plus an optional
+  `snapshotRevision` for some conflicts. Unexpected errors are logged with
+  fixed labels only, never with paths or request content.
 - **Shutdown.** On close, the server stops accepting connections, lets
   in-flight requests finish within a grace period, then closes the database.
 
@@ -123,13 +129,14 @@ assembled in `arsenal/src/server/routes.ts`.
 
 ### SQLite
 
-- The database file is `.arsenal/arsenal.db`. It sits under the data root, or at
-  the repository root when no data root is set, and never inside `engine/`.
-  Git ignores `.arsenal/`.
+- The database file is `.arsenal/arsenal.db`. It sits under the data root,
+  unless the resolved data root is inside `engine/`. In that case it sits in
+  `.arsenal/` at the repository root, so it never lands inside `engine/`. Git
+  ignores `.arsenal/`.
 - On open, the database turns on foreign keys, sets a 5 second busy timeout,
   checks that this Node build has FTS5, and uses WAL journal mode with
   `synchronous = NORMAL`. WAL lets the dashboard read while a sync writes.
-- Node.js 22.18 or later 22.x, or Node 24, is required because those builds
+- `package.json` requires Node.js `>=22.18.0 <23 || >=24`, because those builds
   include FTS5.
 
 ### Migrations
@@ -146,30 +153,39 @@ assembled in `arsenal/src/server/routes.ts`.
 
 - **Indexed copies.** Applications are read from the workspace tracker files
   into SQLite, and the FTS5 table `search_index` holds searchable copies of
-  documents. These can be rebuilt from the files.
-- **App-owned records.** Some features, such as Interviews, Job Leads, and
-  Email Sweep, store their records in SQLite tables. Back up
-  `.arsenal/arsenal.db` together with the workspace.
+  those applications. These can be rebuilt from the files.
+- **App-owned records.** Some features, such as Interviews, Job leads, and
+  Email sweep, store their records in SQLite tables. Back up
+  `.arsenal/arsenal.db` together with the workspace. Stop the War Room cleanly
+  before copying it, and include `.arsenal/arsenal.db-wal` and
+  `.arsenal/arsenal.db-shm` if they exist after an unclean exit.
 
 ### Search
 
 `search_index` is an FTS5 table with the `unicode61 remove_diacritics 2`
 tokenizer, so a search for "resume" also finds "résumé". `search_docs` maps
 each document type and id to its row in `search_index`, so one document can be
-replaced or removed with a direct lookup. The top bar search uses this index
-through `GET /api/search`.
+replaced or removed with a direct lookup. The top bar search
+(`GET /api/search`) uses this index for applications, and `LIKE` matching for
+interviews and job leads.
 
 ### File writes and concurrency
 
-- Workspace files are replaced atomically: write a temporary file in the same
-  folder, flush it with `fsync`, then rename it over the target.
-- Application edits send the revision the page loaded. If the row changed, the
-  server answers `409` and does not overwrite. Tracker writes take the engine's
-  directory lock so the dashboard and engine scripts do not write at once.
-- Edit mode compares the target with the snapshot the edit was based on and
-  refuses the save with `409` if it changed. It keeps a history for undo.
-- Where possible, file operations are anchored to an open directory so a folder
-  swapped for a symlink cannot redirect a write.
+- The application tracker writer and Edit mode replace workspace files
+  atomically: write a temporary file in the same folder, flush it with `fsync`,
+  then rename it over the target. Other writers, such as Targeting presets,
+  write a temporary file and rename it without an explicit flush.
+- Application edits send a revision of the row (its alias, status, and notes)
+  from when the page loaded it. If the row changed, the server answers `409`
+  and does not overwrite. Tracker writes take the engine's directory lock so
+  the dashboard and engine scripts do not write at once.
+- Edit mode takes its own snapshot of the target during the save, compares the
+  target with it again right before writing, and refuses the save with `409`
+  if it changed. It keeps a history for undo.
+- The tracker writer anchors file operations to the verified parent folder, so
+  a folder swapped for a symlink cannot redirect a write. On Linux it uses the
+  open directory descriptor through `/proc/self/fd`. On macOS and Windows it
+  briefly changes into the verified folder and uses relative paths.
 
 ## Frontend architecture
 
@@ -186,42 +202,48 @@ through `GET /api/search`.
 - `arsenal/public/css/tokens.css` defines the design tokens: colors, spacing,
   radii, and type sizes. Each of the six accents is one `[data-accent]` block.
   Fonts are self-hosted under `arsenal/public/fonts/`.
-- Live updates use one shared `EventSource` on `GET /api/events`, coordinated
-  across tabs with `BroadcastChannel` and `navigator.locks`.
+- Live updates use `GET /api/events`. Tabs share one `EventSource`, coordinated
+  with `BroadcastChannel` and `navigator.locks`, and a tab falls back to its
+  own connection when sharing is not available.
 
 ## Desktop launcher and file opener
 
 - `arsenal/scripts/launch.ts` provides `open`, `start`, `stop`, `toggle`,
   `status`, and `shortcut`, wired to `npm run app` and the `app:*` scripts.
-- The launcher starts the server as a child process, waits for
-  `GET /api/health` to report the expected instance and workspace, and opens a
+- The launcher starts the server as a child process and waits for
+  `GET /api/health` to report the instance id it expects. When it finds a
+  server already listening, it reuses it only if the health response matches
+  the recorded instance and workspace. It then opens a
   Chromium-based browser in app mode when one is found. Otherwise it opens the
   default browser.
 - It records the instance in a state file written atomically, with `0600`
   permissions on POSIX systems, and uses a lock file so two launches do not
   start two servers.
 - Stopping sends `POST /api/desktop/shutdown` with the instance id and a random
-  shutdown token. The server compares both in constant time. The launcher never
-  kills a process by a saved process id alone, and confirms the port is free
-  and the process has exited before it reports success.
+  shutdown token. The server compares both with `timingSafeEqual`. The launcher
+  never kills a process by a saved process id alone. After it sends the
+  shutdown request, it reports success only once the port is free and the
+  process has exited.
 - `npm run app:shortcut` creates a per-user shortcut: a `.lnk` on Windows, a
   `.command` on macOS, or a `.desktop` file on Linux.
 - `POST /api/open-file` and `POST /api/open-folder` open packet files and
   folders from the Documents page. The target is resolved inside the configured
-  mirror folder, files must have an allowed type, and the opener runs without a
-  shell: Notepad, Explorer, or PowerShell with the path passed in an
-  environment variable on Windows, `open` on macOS, and `xdg-open` on Linux.
+  mirror folder, files must have an extension on an allowlist, and the opener
+  runs without a shell. On Windows it uses Notepad for `.md`, `.json`, and
+  `.txt` files, Explorer for folders, and PowerShell `Start-Process` for other
+  allowed files, with the path passed in an environment variable. On macOS it
+  uses `open`, and on Linux `xdg-open`.
 
 ## Guardrails and testing
 
-| Layer            | Command                | What it checks                                                                                                                                 |
-| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Formatting       | `npm run format:check` | Prettier formatting across the repository                                                                                                      |
-| Repository guard | `npm run guard`        | Tracked files for personal data, email addresses, excluded feature names, the upstream product name outside its allowlist, and em or en dashes |
-| Lint             | `npm run lint`         | ESLint with typescript-eslint                                                                                                                  |
-| Types            | `npm run typecheck`    | Strict TypeScript for server code, browser scripts, and DOM tests                                                                              |
-| Unit and server  | `npm test`             | Vitest tests in `tests/`                                                                                                                       |
-| Browser          | `npm run test:e2e`     | Playwright tests in Chromium against a temporary workspace                                                                                     |
+| Layer            | Command                | What it checks                                                                                                                                                                                             |
+| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Formatting       | `npm run format:check` | Prettier formatting across the repository                                                                                                                                                                  |
+| Repository guard | `npm run guard`        | Tracked and untracked, non-ignored files for personal data patterns, email addresses outside example domains, excluded feature names, the upstream product name outside its allowlist, and em or en dashes |
+| Lint             | `npm run lint`         | ESLint with typescript-eslint                                                                                                                                                                              |
+| Types            | `npm run typecheck`    | Strict TypeScript for server code, browser scripts, and DOM tests                                                                                                                                          |
+| Unit and server  | `npm test`             | Vitest tests in `tests/`                                                                                                                                                                                   |
+| Browser          | `npm run test:e2e`     | Playwright tests in Chromium against a temporary workspace                                                                                                                                                 |
 
 `npm run check` runs type checking, linting, formatting, unit tests, and the
 guard in one command.
@@ -236,17 +258,19 @@ violations, and check layout at several viewport sizes, including `1440x900`,
 runs.
 
 - **`check`** runs on `ubuntu-latest`, `windows-latest`, and `macos-latest` for
-  pull requests, pushes to `main`, and manual runs. A push to another branch
-  with no pull request runs on Ubuntu only. It lints workflow files with
+  pull requests, pushes to `main`, and manual runs. A push event on any other
+  branch runs on Ubuntu only. It lints workflow files with
   actionlint on Linux, then runs type checking, linting, formatting, Vitest, the
   guard, a desktop launcher smoke check, and the Playwright tests. On Linux it
   also reruns the server and database tests on Node 22.18.0, the oldest
   supported version.
-- **`engine`** runs the imported engine's own test suite in shards on Ubuntu
-  24.04, Windows, and macOS, and judges known failures against
+- **`engine`** runs the imported engine's own quick test suite
+  (`test-all.mjs --quick`) in shards, on the same operating systems as `check`
+  for each event, and judges known failures against
   `arsenal/known-engine-failures.json`.
 
-Workflow permissions are read-only, and checkouts do not keep credentials.
+In `ci.yml`, workflow permissions are read-only, and checkouts do not keep
+credentials.
 
 ## Intentional trade-offs
 
@@ -263,5 +287,5 @@ Workflow permissions are read-only, and checkouts do not keep credentials.
   be rebuilt, and other tools can still read the tracker. The cost is careful
   parsing and conflict checks on every write.
 - **Loopback only, no login.** A single-user local app does not need accounts.
-  The trade-off is that the app trusts the local operating system account, as
+  The trade-off is that the app trusts local clients on the same machine, as
   described in [SECURITY.md](../SECURITY.md).
