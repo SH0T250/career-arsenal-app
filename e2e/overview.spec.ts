@@ -447,7 +447,7 @@ test.describe("Overview parity Part 1", () => {
       await expect(page.getByTestId("overview-light-mail")).toHaveAttribute("data-state", "idle");
       await expect(page.getByTestId("overview-light-mail")).toContainText("No sweep logged yet");
 
-      await expect(page.getByRole("heading", { level: 2, name: "Needs you now" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: "Needs You Now" })).toBeVisible();
       await expect(page.getByTestId("overview-chip-scan-stale")).toHaveAttribute("href", "#scans");
 
       for (const id of ["active", "interviews", "recent", "score"]) {
@@ -722,6 +722,101 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
         () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
       );
       expect(violations).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("keeps Title Case headings, stable week and board focus keys, and a persistent week live region", async ({
+    page,
+  }) => {
+    const srv = await startFullOverviewServer();
+    try {
+      await page.goto(srv.url);
+      await expect(page.getByTestId("overview-tools")).toBeVisible();
+
+      for (const name of [
+        "Needs You Now",
+        "Needs Attention",
+        "Pipeline Breakdown",
+        "Recent Activity",
+      ]) {
+        await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
+      }
+      await expect(page.getByRole("link", { name: "All Applications", exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: "Browse All Applications", exact: true }),
+      ).toBeVisible();
+
+      await expect(page.getByTestId("kpi-score-spark")).toHaveAttribute(
+        "aria-label",
+        /^Average Score, scored roles by their date:/,
+      );
+
+      // Week buttons are keyed by their week start date, not their slot index.
+      const weekButtons = page.locator(".ov-weekly-tab");
+      const weekCount = await weekButtons.count();
+      expect(weekCount).toBe(8);
+      for (let i = 0; i < weekCount; i += 1) {
+        const key = await weekButtons.nth(i).getAttribute("data-ov-link");
+        expect(key).toMatch(/^week-\d{4}-\d{2}-\d{2}$/);
+      }
+
+      const live = page.getByTestId("overview-weekly-live");
+      await expect(live).toHaveAttribute("aria-live", "polite");
+      await expect(live).toHaveText("");
+      await expect(page.getByTestId("overview-weekly-readout")).not.toHaveAttribute(
+        "aria-live",
+        "polite",
+      );
+      const liveHandle = await live.elementHandle();
+      const week2 = page.getByTestId("overview-week-2");
+      await week2.focus();
+      await page.keyboard.press("Enter");
+      await expect(week2).toBeFocused();
+      const readoutText = await page.getByTestId("overview-weekly-readout").evaluate((node) =>
+        Array.from(node.children)
+          .map((part) => (part.textContent ?? "").trim())
+          .filter((part) => part !== "")
+          .join(". "),
+      );
+      await expect(live).toHaveText(readoutText);
+      // The live region node survives the re-render, so screen readers keep listening to it.
+      expect(await liveHandle!.evaluate((node) => node.isConnected)).toBe(true);
+
+      // Focus stays on the same week after a background refresh.
+      const weekKey = await week2.getAttribute("data-ov-link");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(page.locator(`[data-ov-link="${weekKey}"]`)).toBeFocused();
+
+      for (const more of await page.locator(".ov-board-more").all()) {
+        expect(await more.getAttribute("data-focus-key")).toMatch(/^board-more-[a-z]+$/);
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("returns focus to a visible Overview heading when a refresh removes the Read Resume trigger", async ({
+    page,
+  }) => {
+    const srv = await startFullOverviewServer();
+    try {
+      await page.goto(srv.url);
+      const readBtn = page.getByTestId("overview-resume-read");
+      await readBtn.click();
+      const modal = page.getByTestId("overview-resume-modal");
+      await expect(modal).toBeVisible();
+
+      rmSync(join(srv.dataRoot, "cv.md"));
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(page.getByTestId("overview-resume-read")).toHaveCount(0, { timeout: 8000 });
+      await expect(modal).toBeVisible();
+
+      await page.keyboard.press("Escape");
+      await expect(modal).toHaveCount(0);
+      const focused = await page.evaluate(() => document.activeElement?.id ?? "");
+      expect(["ov-resume-heading", "overview-heading"]).toContain(focused);
     } finally {
       await srv.close();
     }

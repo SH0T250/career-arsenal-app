@@ -23,14 +23,14 @@ export interface WarroomPanelMeta {
 export const WARROOM_PANELS: readonly WarroomPanelMeta[] = [
   { id: "hero", name: "Overview header", group: "hero", defaultTitle: null },
   { id: "kpis", name: "Key numbers", group: "kpis", defaultTitle: null },
-  { id: "attention", name: "Needs attention", group: "main", defaultTitle: "Needs attention" },
+  { id: "attention", name: "Needs Attention", group: "main", defaultTitle: "Needs Attention" },
   {
     id: "breakdown",
-    name: "Pipeline breakdown",
+    name: "Pipeline Breakdown",
     group: "side",
-    defaultTitle: "Pipeline breakdown",
+    defaultTitle: "Pipeline Breakdown",
   },
-  { id: "activity", name: "Recent activity", group: "side", defaultTitle: "Recent activity" },
+  { id: "activity", name: "Recent Activity", group: "side", defaultTitle: "Recent Activity" },
 ] as const;
 
 export const warroomPanelIdSchema = z.enum(WARROOM_PANEL_IDS);
