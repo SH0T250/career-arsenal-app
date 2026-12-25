@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { createActionQueueItem } from "../arsenal/src/action-queue/store.ts";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
@@ -604,6 +605,14 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
     const wsDb = openWorkspaceDatabase({ dataRoot, engineDir });
     const liveHub = createLiveHub();
     syncApplications(wsDb.db, { dataRoot, engineDir });
+    createActionQueueItem(wsDb.db, {
+      title: "Send thank-you note to Paper Lantern Studio",
+      detail: "After screening call",
+      addedDate: "2026-12-24",
+      by: "user",
+      link: "#interviews",
+      autoRule: "",
+    });
 
     const server = await startServer({
       port: 0,
@@ -682,11 +691,23 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
       await expect(modal).toHaveCount(0);
       await expect(readBtn).toBeFocused();
 
+      // OV12 shows real open Action Queue item ahead of pipeline actions
+      await expect(page.getByTestId("overview-next-actions")).toContainText(
+        "Send thank-you note to Paper Lantern Studio",
+      );
+
+      // OV10 Recheck all preserves keyboard focus and refreshes timestamps
       const recheckBtn = page.getByTestId("overview-tools-recheck");
-      await expect(recheckBtn).toBeEnabled();
+      await recheckBtn.focus();
       await recheckBtn.click();
-      await expect(recheckBtn).toHaveText("Recheck All", { timeout: 15_000 });
+      await expect(recheckBtn).toHaveText("Recheck all", { timeout: 15_000 });
+      await expect(recheckBtn).toBeFocused();
       await expect(page.getByTestId("overview-tools")).toContainText("Checked");
+
+      // Clicking a Next Actions application detail link routes to #applications/<id>
+      const evalLink = page.getByTestId("overview-next-next-evaluate-3").locator("a");
+      await evalLink.click();
+      await expect(page).toHaveURL(/#applications\/3$/);
 
       // Verify only the expected Overview sections render with zero console/CSP errors.
 

@@ -994,7 +994,7 @@ function isValidOverviewInsight(value) {
     typeof i.cta === "string" &&
     i.cta.length > 0 &&
     typeof i.href === "string" &&
-    i.href.length > 0
+    i.href.startsWith("#")
   );
 }
 
@@ -1060,7 +1060,7 @@ function isValidOverviewNextAction(value) {
     typeof a.tone === "string" &&
     VALID_NEXT_TONES.has(a.tone) &&
     typeof a.href === "string" &&
-    a.href.length > 0
+    a.href.startsWith("#")
   );
 }
 
@@ -1298,6 +1298,8 @@ export function summarizeCareerCosts(readyPayload) {
  * @typedef {object} OverviewResumeSummary
  * @property {boolean} available
  * @property {boolean} present
+ * @property {boolean} readable
+ * @property {string | null} readError
  * @property {number} sectionCount
  * @property {number} wordCount
  * @property {number} certCount
@@ -1317,6 +1319,8 @@ export function summarizeMasterResume(profilePayload) {
     return {
       available: false,
       present: false,
+      readable: false,
+      readError: null,
       sectionCount: 0,
       wordCount: 0,
       certCount: 0,
@@ -1335,6 +1339,8 @@ export function summarizeMasterResume(profilePayload) {
     return {
       available: false,
       present: false,
+      readable: false,
+      readError: null,
       sectionCount: 0,
       wordCount: 0,
       certCount: 0,
@@ -1343,7 +1349,9 @@ export function summarizeMasterResume(profilePayload) {
       blocks: [],
     };
   }
-  const present = Boolean(cv.present) && Boolean(cv.readable);
+  const present = Boolean(cv.present);
+  const readable = present && Boolean(cv.readable);
+  const readError = typeof cv.error === "string" && cv.error.trim() ? cv.error.trim() : null;
   const sectionCount =
     typeof cv.sectionCount === "number" && Number.isInteger(cv.sectionCount) ? cv.sectionCount : 0;
   const wordCount =
@@ -1375,6 +1383,8 @@ export function summarizeMasterResume(profilePayload) {
   return {
     available: true,
     present,
+    readable,
+    readError,
     sectionCount,
     wordCount,
     certCount,
@@ -1506,17 +1516,18 @@ export function mergeNextActions(actionQueuePayload, pipelineActions, limit = 8)
   /** @type {OverviewNextAction[]} */
   const merged = [];
   if (typeof actionQueuePayload === "object" && actionQueuePayload !== null) {
-    const rawOpen = /** @type {Record<string, unknown>} */ (actionQueuePayload).open;
-    if (Array.isArray(rawOpen)) {
-      for (const raw of rawOpen) {
+    const rawItems = /** @type {Record<string, unknown>} */ (actionQueuePayload).items;
+    if (Array.isArray(rawItems)) {
+      for (const raw of rawItems) {
         if (typeof raw !== "object" || raw === null) continue;
         const item = /** @type {Record<string, unknown>} */ (raw);
+        if (typeof item.status === "string" && item.status !== "open") continue;
         const title = typeof item.title === "string" ? item.title.trim() : "";
         if (!title) continue;
         const id = typeof item.id === "string" ? `aq-${item.id}` : `aq-${merged.length}`;
         const added =
-          typeof item.addedDate === "string" && item.addedDate
-            ? formatShortDay(item.addedDate) || item.addedDate
+          typeof item.added === "string" && item.added
+            ? formatShortDay(item.added) || item.added
             : "";
         const detail =
           typeof item.detail === "string" && item.detail.trim()

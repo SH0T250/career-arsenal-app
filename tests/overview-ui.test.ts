@@ -134,7 +134,7 @@ export function sampleOverview() {
         detail: "Data Engineer",
         badge: "3.8/5",
         tone: "neutral" as const,
-        href: "#applications?id=3",
+        href: "#applications/3",
       },
     ],
   };

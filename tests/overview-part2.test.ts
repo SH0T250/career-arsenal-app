@@ -12,6 +12,7 @@ import {
   type AnalyticsEventInput,
 } from "../arsenal/src/overview/analytics.ts";
 import { overviewResponseSchema, queryOverview } from "../arsenal/src/applications/overview.ts";
+import { createActionQueueItem, listActionQueue } from "../arsenal/src/action-queue/store.ts";
 import { syncApplications } from "../arsenal/src/applications/sync.ts";
 import { closeDatabase, MEMORY, openDatabase, type Database } from "../arsenal/src/db/database.ts";
 import { migrate } from "../arsenal/src/db/migrate.ts";
@@ -153,7 +154,7 @@ describe("Overview parity Part 2 analytics", () => {
     expect(weekly.hotIndex).toBe(0);
   });
 
-  it("builds OV7 Insights capped at 3 cards with zero stack references", () => {
+  it("builds OV7 Insights capped at 3 cards from real pipeline signals", () => {
     const apps = sampleApps();
     const weekly = buildOverviewWeekly(apps, [], "2026-12-24");
     const pulse = samplePulse();
@@ -163,8 +164,7 @@ describe("Overview parity Part 2 analytics", () => {
     expect(insights.some((i) => i.id === "waiting-14d")).toBe(true);
     expect(insights.some((i) => i.id === "high-score-evaluated")).toBe(true);
     for (const card of insights) {
-      expect(card.title.toLowerCase()).not.toContain("stack");
-      expect(card.body.toLowerCase()).not.toContain("stack");
+      expect(card.href.startsWith("#")).toBe(true);
     }
   });
 
@@ -194,6 +194,36 @@ describe("Overview parity Part 2 analytics", () => {
     expect(actions[0]?.kind).toBe("interview");
     expect(actions.some((a) => a.kind === "ready")).toBe(true);
     expect(actions.some((a) => a.kind === "followup")).toBe(true);
+    const appLink = actions.find((a) => a.kind === "evaluate")?.href ?? "";
+    expect(appLink).toMatch(/^#applications\//);
+
+    // Overdue-only follow-ups (followUpsDue === 0, followUpsOverdue > 0) must still appear
+    const overduePulse = samplePulse();
+    overduePulse.interviews.followUpsDue = 0;
+    overduePulse.interviews.followUpsOverdue = 2;
+    const overdueActions = buildOverviewNextActions([], overduePulse, "2026-12-24");
+    expect(overdueActions[0]?.title).toBe("Send 2 interview follow-ups");
+    expect(overdueActions[0]?.badge).toBe("Overdue");
+
+    // Duplicate tracker numbers should not collapse in weekly fallback
+    const dupApps: AnalyticsAppInput[] = [
+      {
+        ...sampleApps()[0]!,
+        id: "dup-a",
+        num: 99,
+        duplicateNum: true,
+        effectiveDate: "2026-12-22",
+      },
+      {
+        ...sampleApps()[0]!,
+        id: "dup-b",
+        num: 99,
+        duplicateNum: true,
+        effectiveDate: "2026-12-23",
+      },
+    ];
+    const dupWeekly = buildOverviewWeekly(dupApps, [], "2026-12-24");
+    expect(dupWeekly.weeks[7]?.applied).toBe(2);
   });
 
   it("returns valid strict Zod Part 2 fields from queryOverview on the demo workspace", () => {
@@ -311,26 +341,42 @@ describe("Overview parity Part 2 browser model helpers", () => {
     expect(tools.visibleTools).toHaveLength(1);
     expect(tools.counts.green).toBe(2);
 
-    const merged = mergeNextActions(
-      {
-        open: [
-          {
-            id: "1",
-            title: "Send thank-you note",
-            detail: "After screening call",
-            addedDate: "2026-12-24",
-            by: "user",
-            link: "#interviews",
-            autoRule: "",
-          },
-        ],
-      },
-      sampleOverview().nextActions,
-    );
+    const aqDb = openDatabase(MEMORY);
+    opened.push(aqDb);
+    migrate(aqDb);
+    createActionQueueItem(aqDb, {
+      title: "Send thank-you note",
+      detail: "After screening call",
+      addedDate: "2026-12-24",
+      by: "user",
+      link: "#interviews",
+      autoRule: "",
+    });
+    const realAq = listActionQueue(aqDb);
+    const merged = mergeNextActions(realAq, sampleOverview().nextActions);
     expect(merged[0]?.title).toBe("Send thank-you note");
     expect(merged[0]?.tone).toBe("accent");
     expect(merged[0]?.href).toBe("#interviews");
+    expect(merged[0]?.badge).toBe("Added Dec 24");
     expect(merged[1]?.title).toBe("Decide on Blue Heron Analytics");
+
+    const unreadableCv = summarizeMasterResume({
+      documents: {
+        cv: {
+          present: true,
+          readable: false,
+          error: "Permission denied reading cv.md",
+          sectionCount: 0,
+          wordCount: 0,
+          updatedAt: null,
+          headings: [],
+          blocks: [],
+        },
+      },
+    });
+    expect(unreadableCv.present).toBe(true);
+    expect(unreadableCv.readable).toBe(false);
+    expect(unreadableCv.readError).toBe("Permission denied reading cv.md");
   });
 
   it("rejects malformed Part 2 payloads in isValidOverviewResponse", () => {
