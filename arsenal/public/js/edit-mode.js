@@ -1230,6 +1230,9 @@ export function mountEditMode(doc, options = {}) {
     if (active.value !== saved.value && draftFields.get(saved.key) === saved.value) {
       active.value = saved.value;
     }
+    // Another load changed the stored text during the rebuild. The captured
+    // offsets belong to the old text, so leave the fresh field's selection alone.
+    if (active.value !== saved.value) return;
     try {
       active.setSelectionRange(saved.start, saved.end, saved.direction ?? undefined);
     } catch {

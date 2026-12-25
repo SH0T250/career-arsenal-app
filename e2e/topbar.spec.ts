@@ -402,3 +402,39 @@ test("a new search typed before a queued hash change is not cancelled by that na
     await srv.close();
   }
 });
+
+test("data-search-pending is set only while a search is pending, not while results are open", async ({
+  page,
+}) => {
+  const srv = await startIsolatedTopbarServer();
+  let releaseSearch = () => {};
+  try {
+    const held = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    await page.route("**/api/search*", async (route) => {
+      await held;
+      await route.continue().catch(() => undefined);
+    });
+    await page.goto(`${srv.url}/#overview`);
+    await page.keyboard.press("/");
+    const input = page.locator("#global-search-input");
+    await expect(input).toBeFocused();
+    const popover = page.locator("#global-search-results");
+
+    await input.fill("North");
+    await expect(input).toHaveAttribute("data-search-pending", "1");
+    releaseSearch();
+    await expect(popover).toBeVisible();
+    await expect(popover).toContainText("Northwind");
+    await expect(input).toHaveAttribute("aria-expanded", "true");
+    await expect(input).not.toHaveAttribute("data-search-pending", "1");
+
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(input).not.toHaveAttribute("data-search-pending", "1");
+  } finally {
+    releaseSearch();
+    await srv.close();
+  }
+});

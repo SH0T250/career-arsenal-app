@@ -672,3 +672,70 @@ test.describe("Edit mode drawer (PR 20)", () => {
     }
   });
 });
+
+test("a drawer rebuild after another load changes the title length does not reuse stale selection offsets", async ({
+  page,
+}) => {
+  const srv = await startDemoEditServer();
+  let releaseLoads = () => {};
+  try {
+    let opened = false;
+    const loadsHeld = new Promise<void>((resolve) => {
+      releaseLoads = resolve;
+    });
+    await page.route(/\/api\/(edit\/state|tools|applications)/, async (route) => {
+      if (opened) await loadsHeld;
+      await route.continue().catch(() => undefined);
+    });
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto(`${srv.url}/#overview`);
+    await expect(page.getByTestId("overview-attention")).toBeVisible();
+    await page.waitForTimeout(300);
+    opened = true;
+    await page.getByTestId("edit-mode-toggle").click();
+
+    const selector = 'form[data-ed-ptitle="attention"] input[name="title"]';
+    const input = page.locator(selector);
+    await input.focus();
+    // Select "Needs" only, a partial range inside the default title.
+    await input.evaluate((el) => {
+      if (el instanceof HTMLInputElement) el.setSelectionRange(0, 5);
+    });
+
+    // Another tab renames the panel while the opening loads are still held.
+    const renamed = await page.evaluate(async () => {
+      const res = await fetch("/api/edit/layout", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dashboard": "1" },
+        body: JSON.stringify({ op: "panel-title", id: "attention", title: "Queue" }),
+      });
+      return res.status;
+    });
+    expect(renamed).toBe(200);
+    await page.evaluate((sel) => {
+      (window as unknown as { __titleInput: Element | null }).__titleInput =
+        document.querySelector(sel);
+    }, selector);
+    releaseLoads();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (sel) =>
+            (window as unknown as { __titleInput: Element | null }).__titleInput !==
+            document.querySelector(sel),
+          selector,
+        ),
+      )
+      .toBe(true);
+    await expect(input).toHaveValue("Queue");
+    const selection = await input.evaluate((el) => {
+      if (!(el instanceof HTMLInputElement)) throw new Error("title input missing");
+      return [el.selectionStart, el.selectionEnd];
+    });
+    // The old range 0..5 belonged to "Needs attention" and must not select all of "Queue".
+    expect(selection).not.toEqual([0, 5]);
+  } finally {
+    releaseLoads();
+    await srv.close();
+  }
+});
