@@ -132,15 +132,16 @@ const patchCalendarUrlField = z
     raw === undefined ? undefined : parseNullableCalendarUrl(raw, ctx),
   );
 
-const studyNotesField = z
+const studyNotesBase = z
   .string({ message: "Notes must be text." })
-  .optional()
-  .transform((raw) => (raw ?? "").replace(/\r\n?/g, "\n").trimEnd())
+  .transform((raw) => raw.replace(/\r\n?/g, "\n").trimEnd())
   .refine((value) => !MULTILINE_CONTROL_RE.test(value), "Notes contain invalid control characters.")
   .refine(
     (value) => value.length <= MAX_STUDY_NOTES_LENGTH,
     `Notes must be at most ${MAX_STUDY_NOTES_LENGTH} characters.`,
   );
+
+const studyNotesField = studyNotesBase.optional().default("");
 
 export const studyBlockCreateSchema = z
   .object({
@@ -166,9 +167,14 @@ export const studyBlockCreateSchema = z
 
 export type StudyBlockCreateInput = z.infer<typeof studyBlockCreateSchema>;
 
+const studyBlockIdField = z
+  .string()
+  .regex(INTERVIEW_ID_RE, "Study block id is not valid.")
+  .transform((value) => value.toLowerCase());
+
 export const studyBlockUpdateSchema = z
   .object({
-    id: z.string().regex(INTERVIEW_ID_RE, "Study block id is not valid."),
+    id: studyBlockIdField,
     expectedVersion: z.number().int().positive("Expected version must be a positive integer."),
     title: studyTitleField.optional(),
     days: studyDaysField.optional(),
@@ -176,18 +182,7 @@ export const studyBlockUpdateSchema = z
     durationMinutes: studyDurationField.optional(),
     startDate: patchStartDateField,
     calendarUrl: patchCalendarUrlField,
-    notes: z
-      .string({ message: "Notes must be text." })
-      .transform((raw) => raw.replace(/\r\n?/g, "\n").trimEnd())
-      .refine(
-        (value) => !MULTILINE_CONTROL_RE.test(value),
-        "Notes contain invalid control characters.",
-      )
-      .refine(
-        (value) => value.length <= MAX_STUDY_NOTES_LENGTH,
-        `Notes must be at most ${MAX_STUDY_NOTES_LENGTH} characters.`,
-      )
-      .optional(),
+    notes: studyNotesBase.optional(),
     enabled: z.boolean({ message: "Active flag must be true or false." }).optional(),
   })
   .strict()
@@ -224,7 +219,7 @@ export type StudyBlockUpdateInput = z.infer<typeof studyBlockUpdateSchema>;
 
 export const studyBlockDeleteSchema = z
   .object({
-    id: z.string().regex(INTERVIEW_ID_RE, "Study block id is not valid."),
+    id: studyBlockIdField,
     expectedVersion: z.number().int().positive("Expected version must be a positive integer."),
   })
   .strict();
