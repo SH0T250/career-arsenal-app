@@ -1133,7 +1133,8 @@ export function mountApplications(doc, options = {}) {
     if (
       active instanceof HTMLElement &&
       active.id === "global-search-input" &&
-      active.hasAttribute("data-search-pending")
+      (active.hasAttribute("data-search-pending") ||
+        active.getAttribute("aria-expanded") === "true")
     ) {
       return;
     }
