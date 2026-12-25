@@ -173,25 +173,41 @@ describe("prep reader list context", () => {
       true,
     );
   });
+
+  it("closes a fence opened under a list item with a closer indented up to 3 spaces more", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- item", "  ```", "  code", "    ```", "", "## H"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "H")).toBe(true);
+  });
+
+  it("ends list context at an indented horizontal rule", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- item", "", " ---", "", "    ```", "## After", "    ```"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "After")).toBe(true);
+  });
 });
 
-it("shows sections after an excerpt that closes an HTML comment left open by truncation", () => {
-  const blocks = parseMarkdownBlocks(
-    [
-      "## 4. Job description snapshot",
-      "",
-      "<!-- internal note",
-      "filler",
-      "-->",
-      "",
-      "*(Excerpt truncated for quick reading.)*",
-      "",
-      "## 5. Story bank and saved answers",
-    ].join("\n"),
-  ) as Array<Record<string, unknown>>;
-  expect(
-    blocks.some(
-      (block) => block.type === "heading" && block.text === "5. Story bank and saved answers",
-    ),
-  ).toBe(true);
+describe("prep reader comments", () => {
+  it("shows sections after an excerpt that closes an HTML comment left open by truncation", () => {
+    const blocks = parseMarkdownBlocks(
+      [
+        "## 4. Job description snapshot",
+        "",
+        "<!-- internal note",
+        "filler",
+        "-->",
+        "",
+        "*(Excerpt truncated for quick reading.)*",
+        "",
+        "## 5. Story bank and saved answers",
+      ].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(
+      blocks.some(
+        (block) => block.type === "heading" && block.text === "5. Story bank and saved answers",
+      ),
+    ).toBe(true);
+  });
 });

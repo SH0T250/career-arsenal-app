@@ -166,9 +166,10 @@ function makeFenceTracker(): FenceTracker {
           fence.char === open.char &&
           fence.length >= open.length &&
           fence.rest.trim() === "" &&
-          // A delimiter indented 4 or more spaces only closes a fence that was
-          // itself indented under a list item. After a top-level fence it is code.
-          (fence.indent <= 3 || open.indent >= 4)
+          // A closing fence may be indented up to 3 spaces, or up to 3 spaces more
+          // than its opener when the opener is indented under a list item. A
+          // delimiter indented 4 or more spaces after a top-level fence is code.
+          fence.indent <= Math.max(3, open.indent + 3)
         ) {
           open = null;
           handled = true;
@@ -316,17 +317,25 @@ function linesInsideClosedFences(lines: readonly string[]): boolean[] {
   return inside;
 }
 
+/** Visible text after the last closing comment marker on a line, or null when there is none. */
+function visibleTextAfterComment(line: string): string | null {
+  const end = line.lastIndexOf("-->");
+  if (end === -1) return null;
+  const tail = line.slice(end + 3).trim();
+  return tail === "" ? null : tail;
+}
+
 function findHeadingsOutsideFences(lines: readonly string[], headingRe: RegExp): number[] {
   const found: number[] = [];
   const fences = makeFenceTracker();
   const comments = htmlCommentLines(lines);
-  const closedFences = linesInsideClosedFences(lines);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
     // Fence markers inside an HTML comment are hidden text.
     if (comments[i] === true) continue;
     if (fences.step(line)) continue;
-    if ((!fences.inside() || closedFences[i] !== true) && headingRe.test(line)) found.push(i);
+    // Headings inside any open fence, closed later or not, never start a managed section.
+    if (!fences.inside() && headingRe.test(line)) found.push(i);
   }
   return found;
 }
@@ -356,10 +365,15 @@ function unclosedFenceCloser(text: string): string | null {
 function endsInsideHtmlComment(text: string): boolean {
   let inComment = false;
   const fences = makeFenceTracker();
-  for (const line of text.split("\n")) {
+  for (const rawLine of text.split("\n")) {
+    let line = rawLine;
     if (inComment) {
-      if (line.includes("-->")) inComment = false;
-      continue;
+      const end = line.indexOf("-->");
+      if (end === -1) continue;
+      inComment = false;
+      // Text after the closing marker is read like a new line, and it can open another comment.
+      line = line.slice(end + 3);
+      if (line.trim() === "") continue;
     }
     // Comment markers inside fenced code are literal text.
     if (fences.step(line) || fences.inside()) continue;
@@ -374,7 +388,7 @@ function endsInsideHtmlComment(text: string): boolean {
         const start = line.indexOf("<!--", i);
         if (start === -1) break;
         // Only a comment that starts the line opens one, matching the reader.
-        if (line.slice(0, start).trim() !== "") break;
+        if (line.slice(i, start).trim() !== "") break;
         inComment = true;
         i = start + 4;
       }
@@ -526,7 +540,19 @@ export function syncChecklistAndNotesInMarkdown(
           break;
         }
         // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-        if (closedComments[k] === true) continue;
+        // Visible text after a closing comment marker on the same line still counts.
+        if (closedComments[k] === true) {
+          const tail = visibleTextAfterComment(line);
+          if (tail !== null && /^#{1,6}\s+/.test(tail)) {
+            if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(tail)) {
+              passedChecklistHeading = true;
+            } else {
+              end7 = k;
+              break;
+            }
+          }
+          continue;
+        }
         if (fences.step(line)) continue;
         if ((!fences.inside() || closedFences[k] !== true) && /^ {0,3}#{1,6}\s+/.test(line)) {
           // The checklist's own heading directly follows its start marker.
@@ -552,7 +578,19 @@ export function syncChecklistAndNotesInMarkdown(
             break;
           }
           // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-          if (closedComments[k] === true) continue;
+          // Visible text after a closing comment marker on the same line still counts.
+          if (closedComments[k] === true) {
+            const tail = visibleTextAfterComment(line);
+            if (tail !== null && /^#{1,6}\s+/.test(tail)) {
+              if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(tail)) {
+                passedChecklistHeading = true;
+              } else {
+                end7 = k;
+                break;
+              }
+            }
+            continue;
+          }
           if (fences.step(line)) continue;
           if ((!fences.inside() || closedFences[k] !== true) && /^ {0,3}#{1,6}\s+/.test(line)) {
             if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(line)) {

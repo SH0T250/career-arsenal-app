@@ -44,33 +44,40 @@ export function extractToc(markdown: string): PrepTocItem[] {
   const toc: PrepTocItem[] = [];
   const emitted = new Set<string>();
   const nextSuffix = new Map<string, number>();
-  let openFence: { char: string; length: number } | null = null;
+  let openFence: { char: string; length: number; indent: number } | null = null;
   let inComment = false;
   let listContext = false;
 
   for (const rawLine of lines) {
     let line = rawLine;
-    if (openFence === null) {
+    // Comment markers are only structure outside code, and text after a closing
+    // marker is read like a new line, which can open another comment.
+    while (openFence === null) {
       if (inComment) {
         const end = line.indexOf("-->");
-        if (end === -1) continue;
+        if (end === -1) break;
         inComment = false;
         line = line.slice(end + 3).trim();
         // Visible text after the closing marker is read like any other line.
-        if (line.trim() === "") continue;
+        if (line === "") break;
+        continue;
       } else {
         const commentAt = line.indexOf("<!--");
         if (commentAt !== -1 && line.trim().startsWith("<!--")) {
           const end = line.indexOf("-->", commentAt + 4);
           if (end === -1) {
             inComment = true;
-            continue;
+            break;
           }
           line = line.slice(end + 3).trim();
-          if (line === "") continue;
+          if (line === "") break;
+          continue;
         }
       }
+      break;
     }
+    // A line that is still inside an open comment is hidden.
+    if (inComment && openFence === null) continue;
     if (openFence === null && /^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
     else if (openFence === null && line.trim() !== "" && !/^\s/.test(line)) listContext = false;
     const fenceMatch = (listContext ? /^ *(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/).exec(
@@ -82,10 +89,17 @@ export function extractToc(markdown: string): PrepTocItem[] {
       const rest = fenceMatch[2] ?? "";
       if (openFence === null) {
         if (!(char === "`" && rest.includes("`"))) {
-          openFence = { char, length: run.length };
+          openFence = { char, length: run.length, indent: line.length - line.trimStart().length };
           continue;
         }
-      } else if (char === openFence.char && run.length >= openFence.length && rest.trim() === "") {
+      } else if (
+        char === openFence.char &&
+        run.length >= openFence.length &&
+        rest.trim() === "" &&
+        // Same rule as the reader: a closer may be indented up to 3 spaces, or up
+        // to 3 spaces more than an opener that is indented under a list item.
+        line.length - line.trimStart().length <= Math.max(3, openFence.indent + 3)
+      ) {
         openFence = null;
         continue;
       }
