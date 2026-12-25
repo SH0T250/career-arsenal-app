@@ -67,7 +67,9 @@ async function loadProfileRules(dataRoot: string | undefined): Promise<ProfileRu
   }
 }
 
-async function resolveTopbarProfiles(dataRoot: string | undefined): Promise<TopbarProfile[]> {
+export async function resolveTopbarProfiles(
+  dataRoot: string | undefined,
+): Promise<TopbarProfile[]> {
   const byId = new Map<string, TopbarProfile>();
   for (const item of DEFAULT_TOPBAR_PROFILES) {
     byId.set(item.id, { ...item });
@@ -253,6 +255,18 @@ function mergeBalancedBuckets(
   return chosen;
 }
 
+export class UnknownSearchProfileError extends Error {
+  constructor() {
+    super("Search profile is not one of the configured profiles.");
+    this.name = "UnknownSearchProfileError";
+  }
+}
+
+function profileIdMatches(ruleId: string, profileId: string): boolean {
+  const id = ruleId.trim().toLowerCase();
+  return id === profileId || id.slice(0, 32) === profileId;
+}
+
 export async function searchWorkspace(
   db: Database,
   rawQuery: string,
@@ -262,6 +276,11 @@ export async function searchWorkspace(
   const cappedLimit = Math.max(1, Math.min(20, Math.trunc(options.limit ?? DEFAULT_SEARCH_LIMIT)));
   const rawProfile = (options.profile ?? DEFAULT_PROFILE_ID).trim().toLowerCase();
   const profile = !rawProfile ? DEFAULT_PROFILE_ID : rawProfile;
+
+  const rules = await loadProfileRules(options.dataRoot);
+  if (profile !== DEFAULT_PROFILE_ID && !rules.some((rule) => profileIdMatches(rule.id, profile))) {
+    throw new UnknownSearchProfileError();
+  }
 
   if (!query) {
     return searchResponseSchema.parse({
@@ -273,8 +292,13 @@ export async function searchWorkspace(
     });
   }
 
-  const rules = await loadProfileRules(options.dataRoot);
-  const rulesById = new Map(rules.map((r) => [r.id.trim().toLowerCase(), r]));
+  const rulesById = new Map<string, ProfileRule>();
+  for (const rule of rules) {
+    const id = rule.id.trim().toLowerCase();
+    rulesById.set(id, rule);
+    const shortId = id.slice(0, 32);
+    if (!rulesById.has(shortId)) rulesById.set(shortId, rule);
+  }
   const fts = toPrefixFtsQuery(query);
   const likePattern = `%${escapeLikePattern(query)}%`;
   // SQLite treats LIMIT -1 as unlimited so profile filtering sees every match before limiting.

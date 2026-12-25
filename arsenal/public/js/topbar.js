@@ -87,7 +87,7 @@ function createCheckIcon(doc) {
  * @property {() => Promise<void>} refreshSummary
  * @property {(accent: AccentId) => void} syncAccent
  * @property {() => void} syncProfileFromStorage
- * @property {() => void} closePopovers
+ * @property {(options?: { keepFocusedSearch?: boolean }) => void} closePopovers
  * @property {() => string} getActiveProfile
  * @property {() => void} destroy
  */
@@ -364,6 +364,7 @@ export function mountTopbar(doc, options) {
   }
 
   function cancelPendingSearch() {
+    searchInput.removeAttribute("data-search-pending");
     if (searchTimer !== null) {
       window.clearTimeout(searchTimer);
       searchTimer = null;
@@ -510,6 +511,7 @@ export function mountTopbar(doc, options) {
     }
     if (searchAbort) searchAbort.abort();
     searchAbort = new AbortController();
+    searchInput.setAttribute("data-search-pending", "1");
     const reqId = ++searchRequestId;
     try {
       const params = new URLSearchParams({
@@ -552,6 +554,7 @@ export function mountTopbar(doc, options) {
       closeSearchPopover();
       return;
     }
+    searchInput.setAttribute("data-search-pending", "1");
     searchTimer = window.setTimeout(() => {
       searchTimer = null;
       void runSearch(searchInput.value);
@@ -804,8 +807,9 @@ export function mountTopbar(doc, options) {
     refreshSummary,
     syncAccent,
     syncProfileFromStorage,
-    closePopovers: () => {
+    closePopovers: (/** @type {{ keepFocusedSearch?: boolean }} */ closeOptions = {}) => {
       setAccentOpen(false);
+      if (closeOptions.keepFocusedSearch && doc.activeElement === searchInput) return;
       closeSearchPopover();
     },
     getActiveProfile: () => activeProfile,

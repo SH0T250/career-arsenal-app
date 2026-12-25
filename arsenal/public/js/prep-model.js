@@ -260,8 +260,10 @@ export function parseInlineTokens(line) {
  * @param {string} line
  * @returns {{ char: string, length: number, rest: string, opens: boolean } | null}
  */
-function readFenceDelimiter(line) {
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+function readFenceDelimiter(line, allowListIndent = false) {
+  const match = (allowListIndent ? /^ *(?=`|~)/.exec(line) : null)
+    ? /^ *(`{3,}|~{3,})(.*)$/.exec(line)
+    : /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) return null;
   const run = match[1] ?? "";
   const char = run[0] ?? "`";
@@ -285,6 +287,8 @@ export function parseMarkdownBlocks(markdown) {
   let para = [];
   /** @type {{ ordered: boolean, items: Array<{ text: string, checked?: boolean }> } | null} */
   let list = null;
+  // True while the previous block is a list, so fences indented under a list item are recognized.
+  let listContext = false;
 
   const flushPara = () => {
     if (para.length === 0) return;
@@ -307,21 +311,44 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
-    // Skip single-line markdown HTML comments such as the notes end marker.
-    if (/^<!--.*-->$/.test(trimmed)) {
+    // Skip markdown HTML comments such as the notes end marker, including
+    // comments that span several lines.
+    if (trimmed.startsWith("<!--")) {
+      const openAt = (lines[i] ?? "").indexOf("<!--");
+      let closeAt = (lines[i] ?? "").indexOf("-->", openAt + 4);
+      let closeLine = i;
+      while (closeAt === -1 && closeLine + 1 < lines.length) {
+        closeLine += 1;
+        closeAt = (lines[closeLine] ?? "").indexOf("-->");
+      }
+      const tail = closeAt === -1 ? "" : (lines[closeLine] ?? "").slice(closeAt + 3).trim();
+      // Keep visible text that follows the closing marker on the same line.
+      if (tail === "") {
+        flushPara();
+        flushList();
+        i = closeLine;
+        continue;
+      }
+      if (closeLine === i) {
+        lines[i] = tail;
+        i -= 1;
+        continue;
+      }
       flushPara();
       flushList();
+      lines[closeLine] = tail;
+      i = closeLine - 1;
       continue;
     }
 
-    const openFence = readFenceDelimiter(line);
+    const openFence = readFenceDelimiter(line, listContext || list !== null);
     if (openFence && openFence.opens) {
       flushPara();
       flushList();
       const codeLines = [];
       i += 1;
       while (i < lines.length) {
-        const closeFence = readFenceDelimiter(lines[i] ?? "");
+        const closeFence = readFenceDelimiter(lines[i] ?? "", listContext || list !== null);
         if (
           closeFence &&
           closeFence.char === openFence.char &&
@@ -341,6 +368,7 @@ export function parseMarkdownBlocks(markdown) {
     if (headingMatch) {
       flushPara();
       flushList();
+      if (!/^\s/.test(line)) listContext = false;
       const level = (headingMatch[1] ?? "#").length;
       const text = (headingMatch[2] ?? "").trim();
       let id = "";
@@ -377,12 +405,37 @@ export function parseMarkdownBlocks(markdown) {
         i += 1;
       }
       i -= 1;
-      const splitRow = (/** @type {string} */ r) =>
-        r
-          .trim()
-          .replace(/^\||\|$/g, "")
-          .split("|")
-          .map((c) => c.trim());
+      const splitRow = (/** @type {string} */ r) => {
+        const trimmedRow = r.trim();
+        let inner = trimmedRow.startsWith("|") ? trimmedRow.slice(1) : trimmedRow;
+        if (inner.endsWith("|")) {
+          let backslashes = 0;
+          for (let b = inner.length - 2; b >= 0 && inner[b] === "\\"; b -= 1) backslashes += 1;
+          if (backslashes % 2 === 0) inner = inner.slice(0, -1);
+        }
+        /** @type {string[]} */
+        const cells = [];
+        let cell = "";
+        for (let k = 0; k < inner.length; k += 1) {
+          const ch = inner[k] ?? "";
+          if (ch === "|") {
+            // A pipe is escaped only after an odd run of backslashes, so "\\|" is a literal
+            // backslash followed by a cell separator.
+            let backslashes = 0;
+            for (let b = k - 1; b >= 0 && inner[b] === "\\"; b -= 1) backslashes += 1;
+            if (backslashes % 2 === 1) {
+              cell = cell.slice(0, -1) + "|";
+            } else {
+              cells.push(cell.trim());
+              cell = "";
+            }
+          } else {
+            cell += ch;
+          }
+        }
+        cells.push(cell.trim());
+        return cells;
+      };
       const isSep = (/** @type {string} */ r) => /^\s*\|?\s*:?-{2,}/.test(r);
       const headers = rows.length > 1 && isSep(rows[1] ?? "") ? splitRow(rows[0] ?? "") : null;
       const bodyRows = (headers ? rows.slice(2) : rows).filter((r) => !isSep(r)).map(splitRow);
@@ -399,7 +452,9 @@ export function parseMarkdownBlocks(markdown) {
     }
 
     const listMatch = /^\s*([-*]|\d+[.)])\s+(.*)$/.exec(line);
+
     if (listMatch) {
+      listContext = true;
       flushPara();
       const ordered = /\d/.test(listMatch[1] ?? "");
       if (!list || list.ordered !== ordered) {
@@ -417,6 +472,7 @@ export function parseMarkdownBlocks(markdown) {
     }
 
     flushList();
+    if (!/^\s/.test(line)) listContext = false;
     para.push(trimmed);
   }
 

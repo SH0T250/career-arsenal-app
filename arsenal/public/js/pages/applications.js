@@ -1126,6 +1126,17 @@ export function mountApplications(doc, options = {}) {
       return;
     }
     pendingDetailFocus = false;
+    // Focus is in the global search, for example because the user started a new
+    // search while this detail was loading. Taking focus now would blur the
+    // search box and cancel the pending search, so leave focus where it is.
+    const active = doc.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active.id === "global-search-input" &&
+      active.hasAttribute("data-search-pending")
+    ) {
+      return;
+    }
     const titleEl = detailPane.querySelector('[data-testid="apps-detail-title"]');
     if (titleEl instanceof HTMLElement) {
       titleEl.focus({ preventScroll: true });
