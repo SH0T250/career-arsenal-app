@@ -19,3 +19,23 @@ The initial release of Career Arsenal. It is prepared but not published yet. The
 - **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail`, `GET /api/applications/states`, and the `GET /api/events` live update stream.
 - **Fictional demo workspace.** The `demo/` folder holds a small fictional job search for trying the app and for the README screenshots.
 - **Quality checks.** Type checking, linting, formatting, unit tests, repository guards, and Playwright browser tests run in GitHub Actions on Ubuntu, Windows, and macOS.
+- **Application editing.** Edit an application's status and notes from the detail panel. Changes are written back to the workspace tracker files.
+- **Profile page.** A read-only view of the workspace profile, CV, narrative, and targeting brief files, in four tabs.
+- **Interviews page.** Track interview rounds, outcomes, and follow-ups on a two-week schedule.
+- **Job Leads page.** Triage postings, LinkedIn recruiter messages, and on-site roles in a configurable region.
+- **Email Sweep page.** Log inbox action items, replies, confirmations, recruiter outreach, and gig platform messages.
+- **Action Queue.** A strip on every page for items only the user can unblock.
+- **Ready to Send page.** Review prepared packets and record Approve, Skip, or Hold decisions, with Approve All and Undo. Nothing is sent from this page.
+- **Documents page.** Browse packet files mirrored into per-company folders.
+- **Answers page.** A local answer bank for application form questions, with a command line helper (`npm run answers`).
+- **Learn page.** Skill gaps from evaluated jobs, learning paths, and certifications.
+- **Platforms and Websites pages.** Gig platform tracking, and a saved website directory with CSV and Excel downloads.
+- **Targeting page.** Inspect, edit, save, and switch targeting presets and files.
+- **Scans page.** Daily scan runs, source health, and configured job boards.
+- **Tools page.** Status checks for local tools and external connectors.
+- **Edit mode.** A drawer for customizing panels, Tools rows, and follow-up dates, with automatic backups and Undo.
+- **Interview prep packs.** Local prep briefs compiled from workspace files, with a checklist, notes, and a reader.
+
+### Changed
+
+- **README.** Refreshed for the current War Room: a feature table of all 16 pages, the shared top bar, Action Queue, and Edit mode, an architecture and security section, a command reference checked against `package.json`, and three new screenshots of the current interface taken from the fictional `demo/` workspace (`docs/assets/war-room-overview-current.png`, `docs/assets/war-room-applications-current.png`, and `docs/assets/war-room-profile-current.png`). The roadmap no longer lists Email Sweep and Documents as upcoming.
