@@ -114,8 +114,8 @@ function stripPrepMarkerLines(text: string): string {
     .join("\n");
 }
 
-const CHECKLIST_HEADING_RE = /^##\s+7\.\s+Prep [Cc]hecklist\s*$/;
-const NOTES_HEADING_RE = /^##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/;
+const CHECKLIST_HEADING_RE = /^ {0,3}##\s+7\.\s+Prep [Cc]hecklist\s*$/;
+const NOTES_HEADING_RE = /^ {0,3}##\s+8\.\s+Personal [Pp]rep [Nn]otes\s*$/;
 
 interface FenceDelimiter {
   char: string;
@@ -422,6 +422,8 @@ export function syncChecklistAndNotesInMarkdown(
           end7 = k;
           break;
         }
+        // Lines inside an HTML comment are hidden text, not fences or section boundaries.
+        if (commentLines[k] === true) continue;
         if (fences.step(line)) continue;
         if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
           // The checklist's own heading directly follows its start marker.
@@ -446,6 +448,8 @@ export function syncChecklistAndNotesInMarkdown(
             end7 = k;
             break;
           }
+          // Lines inside an HTML comment are hidden text, not fences or section boundaries.
+          if (commentLines[k] === true) continue;
           if (fences.step(line)) continue;
           if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
             if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(line)) {
@@ -469,6 +473,7 @@ export function syncChecklistAndNotesInMarkdown(
     // because copied source excerpts can repeat the marker line earlier in the pack.
     let marker = -1;
     for (let i = lines.length - 1; i > (notesHeadings[0] ?? -1); i -= 1) {
+      if (closedFenceMarkers[i] === true) continue;
       if (
         (lines[i] ?? "").trim() === PREP_NOTES_END_MARKER &&
         !lineStartedInsideComment(commentLines, i)
@@ -526,6 +531,8 @@ export function syncChecklistAndNotesInMarkdown(
           const fences = makeFenceTracker();
           for (let k = marker + 1; k < i; k += 1) {
             const line = lines[k] ?? "";
+            // Lines inside an HTML comment are hidden text, not fences or section boundaries.
+            if (commentLines[k] === true) continue;
             if (fences.step(line)) continue;
             if (!fences.inside() && commentLines[k] !== true && /^ {0,3}#{1,6}\s+/.test(line))
               return false;
@@ -562,6 +569,8 @@ export function syncChecklistAndNotesInMarkdown(
           end7 = i + 1;
           break;
         }
+        // Lines inside an HTML comment are hidden text, not fences or section boundaries.
+        if (commentLines[i] === true) continue;
         if (fences.step(line)) continue;
         if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
           end7 = i;

@@ -1322,4 +1322,122 @@ describe("createPrepStore", () => {
     ].join("\n");
     expect(extractToc(md).map((item) => item.text)).toEqual(["Real one", "Real two"]);
   });
+  it("keeps an H1 appendix when a closed HTML comment before it contains a fence line", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] old",
+      "",
+      "<!--",
+      "```",
+      "-->",
+      "",
+      "# Appendix",
+      "",
+      "keep me",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("# Appendix");
+    expect(synced).toContain("keep me");
+  });
+
+  it("keeps an appendix checklist when a closed HTML comment hides the H1 appendix heading from the fence scan", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "<!--",
+      "```",
+      "-->",
+      "",
+      "# Appendix",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] appendix item keep",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("- [ ] appendix item keep");
+  });
+
+  it("ignores a fenced notes end marker example in a legacy appendix", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Appendix",
+      "",
+      "```html",
+      PREP_NOTES_END_MARKER,
+      "```",
+      "",
+      "keep appendix",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("## 9. Appendix");
+    expect(synced).toContain("keep appendix");
+  });
+
+  it("replaces an indented managed checklist heading instead of leaving a duplicate", () => {
+    const md = [
+      "# Pack",
+      "",
+      PREP_CHECKLIST_START_MARKER,
+      "   ## 7. Prep checklist",
+      "",
+      "- [ ] old",
+      "",
+      PREP_NOTES_START_MARKER,
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced.match(/^ *## 7\. Prep checklist$/gm)?.length).toBe(1);
+    expect(synced).not.toContain("- [ ] old");
+  });
 });
