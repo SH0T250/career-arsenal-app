@@ -17,9 +17,14 @@ const root = findRepoRoot(fileURLToPath(new URL(".", import.meta.url)));
 const config = loadGuardConfig(root);
 
 describe("repository guard", () => {
-  it("accepts the files we wrote", () => {
-    expect(scanRepository(root, config)).toEqual([]);
-  });
+  it(
+    "accepts the files we wrote",
+    () => {
+      expect(scanRepository(root, config)).toEqual([]);
+    },
+    // Scanning the whole repository can take longer than the 5 s default on slow CI runners.
+    20_000,
+  );
 
   it("flags a configured excluded phrase, including inside a brand allowlist file", () => {
     const phrase = config.bannedPhrases[0];

@@ -67,7 +67,9 @@ async function loadProfileRules(dataRoot: string | undefined): Promise<ProfileRu
   }
 }
 
-async function resolveTopbarProfiles(dataRoot: string | undefined): Promise<TopbarProfile[]> {
+export async function resolveTopbarProfiles(
+  dataRoot: string | undefined,
+): Promise<TopbarProfile[]> {
   const byId = new Map<string, TopbarProfile>();
   for (const item of DEFAULT_TOPBAR_PROFILES) {
     byId.set(item.id, { ...item });

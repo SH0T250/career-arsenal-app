@@ -160,13 +160,44 @@ function makeFenceTracker(): FenceTracker {
   };
 }
 
+/**
+ * Marks lines that sit inside an HTML comment, including comments that span
+ * several lines. Headings and markers inside comments are not document structure.
+ */
+function htmlCommentLines(lines: readonly string[]): boolean[] {
+  const hidden: boolean[] = [];
+  let inComment = false;
+  for (const line of lines) {
+    let i = 0;
+    let lineHidden = inComment;
+    while (i < line.length) {
+      if (inComment) {
+        const end = line.indexOf("-->", i);
+        if (end === -1) break;
+        inComment = false;
+        i = end + 3;
+      } else {
+        const start = line.indexOf("<!--", i);
+        if (start === -1) break;
+        inComment = true;
+        i = start + 4;
+      }
+    }
+    // A line that opens a comment and has visible text before it still counts as visible.
+    if (!lineHidden && line.trim().startsWith("<!--")) lineHidden = true;
+    hidden.push(lineHidden);
+  }
+  return hidden;
+}
+
 function findHeadingsOutsideFences(lines: readonly string[], headingRe: RegExp): number[] {
   const found: number[] = [];
   const fences = makeFenceTracker();
+  const comments = htmlCommentLines(lines);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
     if (fences.step(line)) continue;
-    if (!fences.inside() && headingRe.test(line)) found.push(i);
+    if (!fences.inside() && comments[i] !== true && headingRe.test(line)) found.push(i);
   }
   return found;
 }
@@ -277,9 +308,11 @@ export function syncChecklistAndNotesInMarkdown(
   const checklistLines = checklistSection.split("\n");
   const notesLines = notesSection.split("\n");
 
+  const commentLines = htmlCommentLines(lines);
   const markerLines = (markerText: string): number[] => {
     const found: number[] = [];
     for (let k = 0; k < lines.length; k += 1) {
+      if (commentLines[k] === true && !isPrepMarkerLine(lines[k] ?? "")) continue;
       if ((lines[k] ?? "").trim() === markerText) found.push(k);
     }
     return found;
@@ -393,7 +426,9 @@ export function syncChecklistAndNotesInMarkdown(
     } else if (firstNotes !== -1) {
       // Older layout with the notes above the checklist, or a pack without a checklist heading.
       start8 = firstNotes;
-      start7 = checklistHeadings.find((i) => i > firstNotes && (marker === -1 || i < marker)) ?? -1;
+      // The checklist can sit below the notes end marker when the notes come first,
+      // so look for it after the notes heading regardless of the marker.
+      start7 = checklistHeadings.find((i) => i > firstNotes) ?? -1;
     } else {
       start7 = lastChecklist;
     }

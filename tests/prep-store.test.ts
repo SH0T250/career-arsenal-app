@@ -897,4 +897,80 @@ describe("createPrepStore", () => {
       );
     }
   });
+
+  it("keeps an intentionally empty checklist empty after a PATCH", async () => {
+    const { dataRoot, engineDir, db } = createFixture();
+    const store = createPrepStore({ db, dataRoot, engineDir });
+    const built = await store.buildPack({ applicationId: "42" });
+    expect(built.checklist.length).toBeGreaterThan(0);
+
+    const patched = await store.patchPack({
+      applicationId: "42",
+      expectedVersion: built.version,
+      checklist: [],
+    });
+    expect(patched.checklist).toEqual([]);
+    expect(store.getPack("42")?.checklist).toEqual([]);
+  });
+
+  it("syncs markerless packs whose notes sit above the checklist and end with the notes marker", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 9. Appendix",
+      "",
+      "keep",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced.match(/^## 7\. Prep checklist$/gm)?.length).toBe(1);
+    expect(synced).not.toContain("Old item");
+    expect(synced).toContain("- [x] Research company");
+    expect(synced).toContain("## 9. Appendix");
+    expect(synced).toContain("keep");
+  });
+
+  it("ignores managed headings and markers inside multiline HTML comments", () => {
+    const md = [
+      "# Pack",
+      "",
+      "<!--",
+      "## 7. Prep checklist",
+      "## 8. Personal prep notes",
+      "-->",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("<!--\n## 7. Prep checklist\n## 8. Personal prep notes\n-->");
+    expect(synced).not.toContain("Old item");
+    expect(synced).toContain("New notes");
+  });
 });

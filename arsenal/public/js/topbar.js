@@ -87,7 +87,7 @@ function createCheckIcon(doc) {
  * @property {() => Promise<void>} refreshSummary
  * @property {(accent: AccentId) => void} syncAccent
  * @property {() => void} syncProfileFromStorage
- * @property {() => void} closePopovers
+ * @property {(options?: { keepFocusedSearch?: boolean }) => void} closePopovers
  * @property {() => string} getActiveProfile
  * @property {() => void} destroy
  */
@@ -804,8 +804,9 @@ export function mountTopbar(doc, options) {
     refreshSummary,
     syncAccent,
     syncProfileFromStorage,
-    closePopovers: () => {
+    closePopovers: (/** @type {{ keepFocusedSearch?: boolean }} */ closeOptions = {}) => {
       setAccentOpen(false);
+      if (closeOptions.keepFocusedSearch && doc.activeElement === searchInput) return;
       closeSearchPopover();
     },
     getActiveProfile: () => activeProfile,

@@ -260,8 +260,10 @@ export function parseInlineTokens(line) {
  * @param {string} line
  * @returns {{ char: string, length: number, rest: string, opens: boolean } | null}
  */
-function readFenceDelimiter(line) {
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+function readFenceDelimiter(line, allowListIndent = false) {
+  const match = (allowListIndent ? /^ *(?=`|~)/.exec(line) : null)
+    ? /^ *(`{3,}|~{3,})(.*)$/.exec(line)
+    : /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) return null;
   const run = match[1] ?? "";
   const char = run[0] ?? "`";
@@ -285,6 +287,8 @@ export function parseMarkdownBlocks(markdown) {
   let para = [];
   /** @type {{ ordered: boolean, items: Array<{ text: string, checked?: boolean }> } | null} */
   let list = null;
+  // True while the previous block is a list, so fences indented under a list item are recognized.
+  let listContext = false;
 
   const flushPara = () => {
     if (para.length === 0) return;
@@ -307,21 +311,27 @@ export function parseMarkdownBlocks(markdown) {
       continue;
     }
 
-    // Skip single-line markdown HTML comments such as the notes end marker.
-    if (/^<!--.*-->$/.test(trimmed)) {
+    // Skip markdown HTML comments such as the notes end marker, including
+    // comments that span several lines.
+    if (trimmed.startsWith("<!--")) {
       flushPara();
       flushList();
+      let closeAt = (lines[i] ?? "").indexOf("-->", trimmed.indexOf("<!--") + 4);
+      while (closeAt === -1 && i + 1 < lines.length) {
+        i += 1;
+        closeAt = (lines[i] ?? "").indexOf("-->");
+      }
       continue;
     }
 
-    const openFence = readFenceDelimiter(line);
+    const openFence = readFenceDelimiter(line, listContext || list !== null);
     if (openFence && openFence.opens) {
       flushPara();
       flushList();
       const codeLines = [];
       i += 1;
       while (i < lines.length) {
-        const closeFence = readFenceDelimiter(lines[i] ?? "");
+        const closeFence = readFenceDelimiter(lines[i] ?? "", listContext || list !== null);
         if (
           closeFence &&
           closeFence.char === openFence.char &&
@@ -377,12 +387,26 @@ export function parseMarkdownBlocks(markdown) {
         i += 1;
       }
       i -= 1;
-      const splitRow = (/** @type {string} */ r) =>
-        r
-          .trim()
-          .replace(/^\||\|$/g, "")
-          .split("|")
-          .map((c) => c.trim());
+      const splitRow = (/** @type {string} */ r) => {
+        const inner = r.trim().replace(/^\||\|$/g, "");
+        /** @type {string[]} */
+        const cells = [];
+        let cell = "";
+        for (let k = 0; k < inner.length; k += 1) {
+          const ch = inner[k] ?? "";
+          if (ch === "\\" && inner[k + 1] === "|") {
+            cell += "|";
+            k += 1;
+          } else if (ch === "|") {
+            cells.push(cell.trim());
+            cell = "";
+          } else {
+            cell += ch;
+          }
+        }
+        cells.push(cell.trim());
+        return cells;
+      };
       const isSep = (/** @type {string} */ r) => /^\s*\|?\s*:?-{2,}/.test(r);
       const headers = rows.length > 1 && isSep(rows[1] ?? "") ? splitRow(rows[0] ?? "") : null;
       const bodyRows = (headers ? rows.slice(2) : rows).filter((r) => !isSep(r)).map(splitRow);
@@ -399,7 +423,9 @@ export function parseMarkdownBlocks(markdown) {
     }
 
     const listMatch = /^\s*([-*]|\d+[.)])\s+(.*)$/.exec(line);
+
     if (listMatch) {
+      listContext = true;
       flushPara();
       const ordered = /\d/.test(listMatch[1] ?? "");
       if (!list || list.ordered !== ordered) {
@@ -417,6 +443,7 @@ export function parseMarkdownBlocks(markdown) {
     }
 
     flushList();
+    if (!/^\s/.test(line)) listContext = false;
     para.push(trimmed);
   }
 

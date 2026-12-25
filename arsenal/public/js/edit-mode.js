@@ -1191,11 +1191,53 @@ export function mountEditMode(doc, options = {}) {
     }
   }
 
+  /**
+   * Text selection of the focused drawer field. A rebuild replaces the field, and
+   * without the selection a replacement that is in progress (text selected, new
+   * text not inserted yet) would append the new text after the old value.
+   * @returns {{ key: string, value: string, start: number | null, end: number | null, direction: "forward" | "backward" | "none" | null } | null}
+   */
+  function captureFieldSelection() {
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLInputElement) && !(active instanceof HTMLTextAreaElement))
+      return null;
+    if (!drawer.contains(active)) return null;
+    const key = fieldKeyOf(active);
+    if (!key) return null;
+    try {
+      return {
+        key,
+        value: active.value,
+        start: active.selectionStart,
+        end: active.selectionEnd,
+        direction: active.selectionDirection,
+      };
+    } catch {
+      // Some input types do not expose a text selection.
+      return null;
+    }
+  }
+
+  /** @param {ReturnType<typeof captureFieldSelection>} saved */
+  function restoreFieldSelection(saved) {
+    if (!saved || saved.start === null || saved.end === null) return;
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLInputElement) && !(active instanceof HTMLTextAreaElement)) return;
+    if (!drawer.contains(active) || fieldKeyOf(active) !== saved.key) return;
+    if (active.value !== saved.value) active.value = saved.value;
+    try {
+      active.setSelectionRange(saved.start, saved.end, saved.direction ?? undefined);
+    } catch {
+      // Some input types do not support selection ranges.
+    }
+  }
+
   /** @param {boolean} [force] */
   function renderDrawer(force = false) {
     if (destroyed || drawer.hidden) return;
     if (!force && (dirty || drawer.contains(doc.activeElement))) return;
     const savedFocus = captureDrawerFocus();
+    const savedSelection = captureFieldSelection();
 
     const prevBody = drawer.querySelector(".ed-body");
     const scrollTop = prevBody ? prevBody.scrollTop : 0;
@@ -1289,6 +1331,7 @@ export function mountEditMode(doc, options = {}) {
     restoreDraftFields();
     body.scrollTop = scrollTop;
     restoreDrawerFocus(savedFocus);
+    restoreFieldSelection(savedSelection);
   }
 
   /** True when the drawer holds typed values that were never saved. */

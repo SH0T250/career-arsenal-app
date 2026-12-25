@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Database } from "../db/database.ts";
 import { searchQuerySchema, topbarQuerySchema } from "../topbar/schema.ts";
-import { buildTopbarSummary, searchWorkspace } from "../topbar/store.ts";
+import { buildTopbarSummary, resolveTopbarProfiles, searchWorkspace } from "../topbar/store.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { parseQueryRecord } from "./applications-routes.ts";
 
@@ -40,6 +40,17 @@ export function topbarRoutes(options: TopbarRoutesOptions = {}): Route[] {
     const parsed = searchQuerySchema.safeParse(raw);
     if (!parsed.success) {
       throw new HttpError(400, "bad_query", "Search query parameters are not valid.");
+    }
+    const requestedProfile = (parsed.data.profile ?? "").trim().toLowerCase();
+    if (requestedProfile !== "" && requestedProfile !== "all") {
+      const profiles = await resolveTopbarProfiles(options.dataRoot);
+      if (!profiles.some((profile) => profile.id === requestedProfile)) {
+        throw new HttpError(
+          400,
+          "bad_query",
+          "Search profile is not one of the configured profiles.",
+        );
+      }
     }
     const payload = await searchWorkspace(options.db, parsed.data.q ?? "", {
       profile: parsed.data.profile,
