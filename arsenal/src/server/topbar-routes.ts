@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Database } from "../db/database.ts";
 import { searchQuerySchema, topbarQuerySchema } from "../topbar/schema.ts";
-import { buildTopbarSummary, resolveTopbarProfiles, searchWorkspace } from "../topbar/store.ts";
+import { buildTopbarSummary, searchWorkspace, UnknownSearchProfileError } from "../topbar/store.ts";
 import { HttpError, sendJson, type Route } from "./app.ts";
 import { parseQueryRecord } from "./applications-routes.ts";
 
@@ -41,22 +41,23 @@ export function topbarRoutes(options: TopbarRoutesOptions = {}): Route[] {
     if (!parsed.success) {
       throw new HttpError(400, "bad_query", "Search query parameters are not valid.");
     }
-    const requestedProfile = (parsed.data.profile ?? "").trim().toLowerCase();
-    if (requestedProfile !== "" && requestedProfile !== "all") {
-      const profiles = await resolveTopbarProfiles(options.dataRoot);
-      if (!profiles.some((profile) => profile.id === requestedProfile)) {
+    let payload;
+    try {
+      payload = await searchWorkspace(options.db, parsed.data.q ?? "", {
+        profile: parsed.data.profile,
+        limit: parsed.data.limit,
+        dataRoot: options.dataRoot,
+      });
+    } catch (error) {
+      if (error instanceof UnknownSearchProfileError) {
         throw new HttpError(
           400,
           "bad_query",
           "Search profile is not one of the configured profiles.",
         );
       }
+      throw error;
     }
-    const payload = await searchWorkspace(options.db, parsed.data.q ?? "", {
-      profile: parsed.data.profile,
-      limit: parsed.data.limit,
-      dataRoot: options.dataRoot,
-    });
     res.setHeader("Cache-Control", "no-store");
     sendJson(res, 200, payload);
   };

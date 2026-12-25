@@ -314,13 +314,30 @@ export function parseMarkdownBlocks(markdown) {
     // Skip markdown HTML comments such as the notes end marker, including
     // comments that span several lines.
     if (trimmed.startsWith("<!--")) {
+      const openAt = (lines[i] ?? "").indexOf("<!--");
+      let closeAt = (lines[i] ?? "").indexOf("-->", openAt + 4);
+      let closeLine = i;
+      while (closeAt === -1 && closeLine + 1 < lines.length) {
+        closeLine += 1;
+        closeAt = (lines[closeLine] ?? "").indexOf("-->");
+      }
+      const tail = closeAt === -1 ? "" : (lines[closeLine] ?? "").slice(closeAt + 3).trim();
+      // Keep visible text that follows the closing marker on the same line.
+      if (tail === "") {
+        flushPara();
+        flushList();
+        i = closeLine;
+        continue;
+      }
+      if (closeLine === i) {
+        lines[i] = tail;
+        i -= 1;
+        continue;
+      }
       flushPara();
       flushList();
-      let closeAt = (lines[i] ?? "").indexOf("-->", trimmed.indexOf("<!--") + 4);
-      while (closeAt === -1 && i + 1 < lines.length) {
-        i += 1;
-        closeAt = (lines[i] ?? "").indexOf("-->");
-      }
+      lines[closeLine] = tail;
+      i = closeLine - 1;
       continue;
     }
 
@@ -351,6 +368,7 @@ export function parseMarkdownBlocks(markdown) {
     if (headingMatch) {
       flushPara();
       flushList();
+      if (!/^\s/.test(line)) listContext = false;
       const level = (headingMatch[1] ?? "#").length;
       const text = (headingMatch[2] ?? "").trim();
       let id = "";
@@ -388,7 +406,13 @@ export function parseMarkdownBlocks(markdown) {
       }
       i -= 1;
       const splitRow = (/** @type {string} */ r) => {
-        const inner = r.trim().replace(/^\||\|$/g, "");
+        const trimmedRow = r.trim();
+        let inner = trimmedRow.startsWith("|") ? trimmedRow.slice(1) : trimmedRow;
+        if (inner.endsWith("|")) {
+          let backslashes = 0;
+          for (let b = inner.length - 2; b >= 0 && inner[b] === "\\"; b -= 1) backslashes += 1;
+          if (backslashes % 2 === 0) inner = inner.slice(0, -1);
+        }
         /** @type {string[]} */
         const cells = [];
         let cell = "";

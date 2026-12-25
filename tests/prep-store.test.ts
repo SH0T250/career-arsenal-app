@@ -973,4 +973,94 @@ describe("createPrepStore", () => {
     expect(synced).not.toContain("Old item");
     expect(synced).toContain("New notes");
   });
+
+  it("does not treat an appendix checklist heading as the managed checklist", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Appendix",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Appendix item",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("- [ ] Appendix item");
+    expect(synced).toContain("## 9. Appendix");
+  });
+
+  it("ignores a notes end marker that sits inside a multiline HTML comment", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Appendix",
+      "",
+      "<!--",
+      PREP_NOTES_END_MARKER,
+      "-->",
+      "",
+      "keep appendix",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("## 9. Appendix");
+    expect(synced).toContain("keep appendix");
+  });
+
+  it("does not treat a comment marker inside a fenced code block as a comment", () => {
+    const md = [
+      "# Pack",
+      "",
+      "```html",
+      "<!--",
+      "```",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced.match(/^## 7\. Prep checklist$/gm)?.length).toBe(1);
+    expect(synced.match(/^## 8\. Personal prep notes$/gm)?.length).toBe(1);
+    expect(synced).toContain("<!--");
+    const toc = extractToc(md);
+    expect(toc.some((item) => item.text === "7. Prep checklist")).toBe(true);
+    expect(toc.some((item) => item.text === "8. Personal prep notes")).toBe(true);
+  });
 });

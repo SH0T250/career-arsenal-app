@@ -166,10 +166,19 @@ function makeFenceTracker(): FenceTracker {
  */
 function htmlCommentLines(lines: readonly string[]): boolean[] {
   const hidden: boolean[] = [];
+  const startedInside: boolean[] = [];
   let inComment = false;
+  const fences = makeFenceTracker();
   for (const line of lines) {
+    // Comment markers inside fenced code are literal text, not comments.
+    if (fences.step(line) || fences.inside()) {
+      hidden.push(false);
+      startedInside.push(false);
+      continue;
+    }
     let i = 0;
     let lineHidden = inComment;
+    startedInside.push(inComment);
     while (i < line.length) {
       if (inComment) {
         const end = line.indexOf("-->", i);
@@ -187,7 +196,15 @@ function htmlCommentLines(lines: readonly string[]): boolean[] {
     if (!lineHidden && line.trim().startsWith("<!--")) lineHidden = true;
     hidden.push(lineHidden);
   }
+  htmlCommentStartedInside.set(hidden, startedInside);
   return hidden;
+}
+
+const htmlCommentStartedInside = new WeakMap<boolean[], boolean[]>();
+
+/** True when the line was already inside an HTML comment before it began. */
+function lineStartedInsideComment(hidden: boolean[], index: number): boolean {
+  return htmlCommentStartedInside.get(hidden)?.[index] === true;
 }
 
 function findHeadingsOutsideFences(lines: readonly string[], headingRe: RegExp): number[] {
@@ -312,6 +329,9 @@ export function syncChecklistAndNotesInMarkdown(
   const markerLines = (markerText: string): number[] => {
     const found: number[] = [];
     for (let k = 0; k < lines.length; k += 1) {
+      // Marker lines are HTML comments themselves, so only ignore a marker when
+      // an earlier line already opened a comment around it.
+      if (lineStartedInsideComment(commentLines, k)) continue;
       if (commentLines[k] === true && !isPrepMarkerLine(lines[k] ?? "")) continue;
       if ((lines[k] ?? "").trim() === markerText) found.push(k);
     }
@@ -393,7 +413,10 @@ export function syncChecklistAndNotesInMarkdown(
     // because copied source excerpts can repeat the marker line earlier in the pack.
     let marker = -1;
     for (let i = lines.length - 1; i > (notesHeadings[0] ?? -1); i -= 1) {
-      if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
+      if (
+        (lines[i] ?? "").trim() === PREP_NOTES_END_MARKER &&
+        !lineStartedInsideComment(commentLines, i)
+      ) {
         marker = i;
         break;
       }
@@ -426,9 +449,21 @@ export function syncChecklistAndNotesInMarkdown(
     } else if (firstNotes !== -1) {
       // Older layout with the notes above the checklist, or a pack without a checklist heading.
       start8 = firstNotes;
-      // The checklist can sit below the notes end marker when the notes come first,
-      // so look for it after the notes heading regardless of the marker.
-      start7 = checklistHeadings.find((i) => i > firstNotes) ?? -1;
+      // The checklist can sit below the notes end marker when the notes come first.
+      // A checklist heading after that marker is managed only when no other section
+      // heading sits between the marker and it, so an appendix heading is left alone.
+      start7 =
+        checklistHeadings.find((i) => {
+          if (i <= firstNotes) return false;
+          if (marker === -1 || i < marker) return true;
+          const fences = makeFenceTracker();
+          for (let k = marker + 1; k < i; k += 1) {
+            const line = lines[k] ?? "";
+            if (fences.step(line)) continue;
+            if (!fences.inside() && commentLines[k] !== true && /^##\s+/.test(line)) return false;
+          }
+          return true;
+        }) ?? -1;
     } else {
       start7 = lastChecklist;
     }
@@ -452,7 +487,7 @@ export function syncChecklistAndNotesInMarkdown(
       for (let i = start7 + 1; i < end7; i += 1) {
         const line = lines[i] ?? "";
         // The notes end marker always closes section 7, even when an open fence hides later headings.
-        if (line.trim() === PREP_NOTES_END_MARKER) {
+        if (line.trim() === PREP_NOTES_END_MARKER && !lineStartedInsideComment(commentLines, i)) {
           end7 = i + 1;
           break;
         }

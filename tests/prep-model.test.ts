@@ -120,4 +120,31 @@ describe("prep-model", () => {
     const table = blocks.find((b) => b.type === "table");
     expect(table?.rows).toEqual([["x | y", "z"]]);
   });
+
+  it("keeps text after a closed HTML comment and later headings after a list", () => {
+    const blocks = parseMarkdownBlocks(
+      [
+        "<!-- hidden --> Visible tail",
+        "",
+        "1. Step",
+        "",
+        "## After list",
+        "",
+        "    ```",
+        "not code",
+        "",
+        "## Later heading",
+      ].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(JSON.stringify(blocks)).toContain("Visible tail");
+    expect(blocks.some((b) => b.type === "heading" && b.text === "Later heading")).toBe(true);
+  });
+
+  it("keeps an escaped pipe that ends a table row", () => {
+    const blocks = parseMarkdownBlocks(
+      ["| A | B |", "| --- | --- |", "| x | y \\|"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    const table = blocks.find((b) => b.type === "table");
+    expect(table?.rows).toEqual([["x", "y |"]]);
+  });
 });

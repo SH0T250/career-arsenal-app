@@ -1224,7 +1224,12 @@ export function mountEditMode(doc, options = {}) {
     const active = doc.activeElement;
     if (!(active instanceof HTMLInputElement) && !(active instanceof HTMLTextAreaElement)) return;
     if (!drawer.contains(active) || fieldKeyOf(active) !== saved.key) return;
-    if (active.value !== saved.value) active.value = saved.value;
+    // Only put the captured text back when it is still an unsaved draft. After a
+    // save, or when another tab changed the stored value, the fresh render is
+    // authoritative and must not be overwritten by the pre-rebuild text.
+    if (active.value !== saved.value && draftFields.get(saved.key) === saved.value) {
+      active.value = saved.value;
+    }
     try {
       active.setSelectionRange(saved.start, saved.end, saved.direction ?? undefined);
     } catch {

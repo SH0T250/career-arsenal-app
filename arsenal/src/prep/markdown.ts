@@ -49,14 +49,16 @@ export function extractToc(markdown: string): PrepTocItem[] {
   let listContext = false;
 
   for (const line of lines) {
-    if (inComment) {
-      if (line.includes("-->")) inComment = false;
-      continue;
-    }
-    const commentAt = line.indexOf("<!--");
-    if (commentAt !== -1 && line.trim().startsWith("<!--")) {
-      if (!line.includes("-->", commentAt + 4)) inComment = true;
-      continue;
+    if (openFence === null) {
+      if (inComment) {
+        if (line.includes("-->")) inComment = false;
+        continue;
+      }
+      const commentAt = line.indexOf("<!--");
+      if (commentAt !== -1 && line.trim().startsWith("<!--")) {
+        if (!line.includes("-->", commentAt + 4)) inComment = true;
+        continue;
+      }
     }
     if (/^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
     else if (openFence === null && line.trim() !== "" && !/^\s/.test(line)) listContext = false;
