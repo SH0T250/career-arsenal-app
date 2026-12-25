@@ -487,6 +487,9 @@ export function mountTopbar(doc, options) {
     searchOpen = true;
     searchPopover.hidden = false;
     searchInput.setAttribute("aria-expanded", "true");
+    // The request finished, so the search is no longer pending. While the results
+    // are open, aria-expanded="true" tells other panels that search is in use.
+    searchInput.removeAttribute("data-search-pending");
   }
 
   function renderSearchError() {
@@ -500,6 +503,7 @@ export function mountTopbar(doc, options) {
     searchOpen = true;
     searchPopover.hidden = false;
     searchInput.setAttribute("aria-expanded", "true");
+    searchInput.removeAttribute("data-search-pending");
   }
 
   /** @param {string} rawQuery */

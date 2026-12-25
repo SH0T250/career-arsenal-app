@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Database } from "../db/database.ts";
 import { toFtsQuery } from "../db/search.ts";
 import { APPLICATION_DOC_TYPE, loadStoredStates } from "../applications/sync.ts";
@@ -67,6 +68,62 @@ async function loadProfileRules(dataRoot: string | undefined): Promise<ProfileRu
   }
 }
 
+const PROFILE_ID_MAX = 32;
+
+/**
+ * Maps each configured search profile to the id the top bar and search use.
+ * Ids are limited to 32 characters, so a longer id is shortened to its first 32
+ * characters without a trailing space. When two profiles would share that short
+ * id, or the short id is "all", each of them gets a short hash of its full id
+ * instead, so every profile keeps its own filter. The result is keyed by the
+ * public id, in configuration order.
+ */
+export function publicProfileIds(rules: readonly ProfileRule[]): Map<string, ProfileRule> {
+  const byFullId = new Map<string, ProfileRule>();
+  for (const rule of rules) {
+    const full = rule.id.trim().toLowerCase();
+    if (!full || !rule.label.trim() || full === DEFAULT_PROFILE_ID) continue;
+    byFullId.set(full, rule);
+  }
+  const shortOf = (full: string): string => full.slice(0, PROFILE_ID_MAX).trimEnd();
+  const counts = new Map<string, number>();
+  for (const full of byFullId.keys()) {
+    const short = shortOf(full);
+    counts.set(short, (counts.get(short) ?? 0) + 1);
+  }
+  const out = new Map<string, ProfileRule>();
+  const taken = new Set<string>([DEFAULT_PROFILE_ID]);
+  const needsHash: string[] = [];
+  for (const [full, rule] of byFullId) {
+    const short = shortOf(full);
+    if (counts.get(short) === 1 && !taken.has(short)) {
+      out.set(short, rule);
+      taken.add(short);
+    } else {
+      needsHash.push(full);
+    }
+  }
+  for (const full of needsHash) {
+    const rule = byFullId.get(full);
+    if (!rule) continue;
+    let id: string;
+    for (let salt = 0; ; salt += 1) {
+      const hash = createHash("sha256")
+        .update(salt + ":" + full)
+        .digest("hex")
+        .slice(0, 8);
+      const prefix = shortOf(full)
+        .slice(0, PROFILE_ID_MAX - hash.length - 1)
+        .trimEnd();
+      id = prefix + "~" + hash;
+      if (!taken.has(id) && counts.get(id) === undefined) break;
+    }
+    out.set(id, rule);
+    taken.add(id);
+  }
+  return out;
+}
+
 export async function resolveTopbarProfiles(
   dataRoot: string | undefined,
 ): Promise<TopbarProfile[]> {
@@ -75,14 +132,12 @@ export async function resolveTopbarProfiles(
     byId.set(item.id, { ...item });
   }
   const rules = await loadProfileRules(dataRoot);
-  for (const rule of rules) {
-    const id = rule.id.trim().toLowerCase();
+  for (const [id, rule] of publicProfileIds(rules)) {
     const label = rule.label.trim();
     const description = rule.description.trim();
-    if (!id || !label || id === DEFAULT_PROFILE_ID) continue;
     const existing = byId.get(id);
     byId.set(id, {
-      id: id.slice(0, 32),
+      id,
       label: label.slice(0, 40),
       description: (description || existing?.description || "").slice(0, 240),
     });
@@ -262,11 +317,6 @@ export class UnknownSearchProfileError extends Error {
   }
 }
 
-function profileIdMatches(ruleId: string, profileId: string): boolean {
-  const id = ruleId.trim().toLowerCase();
-  return id === profileId || id.slice(0, 32) === profileId;
-}
-
 export async function searchWorkspace(
   db: Database,
   rawQuery: string,
@@ -278,7 +328,8 @@ export async function searchWorkspace(
   const profile = !rawProfile ? DEFAULT_PROFILE_ID : rawProfile;
 
   const rules = await loadProfileRules(options.dataRoot);
-  if (profile !== DEFAULT_PROFILE_ID && !rules.some((rule) => profileIdMatches(rule.id, profile))) {
+  const rulesById = publicProfileIds(rules);
+  if (profile !== DEFAULT_PROFILE_ID && !rulesById.has(profile)) {
     throw new UnknownSearchProfileError();
   }
 
@@ -292,13 +343,6 @@ export async function searchWorkspace(
     });
   }
 
-  const rulesById = new Map<string, ProfileRule>();
-  for (const rule of rules) {
-    const id = rule.id.trim().toLowerCase();
-    rulesById.set(id, rule);
-    const shortId = id.slice(0, 32);
-    if (!rulesById.has(shortId)) rulesById.set(shortId, rule);
-  }
   const fts = toPrefixFtsQuery(query);
   const likePattern = `%${escapeLikePattern(query)}%`;
   // SQLite treats LIMIT -1 as unlimited so profile filtering sees every match before limiting.

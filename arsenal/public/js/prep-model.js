@@ -346,14 +346,20 @@ export function parseMarkdownBlocks(markdown) {
       flushPara();
       flushList();
       const codeLines = [];
+      const openIndent = line.length - line.trimStart().length;
       i += 1;
       while (i < lines.length) {
-        const closeFence = readFenceDelimiter(lines[i] ?? "", listContext || list !== null);
+        const closeLine = lines[i] ?? "";
+        const closeFence = readFenceDelimiter(closeLine, listContext || list !== null);
+        const closeIndent = closeLine.length - closeLine.trimStart().length;
         if (
           closeFence &&
           closeFence.char === openFence.char &&
           closeFence.length >= openFence.length &&
-          closeFence.rest.trim() === ""
+          closeFence.rest.trim() === "" &&
+          // A delimiter indented 4 or more spaces only closes a fence that was
+          // itself indented under a list item. After a top-level fence it is code.
+          (closeIndent <= 3 || openIndent >= 4)
         ) {
           break;
         }
@@ -392,6 +398,8 @@ export function parseMarkdownBlocks(markdown) {
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
       flushPara();
       flushList();
+      // A horizontal rule ends a list, so a later indented fence is not a list fence.
+      if (!/^\s/.test(line)) listContext = false;
       blocks.push({ type: "hr" });
       continue;
     }

@@ -267,4 +267,70 @@ describe("topbar API routes", () => {
     const all = await fetch(`${server.url}/api/search?q=Operations&profile=all`);
     expect(all.status).toBe(200);
   });
+
+  it("GET /api/search keeps long profile ids apart when they share a 32 character prefix or end it with a space", async () => {
+    const { server, dir } = await setup();
+    const growth = "senior-product-manager-analytics-growth";
+    const platform = "senior-product-manager-analytics-platform";
+    const spaced = "operations-program-coordinator- team";
+    expect(spaced.slice(0, 32).endsWith(" ")).toBe(true);
+    writeFileSync(
+      join(dir, "config", "search-profiles.yml"),
+      [
+        "profiles:",
+        `  ${growth}:`,
+        "    label: Growth",
+        "    description: Growth roles",
+        "    title_keywords:",
+        "      - Engineer",
+        `  ${platform}:`,
+        "    label: Platform",
+        "    description: Platform roles",
+        "    title_keywords:",
+        "      - Operations",
+        `  "${spaced}":`,
+        "    label: Spaced",
+        "    description: Coordinator roles",
+        "    title_keywords:",
+        "      - Operations",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const topbar = await fetch(`${server.url}/api/topbar`);
+    expect(topbar.status).toBe(200);
+    const summary = (await topbar.json()) as { profiles: { id: string; label: string }[] };
+    const ids = summary.profiles.map((p) => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) {
+      expect(id.length).toBeLessThanOrEqual(32);
+      expect(id).toBe(id.trim());
+    }
+    const idFor = (label: string): string => {
+      const found = summary.profiles.find((p) => p.label === label);
+      if (!found) throw new Error(`missing profile ${label}`);
+      return found.id;
+    };
+
+    const titlesFor = async (profile: string): Promise<string[]> => {
+      const res = await fetch(
+        `${server.url}/api/search?q=Northwind&profile=${encodeURIComponent(profile)}`,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { items: { kind: string; subtitle: string }[] };
+      return body.items.filter((i) => i.kind === "application").map((i) => i.subtitle);
+    };
+
+    // The seeded application is "Principal Operations Manager".
+    expect(await titlesFor(idFor("Growth"))).toEqual([]);
+    expect(await titlesFor(idFor("Platform"))).toEqual(["Principal Operations Manager"]);
+    expect(idFor("Spaced")).toBe(spaced.slice(0, 32).trimEnd());
+    expect(await titlesFor(idFor("Spaced"))).toEqual(["Principal Operations Manager"]);
+
+    // The shared 32 character prefix is ambiguous, so it is no longer a profile id.
+    const shared = await fetch(
+      `${server.url}/api/search?q=Northwind&profile=${growth.slice(0, 32)}`,
+    );
+    expect(shared.status).toBe(400);
+  });
 });
