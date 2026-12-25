@@ -1305,6 +1305,8 @@ function buildMasterResumeSection(doc, resume, resumeError, onOpenReader) {
   const titleWrap = el(doc, "div", "ov-panel-title-wrap");
   const title = el(doc, "h2", "ov-panel-title", "Master Resume");
   title.id = "ov-resume-heading";
+  title.tabIndex = -1;
+  title.setAttribute("data-ov-link", "resume-heading");
   const sub = el(
     doc,
     "p",
@@ -1746,9 +1748,17 @@ export function mountOverview(doc, options = {}) {
           resumeHeading instanceof HTMLElement && resumeHeading.getClientRects().length > 0
             ? resumeHeading
             : heading;
-        if (target instanceof HTMLElement && target.isConnected) {
+        if (
+          target instanceof HTMLElement &&
+          target.isConnected &&
+          target.getClientRects().length > 0
+        ) {
           target.tabIndex = -1;
           target.focus({ preventScroll: true });
+        } else if (section.isConnected) {
+          // Last resort, for example when the Overview header is hidden in Edit mode.
+          section.tabIndex = -1;
+          section.focus({ preventScroll: true });
         }
       }
     }
@@ -1993,6 +2003,10 @@ export function mountOverview(doc, options = {}) {
       : "";
     if (weeklyAnnouncePending && text !== "") {
       weeklyLive.textContent = text;
+    } else if (weeklyLive.textContent !== "" && weeklyLive.textContent !== text) {
+      // A passive redraw changed the readout, so drop the old announcement
+      // instead of leaving stale week figures in the accessibility tree.
+      weeklyLive.textContent = "";
     }
     weeklyAnnouncePending = false;
   };

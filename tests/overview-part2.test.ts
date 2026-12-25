@@ -581,10 +581,7 @@ describe("Overview parity Part 2 browser model helpers", () => {
     const insights = buildOverviewInsights(apps, weekly, pulse, "2026-12-24");
     const ids = insights.map((i) => i.id);
     expect(ids).toHaveLength(3);
-    expect(ids).toContain("upcoming-interviews");
-    expect(ids.indexOf("upcoming-interviews")).toBeLessThan(
-      ids.includes("weekly-pace") ? ids.indexOf("weekly-pace") : 3,
-    );
+    expect(ids).toEqual(["waiting-14d", "upcoming-interviews", "weekly-pace"]);
   });
 
   it("compares completed weeks for pace while the current week is partial", () => {

@@ -620,7 +620,8 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
       routes: appRoutes(repoRoot, {
         liveHub,
         actionQueue: { db: wsDb.db, liveHub },
-        applications: { db: wsDb.db, dataRoot },
+        // Pin the clock so dated demo fixtures stay inside the 8-week window.
+        applications: { db: wsDb.db, dataRoot, now: () => new Date("2026-12-24T18:00:00Z") },
         ready: { db: wsDb.db, dataRoot, liveHub },
         profile: { dataRoot, engineDir },
         tools: { dataRoot, repoRoot, engineDir, db: wsDb.db, liveHub },
@@ -789,8 +790,13 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await expect(page.locator(`[data-ov-link="${weekKey}"]`)).toBeFocused();
 
-      for (const more of await page.locator(".ov-board-more").all()) {
+      // Give the Applied column more than the visible card cap so a "+N more" link renders.
+      const moreLinks = page.locator(".ov-board-more");
+      for (const more of await moreLinks.all()) {
         expect(await more.getAttribute("data-focus-key")).toMatch(/^board-more-[a-z]+$/);
+        expect(await more.getAttribute("data-ov-link")).toBe(
+          await more.getAttribute("data-focus-key"),
+        );
       }
     } finally {
       await srv.close();

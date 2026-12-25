@@ -524,20 +524,24 @@ export function buildOverviewInsights(
   if (avg > 0 || paceWeek > 0 || thisWeek > 0) {
     const avgLabel = Number.isInteger(avg) ? String(avg) : avg.toFixed(1);
     const paceLabel = paceWeek >= avg ? "at or above" : "below";
-    const partialNote =
-      thisWeek === 1
-        ? " This week is still in progress, with 1 sent so far."
-        : ` This week is still in progress, with ${thisWeek} sent so far.`;
+    const partialNote = ` This week is still in progress, with ${thisWeek} sent so far.`;
+    // Someone who only started applying this week has nothing in last week to
+    // compare, so describe this week instead of "0 sent last week".
+    const onlyThisWeek = !currentWeekComplete && paceWeek === 0 && avg === 0 && thisWeek > 0;
     out.push({
       id: "weekly-pace",
       tone: "violet",
       tag: "Pace",
-      title: currentWeekComplete
-        ? `${paceWeek} sent this week, ${paceLabel} your 4-week average`
-        : `${paceWeek} sent last week, ${paceLabel} your 4-week average`,
-      body: currentWeekComplete
-        ? `Your previous four weeks averaged ${avgLabel} applications per week.`
-        : `The four weeks before last week averaged ${avgLabel} applications per week.${partialNote}`,
+      title: onlyThisWeek
+        ? `${thisWeek} sent so far this week`
+        : currentWeekComplete
+          ? `${paceWeek} sent this week, ${paceLabel} your 4-week average`
+          : `${paceWeek} sent last week, ${paceLabel} your 4-week average`,
+      body: onlyThisWeek
+        ? "No applications were sent in the previous five weeks. This week is still in progress."
+        : currentWeekComplete
+          ? `Your previous four weeks averaged ${avgLabel} applications per week.`
+          : `The four weeks before last week averaged ${avgLabel} applications per week.${partialNote}`,
       cta: "Open Applications",
       href: "#applications",
     });
