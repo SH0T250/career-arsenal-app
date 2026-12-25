@@ -1440,4 +1440,75 @@ describe("createPrepStore", () => {
     expect(synced.match(/^ *## 7\. Prep checklist$/gm)?.length).toBe(1);
     expect(synced).not.toContain("- [ ] old");
   });
+  it("keeps sections below a checklist that contains an unclosed HTML comment", () => {
+    const checklist = [{ id: "a", label: "Research company", done: true }];
+    const legacy = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] x",
+      "",
+      "<!-- todo",
+      "",
+      "# Appendix",
+      "",
+      "keep me",
+      "",
+    ].join("\n");
+    const markedBelow = [
+      "# Pack",
+      "",
+      PREP_NOTES_START_MARKER,
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      PREP_CHECKLIST_START_MARKER,
+      "## 7. Prep checklist",
+      "",
+      "- [ ] x",
+      "",
+      "<!-- todo",
+      "",
+      "# Appendix",
+      "",
+      "keep me",
+      "",
+    ].join("\n");
+    const markedAbove = [
+      "# Pack",
+      "",
+      PREP_CHECKLIST_START_MARKER,
+      "## 7. Prep checklist",
+      "",
+      "- [ ] x",
+      "",
+      "<!-- todo",
+      "",
+      "## User section",
+      "",
+      "keep me",
+      "",
+      PREP_NOTES_START_MARKER,
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    for (const md of [legacy, markedBelow, markedAbove]) {
+      const synced = syncChecklistAndNotesInMarkdown(md, checklist, "New notes");
+      expect(synced).toContain("keep me");
+    }
+  });
 });

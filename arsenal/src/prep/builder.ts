@@ -225,6 +225,34 @@ function htmlCommentLines(lines: readonly string[]): boolean[] {
 }
 
 const htmlCommentStartedInside = new WeakMap<boolean[], boolean[]>();
+const closedCommentCache = new WeakMap<boolean[], boolean[]>();
+
+/**
+ * Marks lines inside an HTML comment that is closed later in the document. A comment that is
+ * never closed does not hide later sections from the boundary scans, so content below it is kept.
+ */
+function closedCommentLines(lines: readonly string[], hidden: boolean[]): boolean[] {
+  const cached = closedCommentCache.get(hidden);
+  if (cached) return cached;
+  const closed = hidden.map(() => false);
+  let openAt = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (hidden[i] !== true) {
+      openAt = -1;
+      continue;
+    }
+    if (openAt === -1) openAt = i;
+    // A managed marker is itself a comment, but it is document structure, so it does not
+    // close a comment that the user left open above it.
+    if (i !== openAt && isPrepMarkerLine(lines[i] ?? "")) continue;
+    if ((lines[i] ?? "").includes("-->")) {
+      for (let k = openAt; k <= i; k += 1) closed[k] = hidden[k] === true;
+      openAt = -1;
+    }
+  }
+  closedCommentCache.set(hidden, closed);
+  return closed;
+}
 
 /** True when the line was already inside an HTML comment before it began. */
 function lineStartedInsideComment(hidden: boolean[], index: number): boolean {
@@ -376,6 +404,7 @@ export function syncChecklistAndNotesInMarkdown(
   const notesLines = notesSection.split("\n");
 
   const commentLines = htmlCommentLines(lines);
+  const closedComments = closedCommentLines(lines, commentLines);
   const closedFenceMarkers = markerLinesInClosedFences(lines);
   const markerLines = (markerText: string): number[] => {
     const exact: number[] = [];
@@ -423,7 +452,7 @@ export function syncChecklistAndNotesInMarkdown(
           break;
         }
         // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-        if (commentLines[k] === true) continue;
+        if (closedComments[k] === true) continue;
         if (fences.step(line)) continue;
         if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
           // The checklist's own heading directly follows its start marker.
@@ -449,7 +478,7 @@ export function syncChecklistAndNotesInMarkdown(
             break;
           }
           // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-          if (commentLines[k] === true) continue;
+          if (closedComments[k] === true) continue;
           if (fences.step(line)) continue;
           if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
             if (!passedChecklistHeading && CHECKLIST_HEADING_RE.test(line)) {
@@ -532,7 +561,7 @@ export function syncChecklistAndNotesInMarkdown(
           for (let k = marker + 1; k < i; k += 1) {
             const line = lines[k] ?? "";
             // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-            if (commentLines[k] === true) continue;
+            if (closedComments[k] === true) continue;
             if (fences.step(line)) continue;
             if (!fences.inside() && commentLines[k] !== true && /^ {0,3}#{1,6}\s+/.test(line))
               return false;
@@ -570,7 +599,7 @@ export function syncChecklistAndNotesInMarkdown(
           break;
         }
         // Lines inside an HTML comment are hidden text, not fences or section boundaries.
-        if (commentLines[i] === true) continue;
+        if (closedComments[i] === true) continue;
         if (fences.step(line)) continue;
         if (!fences.inside() && /^ {0,3}#{1,2}\s+/.test(line)) {
           end7 = i;
