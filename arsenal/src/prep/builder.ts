@@ -123,8 +123,10 @@ interface FenceDelimiter {
   rest: string;
 }
 
-function fenceDelimiter(line: string): FenceDelimiter | null {
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+function fenceDelimiter(line: string, allowListIndent = false): FenceDelimiter | null {
+  const match = (allowListIndent ? /^ *(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/).exec(
+    line,
+  );
   if (!match) return null;
   const run = match[1] ?? "";
   return { char: run[0] ?? "`", length: run.length, rest: match[2] ?? "" };
@@ -140,22 +142,34 @@ interface FenceTracker {
 /** Tracks CommonMark style fenced code blocks (backtick or tilde, any length of 3 or more). */
 function makeFenceTracker(): FenceTracker {
   let open: FenceDelimiter | null = null;
+  // Match the reader and the table of contents: a fence indented under a list item still counts.
+  let listContext = false;
   return {
     inside: () => open !== null,
     openFence: () => (open ? open.char.repeat(open.length) : null),
     step: (line: string): boolean => {
-      const fence = fenceDelimiter(line);
-      if (!fence) return false;
-      if (open === null) {
-        if (fence.char === "`" && fence.rest.includes("`")) return false;
-        open = fence;
-        return true;
+      const fence = fenceDelimiter(line, listContext);
+      let handled = false;
+      if (fence) {
+        if (open === null) {
+          if (!(fence.char === "`" && fence.rest.includes("`"))) {
+            open = fence;
+            handled = true;
+          }
+        } else if (
+          fence.char === open.char &&
+          fence.length >= open.length &&
+          fence.rest.trim() === ""
+        ) {
+          open = null;
+          handled = true;
+        }
       }
-      if (fence.char === open.char && fence.length >= open.length && fence.rest.trim() === "") {
-        open = null;
-        return true;
+      if (open === null && !handled) {
+        if (/^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
+        else if (line.trim() !== "" && !/^\s/.test(line)) listContext = false;
       }
-      return false;
+      return handled;
     },
   };
 }
@@ -188,6 +202,8 @@ function htmlCommentLines(lines: readonly string[]): boolean[] {
       } else {
         const start = line.indexOf("<!--", i);
         if (start === -1) break;
+        // Only a line that starts with <!-- opens a comment, matching the reader and the table of contents.
+        if (!line.trim().startsWith("<!--")) break;
         inComment = true;
         i = start + 4;
       }
@@ -327,15 +343,19 @@ export function syncChecklistAndNotesInMarkdown(
 
   const commentLines = htmlCommentLines(lines);
   const markerLines = (markerText: string): number[] => {
-    const found: number[] = [];
+    const exact: number[] = [];
+    const visible: number[] = [];
     for (let k = 0; k < lines.length; k += 1) {
-      // Marker lines are HTML comments themselves, so only ignore a marker when
-      // an earlier line already opened a comment around it.
-      if (lineStartedInsideComment(commentLines, k)) continue;
-      if (commentLines[k] === true && !isPrepMarkerLine(lines[k] ?? "")) continue;
-      if ((lines[k] ?? "").trim() === markerText) found.push(k);
+      if ((lines[k] ?? "").trim() !== markerText) continue;
+      exact.push(k);
+      // Marker lines are HTML comments themselves, so only treat a marker as hidden
+      // when an earlier line already opened a comment around it.
+      if (!lineStartedInsideComment(commentLines, k)) visible.push(k);
     }
-    return found;
+    // Notes such as "<!-- draft" can leave the real end marker inside an unclosed
+    // comment. If every marker of this kind is hidden, keep the exact marker lines
+    // so the boundary is not lost and content after it is not deleted.
+    return visible.length > 0 ? visible : exact;
   };
   const checklistStarts = markerLines(PREP_CHECKLIST_START_MARKER);
   const notesStarts = markerLines(PREP_NOTES_START_MARKER);
@@ -421,6 +441,16 @@ export function syncChecklistAndNotesInMarkdown(
         break;
       }
     }
+    if (marker === -1) {
+      // Every end marker sits inside an unclosed comment opened in the notes.
+      // The first exact marker after the notes heading is the generated boundary.
+      for (let i = (notesHeadings[0] ?? -1) + 1; i < lines.length; i += 1) {
+        if ((lines[i] ?? "").trim() === PREP_NOTES_END_MARKER) {
+          marker = i;
+          break;
+        }
+      }
+    }
     const heads = [
       ...notesHeadings.map((i) => ({ i, notes: true })),
       ...checklistHeadings.map((i) => ({ i, notes: false })),
@@ -460,7 +490,8 @@ export function syncChecklistAndNotesInMarkdown(
           for (let k = marker + 1; k < i; k += 1) {
             const line = lines[k] ?? "";
             if (fences.step(line)) continue;
-            if (!fences.inside() && commentLines[k] !== true && /^##\s+/.test(line)) return false;
+            if (!fences.inside() && commentLines[k] !== true && /^#{1,6}\s+/.test(line))
+              return false;
           }
           return true;
         }) ?? -1;
@@ -487,7 +518,10 @@ export function syncChecklistAndNotesInMarkdown(
       for (let i = start7 + 1; i < end7; i += 1) {
         const line = lines[i] ?? "";
         // The notes end marker always closes section 7, even when an open fence hides later headings.
-        if (line.trim() === PREP_NOTES_END_MARKER && !lineStartedInsideComment(commentLines, i)) {
+        if (
+          line.trim() === PREP_NOTES_END_MARKER &&
+          (i === marker || !lineStartedInsideComment(commentLines, i))
+        ) {
           end7 = i + 1;
           break;
         }

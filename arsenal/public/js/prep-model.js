@@ -418,12 +418,17 @@ export function parseMarkdownBlocks(markdown) {
         let cell = "";
         for (let k = 0; k < inner.length; k += 1) {
           const ch = inner[k] ?? "";
-          if (ch === "\\" && inner[k + 1] === "|") {
-            cell += "|";
-            k += 1;
-          } else if (ch === "|") {
-            cells.push(cell.trim());
-            cell = "";
+          if (ch === "|") {
+            // A pipe is escaped only after an odd run of backslashes, so "\\|" is a literal
+            // backslash followed by a cell separator.
+            let backslashes = 0;
+            for (let b = k - 1; b >= 0 && inner[b] === "\\"; b -= 1) backslashes += 1;
+            if (backslashes % 2 === 1) {
+              cell = cell.slice(0, -1) + "|";
+            } else {
+              cells.push(cell.trim());
+              cell = "";
+            }
           } else {
             cell += ch;
           }

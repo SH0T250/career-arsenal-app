@@ -147,4 +147,11 @@ describe("prep-model", () => {
     const table = blocks.find((b) => b.type === "table");
     expect(table?.rows).toEqual([["x", "y |"]]);
   });
+  it("splits a table cell separator that follows an even run of backslashes", () => {
+    const blocks = parseMarkdownBlocks(
+      ["| A | B |", "| --- | --- |", "| x \\\\| y |"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    const table = blocks.find((b) => b.type === "table");
+    expect(table?.rows).toEqual([["x \\\\", "y"]]);
+  });
 });

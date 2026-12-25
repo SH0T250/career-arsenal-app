@@ -1063,4 +1063,153 @@ describe("createPrepStore", () => {
     expect(toc.some((item) => item.text === "7. Prep checklist")).toBe(true);
     expect(toc.some((item) => item.text === "8. Personal prep notes")).toBe(true);
   });
+  it("keeps the appendix when the notes contain an unclosed HTML comment", () => {
+    for (const notes of ["<!-- draft idea", "<!--"]) {
+      const md = [
+        "# Pack",
+        "",
+        PREP_CHECKLIST_START_MARKER,
+        "## 7. Prep checklist",
+        "",
+        "- [ ] Old item",
+        "",
+        PREP_NOTES_START_MARKER,
+        "## 8. Personal prep notes",
+        "",
+        notes,
+        "",
+        PREP_NOTES_END_MARKER,
+        "",
+        "## 9. Appendix",
+        "",
+        "keep appendix",
+        "",
+      ].join("\n");
+      const checklist = [{ id: "a", label: "Research company", done: true }];
+      const once = syncChecklistAndNotesInMarkdown(md, checklist, notes);
+      const twice = syncChecklistAndNotesInMarkdown(once, checklist, notes);
+      expect(once).toContain("## 9. Appendix");
+      expect(once).toContain("keep appendix");
+      expect(once.match(/^## 7\. Prep checklist$/gm)?.length).toBe(1);
+      expect(twice).toBe(once);
+    }
+  });
+
+  it("keeps the appendix when notes mention a comment opener inline", () => {
+    const md = [
+      "# Pack",
+      "",
+      PREP_CHECKLIST_START_MARKER,
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      PREP_NOTES_START_MARKER,
+      "## 8. Personal prep notes",
+      "",
+      "Use `<!--` to start a comment.",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Appendix",
+      "",
+      "keep appendix",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "Use `<!--` to start a comment.",
+    );
+    expect(synced).toContain("keep appendix");
+    expect(synced.match(/^## 7\. Prep checklist$/gm)?.length).toBe(1);
+  });
+
+  it("keeps a legacy appendix when unclosed notes comments hide the end marker and a commented marker follows", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "<!-- draft",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "## 9. Appendix",
+      "",
+      "<!--",
+      PREP_NOTES_END_MARKER,
+      "-->",
+      "",
+      "keep appendix",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "<!-- draft",
+    );
+    expect(synced).toContain("keep appendix");
+    expect(synced).toContain("<!--\n" + PREP_NOTES_END_MARKER + "\n-->");
+  });
+
+  it("does not treat a checklist heading under an H1 appendix as the managed checklist", () => {
+    const md = [
+      "# Pack",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+      "# Appendix",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Appendix item",
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced).toContain("- [ ] Appendix item");
+    expect(synced).toContain("# Appendix");
+  });
+
+  it("does not treat a comment opener inside a list-indented fence as a comment", () => {
+    const md = [
+      "# Pack",
+      "",
+      "- item",
+      "    ```html",
+      "    <!--",
+      "    ```",
+      "",
+      "## 7. Prep checklist",
+      "",
+      "- [ ] Old item",
+      "",
+      "## 8. Personal prep notes",
+      "",
+      "Old notes",
+      "",
+      PREP_NOTES_END_MARKER,
+      "",
+    ].join("\n");
+    const synced = syncChecklistAndNotesInMarkdown(
+      md,
+      [{ id: "a", label: "Research company", done: true }],
+      "New notes",
+    );
+    expect(synced.match(/^## 7\. Prep checklist$/gm)?.length).toBe(1);
+    expect(synced.match(/^## 8\. Personal prep notes$/gm)?.length).toBe(1);
+    expect(synced).not.toContain("Old item");
+  });
 });
