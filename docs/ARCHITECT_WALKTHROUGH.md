@@ -1472,7 +1472,7 @@ This small follow-up sits on top of Overview parity Part 2 (PR #45). It makes th
 - **Pipeline Board:** The "+N more" links now carry stable focus keys like the other Overview controls.
 - **Insights:** An upcoming interview stays in the top 3 cards and sits ahead of the pace card. While the current week is still in progress (Monday to Saturday), the pace card compares last week with the four full weeks before it and says the current week is still in progress.
 - **Next Actions:** Stale application follow-ups list the oldest applied date first, and ties go to the higher score.
-- **Small PR #41 fixes:** The Average Score sparkline label now names the card, and a stored interview time with invalid minutes, such as 13:99, is no longer shown as a clock time.
+- **Small PR #41 fixes:** The Average Score sparkline label now names the card, and a stored interview time with invalid minutes, such as 13:99, is left out of the welcome line instead of being shown as a clock time.
 
 ## PR 23. Engine additions: parsers and sources
 
