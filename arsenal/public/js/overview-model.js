@@ -504,7 +504,7 @@ export function formatClock(time) {
   const m = /^(\d{1,2}):(\d{2})/.exec(time);
   if (!m) return "";
   const h = Number(m[1]);
-  if (h > 23) return "";
+  if (h > 23 || Number(m[2]) > 59) return "";
   return `${((h + 11) % 12) + 1}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
 }
 

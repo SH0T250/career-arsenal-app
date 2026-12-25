@@ -137,6 +137,7 @@ describe("system status lights", () => {
     expect(relativeDay("2026-12-24", "2026-12-28")).toBe("on Dec 28");
     expect(formatClock("00:30")).toBe("12:30 AM");
     expect(formatClock("13:05")).toBe("1:05 PM");
+    expect(formatClock("13:99")).toBe("");
     expect(formatClock(null)).toBe("");
   });
 });
