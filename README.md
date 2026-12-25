@@ -45,7 +45,7 @@ $env:CAREER_OPS_ROOT = $demoCopy
 npm start
 ```
 
-Open [http://127.0.0.1:7777](http://127.0.0.1:7777). The War Room opens on **Overview**. Use the navigation menu to switch pages. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving edits writes back to the active workspace. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
+Open [http://127.0.0.1:7777](http://127.0.0.1:7777). It opens on the Overview page, labeled **War Room** in the menu. Use the navigation menu to switch pages. Press Ctrl+C to stop. The commands above run against a disposable copy of `demo/` in your temporary folder, because saving edits writes back to the active workspace. Each launch makes a new copy, so repeating these steps always starts from the original demo. Delete old copies when you are done.
 
 To use your own workspace instead, point `CAREER_OPS_ROOT` at the full path of a folder outside this clone. Relative paths resolve from `engine/`, so `../my-jobs` would land inside the clone. Keep real job search files outside the repository, because the git ignore rules for user data do not cover every folder or file name inside it.
 
@@ -75,7 +75,7 @@ npm run app           # start the server if needed and open the app window
 npm run app:start     # start the background server without opening a window
 npm run app:status    # check whether Career Arsenal is running
 npm run app:stop      # stop a launcher-managed server cleanly
-npm run app:toggle    # stop a launcher-managed server, otherwise start and open
+npm run app:toggle    # stop the launcher-managed server, or start and open if the port is free
 npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 ```
 
@@ -129,10 +129,10 @@ The navigation menu lists 16 pages. Each page has its own link, such as `#interv
 
 - **Your computer only.** The server listens on `127.0.0.1`, and that address cannot be changed. Other devices on your network cannot reach it.
 - **Your files stay the source of truth.** The tracker stays in plain files. SQLite with FTS5 full-text search lives in an `.arsenal/` folder that this repository ignores. The applications index rebuilds automatically from your files, while app-owned records such as interviews, job leads, and email sweep items are stored in `.arsenal/arsenal.db`. Back up that file with your workspace, and stop the War Room cleanly before copying it so recent changes are written into the file (include `.arsenal/arsenal.db-wal` and `.arsenal/arsenal.db-shm` if they exist after an unclean exit).
-- **Validated boundaries.** Structured data sent to and returned by the local API is checked with [Zod](https://zod.dev/) schemas, and workspace files are parsed and checked according to their format. Database changes are applied through numbered migrations.
+- **Validated boundaries.** The local API uses [Zod](https://zod.dev/) schemas to validate its inputs and many of its responses, and workspace files are parsed and checked according to their format. Database changes are applied through numbered migrations.
 - **Protected writes.** Write requests must pass a loopback `Host` check, a matching `Origin` check, and a dashboard header check, and request bodies have size limits.
 - **Strict Content Security Policy.** Pages load scripts and styles only from the app itself. No inline scripts, no inline styles, no third-party CDNs.
-- **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up. The Learn page downloads a public list of learning resources from GitHub when its cached copy is older than a week. That download sends no workspace data.
+- **No accounts and no paid API keys.** The War Room dashboard and its local server need no sign-up. When you open Learn, the server downloads a public list of learning resources from GitHub if its cached copy is missing or older than a week. That download sends no workspace data.
 - **Keep it private.** Keep real job search files outside this repository. Git ignores the standard workspace paths and selected file types listed in [`.gitignore`](.gitignore), but not every file name. The tracked `demo/` folder is for fictional data only. If your workspace outside the clone uses Git, set up its own ignore rules. A repository guard scans tracked files for personal data, banned phrases, and dash characters.
 - **Local API.** Read endpoints such as `GET /api/overview`, `GET /api/applications`, `GET /api/search`, and `GET /api/interviews` serve the dashboard, write endpoints such as `PATCH /api/applications/detail` save edits, and `GET /api/events` streams live change notices.
 
