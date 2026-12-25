@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CalendarStudyOccurrence, StudyBlockRecord } from "./study-schema.ts";
 
 export const INTERVIEW_OUTCOMES = [
   "scheduled",
@@ -267,6 +268,7 @@ export interface CalendarDay {
   isToday: boolean;
   interviews: InterviewRecord[];
   followUps: FollowUpItem[];
+  studyBlocks: CalendarStudyOccurrence[];
 }
 
 export interface InterviewsSummary {
@@ -275,6 +277,8 @@ export interface InterviewsSummary {
   nextInterview: InterviewRecord | null;
   awaitingOutcomeCount: number;
   followUpDueCount: number;
+  studyMinutesTwoWeeks: number;
+  activeStudyBlockCount: number;
 }
 
 export interface InterviewsPayload {
@@ -286,5 +290,6 @@ export interface InterviewsPayload {
   followUps: FollowUpItem[];
   past: InterviewRecord[];
   interviews: InterviewRecord[];
+  studyBlocks: StudyBlockRecord[];
   applications: LinkedApplicationSummary[];
 }

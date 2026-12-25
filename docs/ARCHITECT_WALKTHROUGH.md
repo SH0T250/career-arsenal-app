@@ -1409,6 +1409,23 @@ Previously, the War Room top bar held only the brand mark, the live status chip,
 - `tests/topbar-routes.test.ts`: integration tests for `GET /api/topbar` and `GET /api/search` covering FTS5 application search, interview/lead search, FTS5 and `LIKE` metacharacter safety, strict query parameter validation, and closed-database `503` handling.
 - `e2e/topbar.spec.ts`: real Chromium tests verifying all top bar controls, zero CSP violations, profile-scoped search filtering, delayed-search cancellation on Escape, profile persistence and arrow-key navigation, 6-accent popover and Settings sync, global search `/` shortcut, keyboard navigation, XSS safety, header link routing, and zero horizontal overflow across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
+## Interviews recurring study blocks
+
+Adds recurring weekly study blocks directly to the Interviews two-week schedule so interview prep sessions live alongside scheduled rounds and follow-ups in one local SQLite database.
+
+### What changed and why
+
+- **SQLite migration (`013_study_blocks.sql`) and store (`arsenal/src/interviews/study-schema.ts`, `arsenal/src/interviews/study-store.ts`).** Adds a `STRICT` `main.study_blocks` table with optimistic concurrency (`version`), sorted weekday indices (`0` through `6`), 24-hour start time, duration in minutes (`15` to `480`, constrained so sessions finish on the same calendar day by `23:59`), optional effective-from date, optional `https://` calendar link, notes, and an `enabled` flag for pausing without deleting.
+- **Same-origin CRUD API (`arsenal/src/server/interviews-routes.ts`).** Exposes `GET`, `POST`, `PATCH`, and `DELETE` on `/api/interviews/study-blocks` with strict Zod validation (`.strict()`), `Sec-Fetch-Site: same-origin`, `X-Dashboard: 1`, `Content-Type: application/json`, `Cache-Control: no-store`, integer `expectedVersion` conflict detection (`409`), and SSE live refresh broadcasts. `GET /api/interviews` expands active study blocks across the 14-day calendar window using DST-safe UTC weekday math and reports total study minutes for the two-week window.
+- **Calendar chips, legend, and management panel (`arsenal/public/js/interviews-model.js`, `arsenal/public/js/pages/interviews.js`, `arsenal/public/css/interviews.css`).** Renders violet study block chips inside each matching day cell, adds a scannable legend bar (interviews, follow-ups, and study hours), and adds a `Recurring study blocks` panel with an accessible Add/Edit modal, weekday toggle pills, quick `Pause`/`Resume` actions, and two-step delete confirmation. Built with pure DOM APIs and design tokens only under the strict Content Security Policy.
+
+### Verification
+
+- `tests/interviews-model.test.ts`: unit tests for weekday formatting, time-range and study-hour labels, study block form validation, and strict payload parsing.
+- `tests/interviews-study-store.test.ts`: schema validation, partial `PATCH` toggle preserving optional fields, same-day overflow rejection, optimistic concurrency `409` conflicts, delete handling, and 14-day calendar expansion with `startDate` and paused blocks.
+- `tests/server-interviews-study.test.ts`: full HTTP round trip on `/api/interviews/study-blocks`, SSE broadcast counts, `400`/`403`/`404`/`409`/`415` error paths, and `GET /api/interviews` calendar integration.
+- `e2e/interviews.spec.ts`: Playwright Chromium test covering Add, calendar chip rendering and click-to-edit, legend study-hour totals, Pause/Resume, two-step Delete, and zero CSP, console, or external network errors.
+
 ## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.

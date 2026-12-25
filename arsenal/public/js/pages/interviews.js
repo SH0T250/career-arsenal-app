@@ -9,13 +9,18 @@
 import {
   OUTCOME_OPTIONS,
   ROUND_SUGGESTIONS,
+  WEEKDAY_OPTIONS,
   formatCalendarHeader,
   formatFollowUpReason,
   formatOutcomeLabel,
   formatShortDate,
+  formatStudyDays,
+  formatStudyHours,
   formatTimeLabel,
+  formatTimeRange,
   parseInterviewsPayload,
   validateInterviewForm,
+  validateStudyBlockForm,
 } from "../interviews-model.js";
 import { formatChecklistProgress, parsePrepSummaryMap, prepReaderUrl } from "../prep-model.js";
 import { hashForApplication } from "../router.js";
@@ -24,6 +29,7 @@ import { hashForApplication } from "../router.js";
 /** @typedef {import("../interviews-model.js").InterviewRecord} InterviewRecord */
 /** @typedef {import("../interviews-model.js").FollowUpItem} FollowUpItem */
 /** @typedef {import("../interviews-model.js").CalendarDay} CalendarDay */
+/** @typedef {import("../interviews-model.js").StudyBlockRecord} StudyBlockRecord */
 /** @typedef {import("../interviews-model.js").LinkedApplicationSummary} LinkedApplicationSummary */
 
 /**
@@ -114,12 +120,21 @@ export function mountInterviews(doc) {
   );
   titleWrap.append(heading, subtitle);
 
+  const headerActions = el(doc, "div", "interviews-header-actions");
+  const addStudyButton = doc.createElement("button");
+  addStudyButton.type = "button";
+  addStudyButton.className = "iv-btn iv-btn-secondary";
+  addStudyButton.textContent = "Add study block";
+  addStudyButton.dataset.focusId = "header-add-study";
+
   const addButton = doc.createElement("button");
   addButton.type = "button";
   addButton.className = "iv-btn iv-btn-primary";
   addButton.textContent = "Add interview";
   addButton.dataset.focusId = "header-add";
-  header.append(titleWrap, addButton);
+
+  headerActions.append(addStudyButton, addButton);
+  header.append(titleWrap, headerActions);
 
   const statusLive = el(doc, "p", "sr-only");
   statusLive.setAttribute("role", "status");
@@ -142,11 +157,17 @@ export function mountInterviews(doc) {
   const bodyHost = el(doc, "div", "interviews-body");
   root.append(header, statusLive, actionErrorBanner, bodyHost);
 
-  // Accessible modal dialog for Add / Edit.
+  // Accessible modal dialog for Add / Edit interview.
   const dialog = doc.createElement("dialog");
   dialog.className = "iv-dialog";
   dialog.setAttribute("aria-labelledby", "iv-dialog-title");
   root.append(dialog);
+
+  // Accessible modal dialog for Add / Edit recurring study block.
+  const studyDialog = doc.createElement("dialog");
+  studyDialog.className = "iv-dialog";
+  studyDialog.setAttribute("aria-labelledby", "iv-study-dialog-title");
+  root.append(studyDialog);
 
   /** @type {InterviewsPayload | null} */
   let currentPayload = null;
@@ -163,10 +184,18 @@ export function mountInterviews(doc) {
   let isMutating = false;
   /** @type {{ cardKey: string; id: string; version: number } | null} */
   let pendingDelete = null;
+  /** @type {{ id: string; version: number } | null} */
+  let pendingStudyDelete = null;
   /** @type {string | null} */
   let dialogReturnFocusId = null;
   /** @type {InterviewRecord | null} */
   let editingRecord = null;
+  /** @type {string | null} */
+  let studyDialogReturnFocusId = null;
+  /** @type {StudyBlockRecord | null} */
+  let editingStudyBlock = null;
+  let studyDialogSession = 0;
+  let isSavingStudyBlock = false;
   /** @type {string} */
   let lastAutoFilledAppId = "";
 
@@ -742,11 +771,445 @@ export function mountInterviews(doc) {
     return grid;
   }
 
+  // Recurring study block dialog form elements built once and reused across open calls.
+  const studyForm = doc.createElement("form");
+  studyForm.className = "iv-form";
+  studyForm.noValidate = true;
+
+  const studyDialogHeader = el(doc, "div", "iv-dialog-header");
+  const studyDialogTitle = el(doc, "h2", "iv-dialog-title", "Add study block");
+  studyDialogTitle.id = "iv-study-dialog-title";
+  const studyDialogCloseBtn = doc.createElement("button");
+  studyDialogCloseBtn.type = "button";
+  studyDialogCloseBtn.className = "iv-icon-close";
+  studyDialogCloseBtn.setAttribute("aria-label", "Close study block dialog");
+  studyDialogCloseBtn.textContent = "Close";
+  studyDialogHeader.append(studyDialogTitle, studyDialogCloseBtn);
+
+  const studyDialogError = el(doc, "p", "iv-form-error");
+  studyDialogError.setAttribute("role", "alert");
+  studyDialogError.hidden = true;
+
+  const studyTitleInput = doc.createElement("input");
+  studyTitleInput.type = "text";
+  studyTitleInput.className = "iv-input";
+  studyTitleInput.name = "title";
+  studyTitleInput.required = true;
+  studyTitleInput.maxLength = 120;
+  studyTitleInput.placeholder = "e.g., System design practice";
+
+  const studyDaysFieldset = doc.createElement("fieldset");
+  studyDaysFieldset.className = "iv-days-fieldset iv-field-full";
+  const studyDaysLegend = el(doc, "legend", "iv-label", "Repeat days *");
+  const studyDaysRow = el(doc, "div", "iv-days-row");
+  /** @type {Map<number, HTMLInputElement>} */
+  const studyDayCheckboxes = new Map();
+  for (const dayOpt of WEEKDAY_OPTIONS) {
+    const label = doc.createElement("label");
+    label.className = "iv-day-toggle";
+    const cb = doc.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "iv-day-checkbox";
+    cb.value = String(dayOpt.id);
+    cb.setAttribute("aria-label", dayOpt.label);
+    const span = el(doc, "span", "iv-day-pill", dayOpt.short);
+    label.append(cb, span);
+    studyDayCheckboxes.set(dayOpt.id, cb);
+    studyDaysRow.append(label);
+  }
+  const studyDaysQuickRow = el(doc, "div", "iv-days-quick");
+  const weekdaysQuickBtn = doc.createElement("button");
+  weekdaysQuickBtn.type = "button";
+  weekdaysQuickBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+  weekdaysQuickBtn.textContent = "Weekdays";
+  weekdaysQuickBtn.addEventListener("click", () => {
+    for (const [id, cb] of studyDayCheckboxes) {
+      cb.checked = id >= 1 && id <= 5;
+    }
+  });
+  const everyDayQuickBtn = doc.createElement("button");
+  everyDayQuickBtn.type = "button";
+  everyDayQuickBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+  everyDayQuickBtn.textContent = "Every day";
+  everyDayQuickBtn.addEventListener("click", () => {
+    for (const cb of studyDayCheckboxes.values()) {
+      cb.checked = true;
+    }
+  });
+  studyDaysQuickRow.append(weekdaysQuickBtn, everyDayQuickBtn);
+  studyDaysFieldset.append(studyDaysLegend, studyDaysRow, studyDaysQuickRow);
+
+  const studyStartTimeInput = doc.createElement("input");
+  studyStartTimeInput.type = "time";
+  studyStartTimeInput.className = "iv-input";
+  studyStartTimeInput.name = "startTime";
+  studyStartTimeInput.required = true;
+
+  const studyDurationInput = doc.createElement("input");
+  studyDurationInput.type = "number";
+  studyDurationInput.className = "iv-input";
+  studyDurationInput.name = "durationMinutes";
+  studyDurationInput.min = "15";
+  studyDurationInput.max = "480";
+  studyDurationInput.step = "1";
+  studyDurationInput.required = true;
+  studyDurationInput.placeholder = "90";
+
+  const studyStartDateInput = doc.createElement("input");
+  studyStartDateInput.type = "date";
+  studyStartDateInput.className = "iv-input";
+  studyStartDateInput.name = "startDate";
+
+  const studyCalendarUrlInput = doc.createElement("input");
+  studyCalendarUrlInput.type = "url";
+  studyCalendarUrlInput.className = "iv-input";
+  studyCalendarUrlInput.name = "calendarUrl";
+  studyCalendarUrlInput.maxLength = 2048;
+  studyCalendarUrlInput.placeholder = "Full https link to calendar event";
+
+  const studyNotesInput = doc.createElement("textarea");
+  studyNotesInput.className = "iv-input iv-textarea";
+  studyNotesInput.name = "notes";
+  studyNotesInput.rows = 3;
+  studyNotesInput.maxLength = 1000;
+  studyNotesInput.placeholder = "Focus topics, mock interview drills, or reading list...";
+
+  const studyEnabledRow = doc.createElement("label");
+  studyEnabledRow.className = "iv-checkbox-row iv-field-full";
+  const studyEnabledCheckbox = doc.createElement("input");
+  studyEnabledCheckbox.type = "checkbox";
+  studyEnabledCheckbox.id = "iv-study-field-enabled";
+  studyEnabledCheckbox.checked = true;
+  const studyEnabledText = el(doc, "span", "", "Active on two-week schedule");
+  studyEnabledRow.append(studyEnabledCheckbox, studyEnabledText);
+
+  const studyGrid = el(doc, "div", "iv-form-grid");
+  studyGrid.append(
+    fieldRow("iv-study-field-title", "Title *", studyTitleInput, true),
+    studyDaysFieldset,
+    fieldRow("iv-study-field-start", "Start time *", studyStartTimeInput),
+    fieldRow("iv-study-field-duration", "Duration (minutes) *", studyDurationInput),
+    fieldRow("iv-study-field-from", "Effective from (optional)", studyStartDateInput),
+    fieldRow(
+      "iv-study-field-cal-url",
+      "Calendar link (https only, optional)",
+      studyCalendarUrlInput,
+    ),
+    fieldRow("iv-study-field-notes", "Notes (optional)", studyNotesInput, true),
+    studyEnabledRow,
+  );
+
+  const studyDialogFooter = el(doc, "div", "iv-dialog-footer");
+  const studyCancelBtn = doc.createElement("button");
+  studyCancelBtn.type = "button";
+  studyCancelBtn.className = "iv-btn iv-btn-secondary";
+  studyCancelBtn.textContent = "Cancel";
+  const studySubmitBtn = doc.createElement("button");
+  studySubmitBtn.type = "submit";
+  studySubmitBtn.className = "iv-btn iv-btn-primary";
+  studySubmitBtn.textContent = "Save study block";
+  studyDialogFooter.append(studyCancelBtn, studySubmitBtn);
+
+  studyForm.append(studyDialogHeader, studyDialogError, studyGrid, studyDialogFooter);
+  studyDialog.append(studyForm);
+
+  /** @param {string | null} message */
+  function setStudyDialogError(message) {
+    if (!message) {
+      studyDialogError.hidden = true;
+      studyDialogError.textContent = "";
+    } else {
+      studyDialogError.hidden = false;
+      studyDialogError.textContent = message;
+    }
+  }
+
   /**
-   * @param {CalendarDay[]} days
+   * @param {StudyBlockRecord | null} block
+   * @param {HTMLElement | null} trigger
+   */
+  function openStudyDialog(block, trigger) {
+    studyDialogSession += 1;
+    editingStudyBlock = block;
+    studyDialogReturnFocusId = trigger?.dataset.focusId ?? null;
+    setStudyDialogError(null);
+    studySubmitBtn.disabled = false;
+    studyCancelBtn.disabled = false;
+    studyDialogCloseBtn.disabled = false;
+
+    if (block) {
+      studyDialogTitle.textContent = "Edit study block";
+      studySubmitBtn.textContent = "Save changes";
+      studyTitleInput.value = block.title;
+      for (const [id, cb] of studyDayCheckboxes) {
+        cb.checked = block.days.includes(id);
+      }
+      studyStartTimeInput.value = block.startTime;
+      studyDurationInput.value = String(block.durationMinutes);
+      studyStartDateInput.value = block.startDate ?? "";
+      studyCalendarUrlInput.value = block.calendarUrl ?? "";
+      studyNotesInput.value = block.notes;
+      studyEnabledCheckbox.checked = block.enabled;
+    } else {
+      studyDialogTitle.textContent = "Add study block";
+      studySubmitBtn.textContent = "Add study block";
+      studyTitleInput.value = "";
+      for (const [id, cb] of studyDayCheckboxes) {
+        cb.checked = id === 1 || id === 3 || id === 5;
+      }
+      studyStartTimeInput.value = "19:00";
+      studyDurationInput.value = "90";
+      studyStartDateInput.value = "";
+      studyCalendarUrlInput.value = "";
+      studyNotesInput.value = "";
+      studyEnabledCheckbox.checked = true;
+    }
+
+    if (!studyDialog.open) {
+      studyDialog.showModal();
+    }
+    studyTitleInput.focus();
+  }
+
+  /** @param {boolean} [restoreFocus] */
+  function closeStudyDialog(restoreFocus = true) {
+    studyDialogSession += 1;
+    if (studyDialog.open) {
+      studyDialog.close();
+    }
+    const targetId = studyDialogReturnFocusId;
+    studyDialogReturnFocusId = null;
+    editingStudyBlock = null;
+    if (restoreFocus) {
+      restoreFocusById(targetId, true);
+    }
+  }
+
+  studyDialogCloseBtn.addEventListener("click", () => {
+    if (!isSavingStudyBlock) closeStudyDialog(true);
+  });
+  studyCancelBtn.addEventListener("click", () => {
+    if (!isSavingStudyBlock) closeStudyDialog(true);
+  });
+  studyDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (!isSavingStudyBlock) closeStudyDialog(true);
+  });
+  addStudyButton.addEventListener("click", () => openStudyDialog(null, addStudyButton));
+
+  studyForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (isMutating) return;
+
+    /** @type {number[]} */
+    const selectedDays = [];
+    for (const [id, cb] of studyDayCheckboxes) {
+      if (cb.checked) selectedDays.push(id);
+    }
+
+    if (studyStartDateInput.validity.badInput) {
+      setStudyDialogError("Start date must be a valid calendar date (YYYY-MM-DD).");
+      return;
+    }
+
+    const checked = validateStudyBlockForm({
+      title: studyTitleInput.value,
+      days: selectedDays,
+      startTime: studyStartTimeInput.value,
+      durationMinutes: studyDurationInput.value,
+      startDate: studyStartDateInput.value,
+      calendarUrl: studyCalendarUrlInput.value,
+      notes: studyNotesInput.value,
+      enabled: studyEnabledCheckbox.checked,
+    });
+    if (!checked.ok) {
+      setStudyDialogError(checked.message);
+      return;
+    }
+
+    const submitSession = studyDialogSession;
+    isMutating = true;
+    isSavingStudyBlock = true;
+    studySubmitBtn.disabled = true;
+    studyCancelBtn.disabled = true;
+    studyDialogCloseBtn.disabled = true;
+    setStudyDialogError(null);
+    setActionError(null);
+
+    const targetBlock = editingStudyBlock;
+    const isEdit = targetBlock !== null;
+    const method = isEdit ? "PATCH" : "POST";
+    const body = isEdit
+      ? {
+          ...checked.payload,
+          id: targetBlock.id,
+          expectedVersion: targetBlock.version,
+        }
+      : checked.payload;
+    const focusAfter = isEdit ? `study-edit:${targetBlock.id}` : studyDialogReturnFocusId;
+
+    try {
+      const response = await fetch("/api/interviews/study-blocks", {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify(body),
+      });
+      if (destroyed || submitSession !== studyDialogSession) return;
+      if (!response.ok) {
+        const err = await readApiError(response, "Could not save study block.");
+        if (isEdit && (response.status === 409 || response.status === 404)) {
+          await loadData({ background: true });
+          if (destroyed || submitSession !== studyDialogSession) return;
+          const latest =
+            currentPayload?.studyBlocks.find((item) => item.id === targetBlock.id) ?? null;
+          if (latest !== null) {
+            editingStudyBlock = latest;
+            setStudyDialogError(
+              "This study block changed in another tab. Review your draft and click Save changes again, or Cancel.",
+            );
+          } else {
+            editingStudyBlock = null;
+            studyDialogTitle.textContent = "Add study block";
+            studySubmitBtn.textContent = "Add study block";
+            setStudyDialogError(
+              "This study block was deleted in another tab. Click Add study block to recreate it, or Cancel.",
+            );
+          }
+          return;
+        }
+        setStudyDialogError(err.message);
+        return;
+      }
+      const saved = /** @type {unknown} */ (await response.json());
+      if (destroyed || submitSession !== studyDialogSession) return;
+      const savedId =
+        saved !== null &&
+        typeof saved === "object" &&
+        Reflect.get(saved, "studyBlock") !== null &&
+        typeof Reflect.get(saved, "studyBlock") === "object" &&
+        typeof Reflect.get(/** @type {object} */ (Reflect.get(saved, "studyBlock")), "id") ===
+          "string"
+          ? /** @type {string} */ (
+              Reflect.get(/** @type {object} */ (Reflect.get(saved, "studyBlock")), "id")
+            )
+          : null;
+      const nextFocus = savedId ? `study-edit:${savedId}` : focusAfter;
+      closeStudyDialog(false);
+      announce(isEdit ? "Study block updated." : "Study block added.");
+      await loadData({ background: true, focusId: nextFocus, fallbackHeading: true });
+    } catch {
+      if (!destroyed && submitSession === studyDialogSession) {
+        setStudyDialogError("Could not reach the local server. Try again.");
+      }
+    } finally {
+      isMutating = false;
+      isSavingStudyBlock = false;
+      studySubmitBtn.disabled = false;
+      studyCancelBtn.disabled = false;
+      studyDialogCloseBtn.disabled = false;
+    }
+  });
+
+  /**
+   * @param {StudyBlockRecord} block
+   * @param {string} focusId
+   */
+  async function handleToggleStudyBlock(block, focusId) {
+    if (isMutating) return;
+    isMutating = true;
+    setActionError(null);
+    try {
+      const response = await fetch("/api/interviews/study-blocks", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify({
+          id: block.id,
+          expectedVersion: block.version,
+          enabled: !block.enabled,
+        }),
+      });
+      if (!response.ok) {
+        const err = await readApiError(response, "Could not update study block.");
+        setActionError(err.message);
+        if (response.status === 409 || response.status === 404) {
+          await loadData({ background: true, focusId, fallbackHeading: true });
+        }
+        return;
+      }
+      announce(block.enabled ? "Study block paused." : "Study block resumed.");
+      await loadData({ background: true, focusId, fallbackHeading: true });
+    } catch {
+      setActionError("Could not reach the local server to update the study block.");
+    } finally {
+      isMutating = false;
+    }
+  }
+
+  /**
+   * @param {StudyBlockRecord} block
+   */
+  async function handleDeleteStudyBlock(block) {
+    if (isMutating) return;
+    if (
+      pendingStudyDelete === null ||
+      pendingStudyDelete.id !== block.id ||
+      pendingStudyDelete.version !== block.version
+    ) {
+      pendingStudyDelete = { id: block.id, version: block.version };
+      if (currentPayload) {
+        renderPayload(currentPayload, `study-delete-cancel:${block.id}`);
+      }
+      return;
+    }
+
+    isMutating = true;
+    setActionError(null);
+    try {
+      const response = await fetch("/api/interviews/study-blocks", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dashboard": "1",
+        },
+        body: JSON.stringify({ id: block.id, expectedVersion: block.version }),
+      });
+      pendingStudyDelete = null;
+      if (!response.ok) {
+        const err = await readApiError(response, "Could not delete study block.");
+        setActionError(err.message);
+        if (response.status === 409 || response.status === 404) {
+          await loadData({ background: true, focusId: null, fallbackHeading: true });
+        } else if (currentPayload) {
+          renderPayload(currentPayload, `study-delete:${block.id}`);
+        }
+        return;
+      }
+      announce("Study block deleted.");
+      await loadData({ background: true, focusId: "study-panel-add", fallbackHeading: true });
+    } catch {
+      pendingStudyDelete = null;
+      setActionError("Could not reach the local server to delete the study block.");
+      if (currentPayload) {
+        renderPayload(currentPayload, `study-delete:${block.id}`);
+      }
+    } finally {
+      isMutating = false;
+    }
+  }
+
+  /**
+   * @param {InterviewsPayload} payload
    * @returns {HTMLElement}
    */
-  function renderCalendar(days) {
+  function renderCalendar(payload) {
+    const days = payload.calendarDays;
+    const studyById = new Map(payload.studyBlocks.map((b) => [b.id, b]));
     const section = el(doc, "section", "iv-panel");
     section.setAttribute("aria-labelledby", "iv-calendar-heading");
 
@@ -760,6 +1223,28 @@ export function mountInterviews(doc) {
       "Click any chip to edit or a day header to add.",
     );
     panelHeader.append(panelTitle, panelHint);
+
+    let interviewCount = 0;
+    let followUpCount = 0;
+    for (const day of days) {
+      interviewCount += day.interviews.length;
+      followUpCount += day.followUps.length;
+    }
+
+    const legend = el(doc, "div", "iv-cal-legend");
+    /** @type {[string, string][]} */
+    const legendItems = [
+      ["interview", `${interviewCount} interview${interviewCount === 1 ? "" : "s"}`],
+      ["followup", `${followUpCount} follow-up${followUpCount === 1 ? "" : "s"}`],
+      ["study", `${formatStudyHours(payload.summary.studyMinutesTwoWeeks)} study`],
+    ];
+    for (const [kind, label] of legendItems) {
+      const item = el(doc, "span", `iv-cal-leg iv-cal-leg-${kind}`);
+      const dot = el(doc, "span", "iv-cal-leg-dot");
+      dot.setAttribute("aria-hidden", "true");
+      item.append(dot, doc.createTextNode(label));
+      legend.append(item);
+    }
 
     const grid = el(doc, "div", "iv-calendar-grid");
     for (const day of days) {
@@ -802,14 +1287,185 @@ export function mountInterviews(doc) {
         chip.addEventListener("click", () => openDialog(followUp.interview, chip));
         events.append(chip);
       }
-      if (day.interviews.length === 0 && day.followUps.length === 0) {
+      for (const occ of day.studyBlocks) {
+        const block = studyById.get(occ.blockId) ?? null;
+        const rangeText = formatTimeRange(occ.startTime, occ.endTime);
+        if (block) {
+          const chip = doc.createElement("button");
+          chip.type = "button";
+          chip.className = "iv-cal-chip iv-cal-chip-study";
+          chip.dataset.focusId = `cal-study:${day.date}:${occ.blockId}`;
+          chip.textContent = `${formatTimeLabel(occ.startTime)} ${occ.title}`;
+          chip.title = `Study: ${occ.title} (${rangeText})`;
+          chip.setAttribute("aria-label", `Study: ${occ.title}, ${rangeText}, edit study block`);
+          chip.addEventListener("click", () => openStudyDialog(block, chip));
+          events.append(chip);
+        } else {
+          const chip = el(
+            doc,
+            "span",
+            "iv-cal-chip iv-cal-chip-study",
+            `${formatTimeLabel(occ.startTime)} ${occ.title}`,
+          );
+          chip.title = `Study: ${occ.title} (${rangeText})`;
+          events.append(chip);
+        }
+      }
+      if (
+        day.interviews.length === 0 &&
+        day.followUps.length === 0 &&
+        day.studyBlocks.length === 0
+      ) {
         events.append(el(doc, "span", "iv-cal-empty", "Open"));
       }
       cell.append(events);
       grid.append(cell);
     }
 
-    section.append(panelHeader, grid);
+    section.append(panelHeader, legend, grid);
+    return section;
+  }
+
+  /**
+   * @param {StudyBlockRecord[]} studyBlocks
+   * @returns {HTMLElement}
+   */
+  function renderStudyBlocksSection(studyBlocks) {
+    const section = el(doc, "section", "iv-panel");
+    section.setAttribute("aria-labelledby", "iv-study-blocks-heading");
+
+    const panelHeader = el(doc, "div", "iv-panel-header");
+    const titleGroup = el(doc, "div", "iv-study-header-left");
+    const title = el(doc, "h2", "iv-panel-title", "Recurring study blocks");
+    title.id = "iv-study-blocks-heading";
+    const activeCount = studyBlocks.filter((b) => b.enabled).length;
+    const badge = el(
+      doc,
+      "span",
+      "iv-pill iv-pill-round",
+      studyBlocks.length === 0 ? "0" : `${activeCount} of ${studyBlocks.length} active`,
+    );
+    titleGroup.append(title, badge);
+
+    const addBtn = doc.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+    addBtn.textContent = "Add study block";
+    addBtn.dataset.focusId = "study-panel-add";
+    addBtn.addEventListener("click", () => openStudyDialog(null, addBtn));
+
+    panelHeader.append(titleGroup, addBtn);
+    section.append(panelHeader);
+
+    if (studyBlocks.length === 0) {
+      section.append(
+        el(
+          doc,
+          "p",
+          "iv-empty-copy",
+          "No recurring study blocks scheduled yet. Add weekly prep sessions to reserve time on your two-week schedule.",
+        ),
+      );
+      return section;
+    }
+
+    const grid = el(doc, "div", "iv-study-grid");
+    for (const block of studyBlocks) {
+      const card = el(
+        doc,
+        "article",
+        block.enabled ? "iv-study-card" : "iv-study-card iv-study-card-paused",
+      );
+      card.dataset.studyBlockId = block.id;
+
+      const titleRow = el(doc, "div", "iv-card-title-row");
+      titleRow.append(
+        el(doc, "h3", "iv-study-title", block.title),
+        el(
+          doc,
+          "span",
+          block.enabled ? "iv-pill iv-pill-study-active" : "iv-pill iv-pill-study-paused",
+          block.enabled ? "Active" : "Paused",
+        ),
+      );
+
+      const scheduleMeta = el(
+        doc,
+        "p",
+        "iv-card-meta",
+        `${formatStudyDays(block.days)} | ${formatTimeRange(block.startTime, block.endTime)} (${block.durationMinutes} min)`,
+      );
+
+      card.append(titleRow, scheduleMeta);
+
+      if (block.startDate) {
+        card.append(
+          el(doc, "p", "iv-study-effective", `Effective from ${formatShortDate(block.startDate)}`),
+        );
+      }
+      if (block.notes) {
+        card.append(el(doc, "p", "iv-card-notes", block.notes));
+      }
+
+      const actions = el(doc, "div", "iv-card-actions");
+      if (block.calendarUrl) {
+        actions.append(
+          externalLink(doc, block.calendarUrl, "Calendar", "iv-btn iv-btn-secondary iv-btn-sm"),
+        );
+      }
+
+      const toggleBtn = doc.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+      toggleBtn.dataset.focusId = `study-toggle:${block.id}`;
+      toggleBtn.textContent = block.enabled ? "Pause" : "Resume";
+      toggleBtn.addEventListener("click", () => {
+        void handleToggleStudyBlock(block, `study-toggle:${block.id}`);
+      });
+
+      const editBtn = doc.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+      editBtn.dataset.focusId = `study-edit:${block.id}`;
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => openStudyDialog(block, editBtn));
+
+      const isArmed =
+        pendingStudyDelete !== null &&
+        pendingStudyDelete.id === block.id &&
+        pendingStudyDelete.version === block.version;
+
+      const deleteBtn = doc.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = isArmed
+        ? "iv-btn iv-btn-danger iv-btn-sm"
+        : "iv-btn iv-btn-secondary iv-btn-sm";
+      deleteBtn.dataset.focusId = `study-delete:${block.id}`;
+      deleteBtn.textContent = isArmed ? "Confirm delete" : "Delete";
+      deleteBtn.addEventListener("click", () => {
+        void handleDeleteStudyBlock(block);
+      });
+
+      actions.append(toggleBtn, editBtn, deleteBtn);
+
+      if (isArmed) {
+        const cancelDeleteBtn = doc.createElement("button");
+        cancelDeleteBtn.type = "button";
+        cancelDeleteBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
+        cancelDeleteBtn.dataset.focusId = `study-delete-cancel:${block.id}`;
+        cancelDeleteBtn.textContent = "Cancel";
+        cancelDeleteBtn.addEventListener("click", () => {
+          pendingStudyDelete = null;
+          if (currentPayload) renderPayload(currentPayload, `study-delete:${block.id}`);
+        });
+        actions.append(cancelDeleteBtn);
+      }
+
+      card.append(actions);
+      grid.append(card);
+    }
+
+    section.append(grid);
     return section;
   }
 
@@ -1045,13 +1701,17 @@ export function mountInterviews(doc) {
   function renderPayload(payload, explicitFocusId = null, fallbackHeading = false) {
     const active = doc.activeElement;
     const focusInsideBody =
-      !dialog.open && active instanceof HTMLElement && bodyHost.contains(active);
+      !dialog.open &&
+      !studyDialog.open &&
+      active instanceof HTMLElement &&
+      bodyHost.contains(active);
     const preservedFocusId =
       explicitFocusId ?? (focusInsideBody ? (active.dataset.focusId ?? null) : null);
 
     const fragment = doc.createDocumentFragment();
     fragment.append(renderSummary(payload));
-    fragment.append(renderCalendar(payload.calendarDays));
+    fragment.append(renderCalendar(payload));
+    fragment.append(renderStudyBlocksSection(payload.studyBlocks));
 
     if (payload.interviews.length === 0) {
       const emptyPanel = el(doc, "section", "iv-panel iv-empty-hero");
@@ -1104,7 +1764,11 @@ export function mountInterviews(doc) {
 
     bodyHost.replaceChildren(fragment);
 
-    if (!dialog.open && (explicitFocusId !== null || focusInsideBody || fallbackHeading)) {
+    if (
+      !dialog.open &&
+      !studyDialog.open &&
+      (explicitFocusId !== null || focusInsideBody || fallbackHeading)
+    ) {
       restoreFocusById(preservedFocusId, fallbackHeading || focusInsideBody);
     }
   }
@@ -1199,6 +1863,13 @@ export function mountInterviews(doc) {
           announce("Interview changed in another tab; delete confirmation cancelled.");
         }
       }
+      if (pendingStudyDelete !== null) {
+        const match = parsed.studyBlocks.find((item) => item.id === pendingStudyDelete?.id) ?? null;
+        if (match === null || match.version !== pendingStudyDelete.version) {
+          pendingStudyDelete = null;
+          announce("Study block changed in another tab; delete confirmation cancelled.");
+        }
+      }
       renderPayload(parsed, options.focusId ?? null, options.fallbackHeading ?? false);
       if (!dialog.open) {
         populateApplicationSelect(parsed.applications, "");
@@ -1226,6 +1897,7 @@ export function mountInterviews(doc) {
         loadController = null;
       }
       if (dialog.open) dialog.close();
+      if (studyDialog.open) studyDialog.close();
     },
   };
 }
