@@ -6,7 +6,7 @@ import {
   isValidOverviewResponse,
 } from "../arsenal/public/js/overview-model.js";
 
-function sampleOverview() {
+export function sampleOverview() {
   return {
     ok: true,
     trackerFound: true,
@@ -63,6 +63,42 @@ function sampleOverview() {
         ambiguous: false,
       },
     ],
+    pulse: samplePulse(),
+  };
+}
+
+export function samplePulse() {
+  const days = Array.from({ length: 14 }, (_, i) => `2026-12-${String(11 + i).padStart(2, "0")}`);
+  return {
+    today: "2026-12-24",
+    generatedAt: "2026-12-24T18:00:00.000Z",
+    scan: {
+      state: "ok" as const,
+      at: "2026-12-24T15:00:00.000Z",
+      status: "completed",
+      ageHours: 3,
+    },
+    mail: { state: "idle" as const, at: null, ageHours: null, openActions: 0 },
+    ready: { state: "warn" as const, pending: 2, approved: 0, total: 2 },
+    interviews: {
+      state: "ok" as const,
+      upcoming: 1,
+      nextSevenDays: 1,
+      soon: 0,
+      soonToday: 0,
+      soonTomorrow: 0,
+      followUpsDue: 0,
+      followUpsOverdue: 0,
+      next: { company: "Paper Lantern Studio", date: "2026-12-29", time: "10:00" },
+    },
+    leads: { unreadMessages: 0 },
+    sparks: {
+      days,
+      active: [0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+      interviews: days.map(() => 0),
+      recent: [0, 1, 0, 0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+      scored: [0, 1, 0, 0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+    },
   };
 }
 

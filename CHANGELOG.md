@@ -8,6 +8,8 @@ The initial release of Career Arsenal. It is prepared but not published yet. The
 
 ### Added
 
+- **Overview parity Part 1.** Welcome header "Welcome back to the War Room" with a reminder line built from real state, a row of four system status lights (Daily Scan, Email Sweep, Ready to Send, Interviews) linking to their pages, a "Needs you now" chip row with a calm all-clear state, and 14-day SVG sparklines on the four KPI cards, all served in the pulse field of GET /api/overview.
+- **Search placeholder fix.** The top bar search placeholder is now "Search", and the desktop search box is wider, so the placeholder is never cut off mid-word.
 - **Top bar and header controls.** Ready to Send pill with live pending count, header profile switcher (loaded from `config/search-profiles.yml` with an `All` fallback) wired to global search filtering, quiet Outfit-numeral status cluster (Date, Last Scan link, Interviews link, Live status), global SQLite FTS5 workspace search (`GET /api/search`, `/` and `Ctrl/Cmd+K`), and a single 6-accent popover button synced with Settings (`GET /api/topbar`).
 - **Desktop integration.** Cross-platform desktop launcher (`npm run app`, `app:start`, `app:stop`, `app:toggle`, `app:status`, `app:shortcut`) with Chromium app mode, per-user shortcuts, atomic launcher state, loopback graceful shutdown (`POST /api/desktop/shutdown`), health identity (`GET /api/health`), generated icon assets under `arsenal/assets/icons/`, and Windows/macOS/Linux document openers.
 - **Local index.** Applications are read from the workspace tracker files into a local SQLite database with FTS5 full-text search. The index lives in an ignored `.arsenal/` folder and can always be rebuilt from the files.
