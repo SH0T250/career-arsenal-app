@@ -1,18 +1,181 @@
 # Security policy
 
-Career Arsenal keeps a job search on your own machine. Do not put private data,
-keys, or tokens in an issue, a pull request, or a commit.
+Career Arsenal is a local-first job search command center. It runs a small web
+server on your own computer and keeps your job search data in files and a local
+SQLite database there. This document explains which versions get fixes, how to
+report a vulnerability privately, and how the app protects a single-user machine.
+
+Do not put private data, keys, tokens, real resumes, or real tracker files in an
+issue, a pull request, or a commit.
+
+## Supported versions
+
+| Version                              | Reports accepted | Where fixes land |
+| ------------------------------------ | ---------------- | ---------------- |
+| `main`                               | Yes              | `main`           |
+| `v0.1.0` (Early Preview pre-release) | Yes              | `main`           |
+
+Security fixes land on `main`. There is no separate maintenance branch. When
+practical, please check whether the problem still happens on the current `main`
+before you report it.
 
 ## Reporting a vulnerability
 
-Open a private security advisory on this repository, or contact @SH0T250
-directly. Give the steps that show the problem, and leave out real resumes,
-trackers, and API keys.
+Please report privately. Do not open a public issue for a vulnerability.
 
-Please do not file a public issue for a vulnerability until there is a fix,
-unless the maintainer asks you to.
+1. If the **Security** tab of this repository shows a **Report a vulnerability**
+   button, use it. It opens a private report that only you, the maintainer,
+   and anyone the maintainer adds to the report can see.
+2. If that button is not shown, do not post the details anywhere public.
+   Contact the maintainer, @SH0T250, through the GitHub profile linked from
+   this repository, and ask for a private way to share the report without
+   including any details of the vulnerability.
+3. Once you have a private channel, include the steps that show the problem,
+   the commit or version you tested, your operating system, and your Node.js
+   version. Use the fictional `demo/` workspace instead of real data.
 
-## What this repository does not do
+Please keep the report private until a fix is available, unless the maintainer
+asks you to share it.
 
-There is no hosted service in this foundation release. Do not send credentials
-for a third-party account as part of a report.
+There is no hosted service. Do not send credentials for any third-party account
+as part of a report.
+
+## Security model
+
+The main threat the app defends against is a web page open in your browser
+trying to read or change your local data through the local server. The controls
+below are in the code on `main`, and they are covered by tests in
+`tests/` or `e2e/`.
+
+### Loopback only
+
+- The server listens on `127.0.0.1` only. The address is a constant in
+  `arsenal/src/server/security.ts` and cannot be configured.
+- Every request must carry exactly one `Host` header naming `localhost`,
+  `127.0.0.1`, or `[::1]` with the exact port. This refuses DNS rebinding, where
+  another site points its own name at `127.0.0.1`.
+- The server sets short timeouts for receiving headers and requests, and for
+  idle connections, and caps total header size at 16 KiB. The live update
+  stream turns off the idle timeout while it is open.
+
+### Write request gates
+
+- `GET` and `HEAD` are exempt from the write gates. Every other method is
+  treated as a write. One read endpoint, `GET /api/learn/index`, can refresh a
+  local cache.
+- A write must carry an `Origin` header that matches this same server, and the
+  custom header `X-Dashboard: 1`. A custom header forces a browser preflight,
+  and this server never approves cross-origin requests.
+- The live update stream (`GET /api/events`) refuses a foreign `Origin` and a
+  `Sec-Fetch-Site` value other than `same-origin` or `none`.
+- Each route that reads a JSON body sets its own size limit. A body sent with
+  `Expect: 100-continue` is invited only after the gates pass.
+- Errors raised as HTTP errors use one JSON shape. A malformed JSON body gets a
+  fixed message, and an unexpected error gets a generic message, so neither
+  echoes the request body or a parser message.
+
+### Strict Content Security Policy
+
+Responses from the application carry these headers: `Content-Security-Policy`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
+`Referrer-Policy: no-referrer`.
+
+The policy is `default-src 'self'; style-src 'self'; img-src 'self' data:;
+connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';
+frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
+`'unsafe-inline'` and no third-party origin.
+
+### DOM-only rendering
+
+- The pages load only external scripts and stylesheets from the app itself.
+  There is no inline script, inline event handler, `<style>` block, or
+  `style` attribute.
+- Browser JavaScript builds the page with DOM APIs such as
+  `document.createElement` and `textContent`. `tests/shell-static.test.ts`
+  fails if any browser script uses `.style`, `setAttribute("style", ...)`,
+  `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`,
+  or `new Function`.
+- Fonts are served from the app itself, not from a font CDN.
+
+### Path confinement and symlink guards
+
+- Static file paths are decoded once and refused, never repaired, if they try
+  to climb out, use encoded tricks, NUL bytes, backslashes, drive letters, or
+  Windows stream names.
+- Files are served only when their real path, after following symlinks and
+  Windows junctions, is still inside the real served folder. The check compares
+  device and file numbers when the file system reports them, so a
+  case-sensitive Windows folder cannot be fooled by a sibling with the same
+  name in different case.
+- The SQLite database is never placed inside `engine/`, even through a link.
+  Explicitly configured data roots inside a Claude Code plugin install copy
+  are refused.
+- Opening a packet file or folder from the Documents page resolves the target
+  inside the configured mirror folder, allows only files with an extension on
+  its allowlist, and runs the operating system opener without passing the
+  path through a shell command string.
+
+### Safe file writes
+
+- The application tracker writer and Edit mode replace workspace files
+  atomically: the new content goes to a temporary file in the same folder, is
+  flushed to disk, and is then renamed over the target. Some other writers,
+  such as Targeting presets, write a temporary file and rename it without an
+  explicit flush.
+- Application edits carry a revision of the row (its alias, status, and notes)
+  from when the page loaded it. If the row changed since then, the write is
+  refused with `409` instead of overwriting it. Tracker writes also take the
+  same directory lock the imported engine uses.
+- Edit mode refuses a save with `409` when the target changed between the
+  server's own snapshot and the write, and keeps history so changes can be
+  undone.
+
+### Launcher-owned shutdown
+
+- The desktop launcher starts the server with a random shutdown token and
+  records the server instance in a state file written atomically with `0600`
+  permissions on POSIX systems.
+- `POST /api/desktop/shutdown` compares the instance id and token with
+  `timingSafeEqual` and refuses a mismatch.
+- Before stopping, the launcher checks that the server on the port is the
+  instance it recorded. It never kills a process by a saved process id alone.
+  After it sends the shutdown request, it reports success only once the port is
+  free and the process has exited.
+
+### Network use and privacy
+
+- The app has no accounts, no analytics, and no telemetry.
+- The one outbound request in the server is on the Learn page:
+  `GET /api/learn/index` downloads the public Awesome index README from GitHub
+  when its cached copy is missing, has an invalid or future timestamp, or is
+  at least 7 days old. The download is capped at 2 MiB. When the download fails, a usable
+  cached copy is served instead.
+- The weekly upstream sync workflow and `npm run sync` use git to check the
+  imported engine for new releases. They are maintainer tools, not part of the
+  running dashboard.
+
+## Out of scope and non-goals
+
+- **Single-user trust boundary.** The app assumes one person uses the computer.
+  It has no login. The server listens on the machine's loopback address, so any
+  local program, including one run by another operating system account on the
+  same machine, can reach it unless the operating system restricts that
+  access.
+- **A malicious program or administrator on the same machine.** A program that
+  can already write inside the served folder, the workspace, or the launcher
+  state folder can change what the app serves or reads. The code comments in
+  `arsenal/src/server/files.ts` record the related check-then-open limitation.
+- **The imported engine.** Scripts under `engine/` are an unmodified import of
+  another MIT-licensed project. If you run them yourself from a terminal, their
+  behavior is outside this server's controls. Please report engine issues to
+  that project, unless the problem is in how Career Arsenal calls it.
+- **Your own file sharing.** If you copy, sync, or publish your workspace
+  yourself, protecting those copies is up to you.
+- **Denial of service from the same machine.** A local program can always use
+  local resources.
+
+## Related documents
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Contributing](.github/CONTRIBUTING.md)
+- [Architect walkthrough](docs/ARCHITECT_WALKTHROUGH.md)

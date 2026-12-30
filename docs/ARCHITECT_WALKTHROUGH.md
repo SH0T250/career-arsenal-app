@@ -1532,3 +1532,21 @@ Not started. This section will be written when that pull request is built.
 - Each prep pack control (build, open, rebuild, and progress) now has a test id made from the application, the list, and the interview. The page looks and works exactly as before.
 - The end-to-end browser test had seeded its interview on the fixed date December 29, 2026. The next day that interview became a past interview and appeared twice, which stopped the test. Neither the Overview change nor the hardening change caused this. The test now seeds an upcoming interview five days from the current date.
 - A second browser test covers repeated cards across Upcoming, Follow-ups, and Past and closed, and checks that every test id on the page is unique before and after building and rebuilding the prep pack.
+
+## Docs note. Architecture and security documents
+
+### Why this pull request exists
+
+The repository already had a short security policy, but it did not explain how the app protects your data. There was also no single document that showed how the server, storage, dashboard, and desktop launcher fit together. This pull request expands `SECURITY.md` and adds `docs/ARCHITECTURE.md`, so a reviewer can check the design and the security controls against the code.
+
+### What changed
+
+- **`SECURITY.md`.** Keeps the rule to report privately and adds a supported versions table (`main` and the `v0.1.0` early preview), reporting steps, a summary of the security model, and a list of what is out of scope. The summary covers loopback-only binding, the `Host`, `Origin`, and `X-Dashboard` checks on writes, the strict Content Security Policy, DOM-only rendering, path and symlink confinement, atomic writes with conflict checks, launcher-owned shutdown, and network use. It names the one outbound request: the Learn page can download the public Awesome index from GitHub and cache it for 7 days.
+- **`docs/ARCHITECTURE.md`.** A new engineering overview with design principles, a Mermaid diagram of the parts and how data moves between them, the repository layout and the untouched `engine/` boundary, the server and its write gates, SQLite with WAL, 12 numbered migrations and FTS5 search, atomic file writes, the plain JavaScript frontend, the desktop launcher and file opener, the checks and the cross-platform CI matrix, and the trade-offs behind leaving out a framework, a bundler, a vector database, and Electron or Tauri.
+- **Not changed.** `README.md`, `CHANGELOG.md`, `engine/`, and all app code are untouched.
+
+### How it is tested
+
+- Claims were compared with the code on `main` at `e30aaab`, and every relative link was checked by script to point at a real file.
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npx vitest run tests/guard.test.ts tests/shell-static.test.ts`.
+- Claude Code and Codex reviewed the diff against the repository files. Their accuracy findings, such as the scope of the search index, per-route body limits, backup steps for the WAL database, and the private reporting steps, were fixed in a follow-up commit.
