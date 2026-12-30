@@ -1446,6 +1446,7 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 - **Review hardening.** Future timestamps, including times only a minute ahead, and impossible dates are warnings. A newest scan log row that cannot be parsed also warns, instead of leaving an older run looking current. Loose sweep dates such as a spelled-out impossible day are rejected. Interview rows with impossible dates are left out of counts, the next interview, and the sparkline. Ready to Send counts use the same packet rules as the Ready page. A career-cost read failure no longer hides packets, and if packet data itself cannot be read the Ready light says "Could not read packets" with a "Check Ready to Send" chip. Pulse tests use local noon so they pass in every time zone.
 
 - `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+
 ## Interviews recurring study blocks
 
 Adds recurring weekly study blocks directly to the Interviews two-week schedule so interview prep sessions live alongside scheduled rounds and follow-ups in one local SQLite database.
