@@ -254,4 +254,17 @@ describe("topbar API routes", () => {
     const closedRes = await fetch(`${server.url}/api/search?q=Northwind`);
     expect(closedRes.status).toBe(503);
   });
+
+  it("GET /api/search rejects an unknown profile instead of returning unfiltered results", async () => {
+    const { server } = await setup();
+    const unknown = await fetch(`${server.url}/api/search?q=Operations&profile=does-not-exist`);
+    expect(unknown.status).toBe(400);
+    const body = (await unknown.json()) as { ok?: boolean; error?: string };
+    expect(body.ok).not.toBe(true);
+
+    const known = await fetch(`${server.url}/api/search?q=Operations&profile=Operations`);
+    expect(known.status).toBe(200);
+    const all = await fetch(`${server.url}/api/search?q=Operations&profile=all`);
+    expect(all.status).toBe(200);
+  });
 });

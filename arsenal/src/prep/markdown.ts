@@ -45,9 +45,26 @@ export function extractToc(markdown: string): PrepTocItem[] {
   const emitted = new Set<string>();
   const nextSuffix = new Map<string, number>();
   let openFence: { char: string; length: number } | null = null;
+  let inComment = false;
+  let listContext = false;
 
   for (const line of lines) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openFence === null) {
+      if (inComment) {
+        if (line.includes("-->")) inComment = false;
+        continue;
+      }
+      const commentAt = line.indexOf("<!--");
+      if (commentAt !== -1 && line.trim().startsWith("<!--")) {
+        if (!line.includes("-->", commentAt + 4)) inComment = true;
+        continue;
+      }
+    }
+    if (openFence === null && /^\s*([-*]|\d+[.)])\s+/.test(line)) listContext = true;
+    else if (openFence === null && line.trim() !== "" && !/^\s/.test(line)) listContext = false;
+    const fenceMatch = (listContext ? /^ *(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/).exec(
+      line,
+    );
     if (fenceMatch) {
       const run = fenceMatch[1] ?? "";
       const char = run[0] ?? "`";

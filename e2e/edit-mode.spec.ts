@@ -622,4 +622,53 @@ test.describe("Edit mode drawer (PR 20)", () => {
       await srv.close();
     }
   });
+
+  test("a drawer rebuild while a panel title is selected keeps the selection so typed text replaces it", async ({
+    page,
+  }) => {
+    const srv = await startDemoEditServer();
+    let releaseLoads = () => {};
+    try {
+      let opened = false;
+      const loadsHeld = new Promise<void>((resolve) => {
+        releaseLoads = resolve;
+      });
+      // Hold the drawer's opening loads so their forced rebuild can land while the title is selected.
+      await page.route(/\/api\/(edit\/state|tools|applications)/, async (route) => {
+        if (opened) await loadsHeld;
+        await route.continue().catch(() => undefined);
+      });
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(`${srv.url}/#overview`);
+      await expect(page.getByTestId("overview-attention")).toBeVisible();
+      await page.waitForTimeout(300);
+      opened = true;
+      await page.getByTestId("edit-mode-toggle").click();
+
+      const input = page.locator('form[data-ed-ptitle="attention"] input[name="title"]');
+      await input.focus();
+      await input.selectText();
+      await page.evaluate(() => {
+        (window as unknown as { __titleInput: Element | null }).__titleInput =
+          document.querySelector('[data-ed-ptitle="attention"] input[name="title"]');
+      });
+      releaseLoads();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __titleInput: Element | null }).__titleInput !==
+              document.querySelector('[data-ed-ptitle="attention"] input[name="title"]'),
+          ),
+        )
+        .toBe(true);
+      await page.keyboard.type("Priority queue");
+      await expect(input).toHaveValue("Priority queue");
+      await input.press("Enter");
+      await expect(page.locator('[data-ed-title-for="attention"]')).toHaveText("Priority queue");
+    } finally {
+      releaseLoads();
+      await srv.close();
+    }
+  });
 });

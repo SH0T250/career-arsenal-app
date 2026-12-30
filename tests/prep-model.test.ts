@@ -83,4 +83,75 @@ describe("prep-model", () => {
     expect(blocks.some((b) => b.type === "blockquote")).toBe(true);
     expect(headingAnchor("1. Role & Logistics")).toBe("1-role-logistics");
   });
+
+  it("hides multiline HTML comments, reads fences indented under lists, and keeps escaped pipes in table cells", () => {
+    const blocks = parseMarkdownBlocks(
+      [
+        "Intro",
+        "",
+        "<!--",
+        "## Hidden heading",
+        "secret",
+        "-->",
+        "",
+        "After",
+        "",
+        "1. Step",
+        "",
+        "    ```",
+        "## Heading inside",
+        "    ```",
+        "",
+        "## After fence",
+        "",
+        "| A | B |",
+        "| --- | --- |",
+        "| x \\| y | z |",
+        "",
+      ].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((b) => b.type === "heading" && b.text === "Hidden heading")).toBe(false);
+    expect(JSON.stringify(blocks)).not.toContain("secret");
+    expect(blocks.some((b) => b.type === "paragraph" && JSON.stringify(b).includes("After"))).toBe(
+      true,
+    );
+    const code = blocks.find((b) => b.type === "codeblock");
+    expect(String(code?.text)).toContain("## Heading inside");
+    const table = blocks.find((b) => b.type === "table");
+    expect(table?.rows).toEqual([["x | y", "z"]]);
+  });
+
+  it("keeps text after a closed HTML comment and later headings after a list", () => {
+    const blocks = parseMarkdownBlocks(
+      [
+        "<!-- hidden --> Visible tail",
+        "",
+        "1. Step",
+        "",
+        "## After list",
+        "",
+        "    ```",
+        "not code",
+        "",
+        "## Later heading",
+      ].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(JSON.stringify(blocks)).toContain("Visible tail");
+    expect(blocks.some((b) => b.type === "heading" && b.text === "Later heading")).toBe(true);
+  });
+
+  it("keeps an escaped pipe that ends a table row", () => {
+    const blocks = parseMarkdownBlocks(
+      ["| A | B |", "| --- | --- |", "| x | y \\|"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    const table = blocks.find((b) => b.type === "table");
+    expect(table?.rows).toEqual([["x", "y |"]]);
+  });
+  it("splits a table cell separator that follows an even run of backslashes", () => {
+    const blocks = parseMarkdownBlocks(
+      ["| A | B |", "| --- | --- |", "| x \\\\| y |"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    const table = blocks.find((b) => b.type === "table");
+    expect(table?.rows).toEqual([["x \\\\", "y"]]);
+  });
 });

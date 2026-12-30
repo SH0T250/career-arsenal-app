@@ -497,7 +497,9 @@ function route() {
   }
   const hashChanged = acceptedHash !== prevAcceptedHash;
   document.title = `${label} | Career Arsenal`;
-  if (hashChanged) topbar.closePopovers();
+  // A late hashchange from opening a search result must not cancel a new search
+  // the user already started typing in the focused search box.
+  if (hashChanged) topbar.closePopovers({ keepFocusedSearch: true });
   actionQueue.onPageChange(parsed.page);
   revealCurrentDockLink();
 }

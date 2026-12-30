@@ -368,3 +368,37 @@ for (const vp of [
     }
   });
 }
+
+test("a new search typed before a queued hash change is not cancelled by that navigation", async ({
+  page,
+}) => {
+  const srv = await startIsolatedTopbarServer();
+  try {
+    await page.goto(`${srv.url}/#overview`);
+    await page.keyboard.press("/");
+    const input = page.locator("#global-search-input");
+    await expect(input).toBeFocused();
+    const popover = page.locator("#global-search-results");
+
+    // A hash change is delivered as a queued task, so typing can land before the router handles it.
+    // This is what happened on a slow macOS runner after opening a search result.
+    const searchRequest = page
+      .waitForRequest((req) => req.url().includes("/api/search?q=Northwind"), { timeout: 3000 })
+      .catch(() => null);
+    await page.evaluate(() => {
+      window.location.hash = "#applications/1";
+      const field = document.querySelector("#global-search-input");
+      if (!(field instanceof HTMLInputElement)) throw new Error("search input missing");
+      field.focus();
+      field.value = "Northwind";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(await searchRequest).not.toBeNull();
+    await expect(page).toHaveURL(/#applications\/1/);
+    await expect(popover).toBeVisible();
+    await expect(popover).toContainText("Northwind");
+    await expect(input).toBeFocused();
+  } finally {
+    await srv.close();
+  }
+});
