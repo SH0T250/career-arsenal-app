@@ -1447,6 +1447,25 @@ The War Room Overview page already showed summary cards, a Needs attention queue
 
 - `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
+## Docs note. README showcase refresh
+
+### Why this pull request exists
+
+The README still described the War Room as it looked after the first Overview release. Its "What works today" list named only Overview, Applications, the detail panel, live updates, and Settings, and the roadmap still said "Next up come email sweep, documents", even though both pages, and many more, had shipped. Its three screenshots showed the early three-page layout, before the current top bar, Action Queue, and icon rail.
+
+### What changed
+
+- **Features.** "What works today" became a **Features** table listing all 16 pages in the navigation menu, using the menu labels, followed by a **Shared controls and workflows** list for the top bar, the Action Queue strip, Edit mode, the Applications detail panel, interview prep packs, and live updates. Only features merged on `main` are listed.
+- **Architecture and security.** "Why local-first" became **Architecture and security**, keeping the loopback-only, file-first, strict Content Security Policy, privacy, and no-accounts points, and adding short notes on Zod validation at boundaries, numbered migrations, and the checks on write requests.
+- **Commands.** The desktop launcher list now includes `npm run app:start`. Together, the launcher list and a new command table cover every script in `package.json`, and each name was checked against that file.
+- **Screenshots.** Three new screenshots show the current interface, captured at 1440x900 with double pixel density from a disposable copy of the fictional `demo/` workspace: `docs/assets/war-room-overview-current.png`, `docs/assets/war-room-applications-current.png` (with a detail panel open), and `docs/assets/war-room-profile-current.png`. The earlier screenshots stay in `docs/assets/` unchanged, and the logo file is untouched.
+- **Roadmap.** The roadmap now lists what has shipped and names only the remaining planned work: one-line installers, packaged downloads, a demo mode, and more documentation.
+- **Links.** Every relative link in the README was checked to resolve to a file in the repository. `CHANGELOG.md` gained an `Unreleased` section for the features merged since the `v0.1.0` early preview, and the `0.1.0` section now carries its publication date, 2026-12-19, instead of "Unreleased".
+
+### How it is tested
+
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npm test`. Windows: `npm run format:check` and `npm run guard`. Every relative README link and every npm script name was checked by script. The diff went through Claude Code and Codex review rounds, and the valid accuracy findings were fixed.
+
 ## Interviews recurring study blocks
 
 Adds recurring weekly study blocks directly to the Interviews two-week schedule so interview prep sessions live alongside scheduled rounds and follow-ups in one local SQLite database.
