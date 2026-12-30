@@ -506,23 +506,42 @@ export function buildOverviewInsights(
         count === 1
           ? "No reply has been logged yet. Consider sending a brief follow-up."
           : "No reply has been logged on these roles yet. Consider sending brief follow-ups.",
-      cta: "Review applied roles",
+      cta: "Review Applied Roles",
       href: "#applications",
     });
   }
 
-  const priorFour = weekly.weeks.slice(3, 7);
+  // Compare completed Monday-to-Sunday weeks only. Before Sunday the current
+  // week is partial, so last week is compared against the four full weeks
+  // before it, and the body says the current week is still in progress.
+  const todayDate = parseUtcDay(todayIso);
+  const currentWeekComplete = todayDate !== null && todayDate.getUTCDay() === 0;
+  const paceIndex = currentWeekComplete ? 7 : 6;
+  const priorFour = weekly.weeks.slice(paceIndex - 4, paceIndex);
   const avg = priorFour.reduce((sum, w) => sum + w.applied, 0) / 4;
+  const paceWeek = weekly.weeks[paceIndex]?.applied ?? 0;
   const thisWeek = weekly.weeks[7]?.applied ?? 0;
-  if (avg > 0 || thisWeek > 0) {
+  if (avg > 0 || paceWeek > 0 || thisWeek > 0) {
     const avgLabel = Number.isInteger(avg) ? String(avg) : avg.toFixed(1);
-    const paceLabel = thisWeek >= avg ? "at or above" : "below";
+    const paceLabel = paceWeek >= avg ? "at or above" : "below";
+    const partialNote = ` This week is still in progress, with ${thisWeek} sent so far.`;
+    // Someone who only started applying this week has nothing in last week to
+    // compare, so describe this week instead of "0 sent last week".
+    const onlyThisWeek = !currentWeekComplete && paceWeek === 0 && avg === 0 && thisWeek > 0;
     out.push({
       id: "weekly-pace",
       tone: "violet",
       tag: "Pace",
-      title: `${thisWeek} sent this week, ${paceLabel} your 4-week average`,
-      body: `Your previous four weeks averaged ${avgLabel} applications per week.`,
+      title: onlyThisWeek
+        ? `${thisWeek} sent so far this week`
+        : currentWeekComplete
+          ? `${paceWeek} sent this week, ${paceLabel} your 4-week average`
+          : `${paceWeek} sent last week, ${paceLabel} your 4-week average`,
+      body: onlyThisWeek
+        ? "No applications were sent in the previous five weeks. This week is still in progress."
+        : currentWeekComplete
+          ? `Your previous four weeks averaged ${avgLabel} applications per week.`
+          : `The four weeks before last week averaged ${avgLabel} applications per week.${partialNote}`,
       cta: "Open Applications",
       href: "#applications",
     });
@@ -542,12 +561,12 @@ export function buildOverviewInsights(
           ? "1 role scored 4.0 or higher, not sent yet"
           : `${count} roles scored 4.0 or higher, not sent yet`,
       body: "Evaluated and waiting on your decision to apply or skip.",
-      cta: "Review high fits",
+      cta: "Review High Fits",
       href: "#applications",
     });
   }
 
-  if (out.length < MAX_INSIGHTS && pulse.interviews.nextSevenDays > 0) {
+  if (pulse.interviews.nextSevenDays > 0) {
     const count = pulse.interviews.nextSevenDays;
     out.push({
       id: "upcoming-interviews",
@@ -580,6 +599,17 @@ export function buildOverviewInsights(
       cta: "Open Ready to Send",
       href: "#ready",
     });
+  }
+
+  // An upcoming interview is time-sensitive, so keep it ahead of the pace card
+  // and never let lower-urgency cards push it out of the top 3.
+  const interviewAt = out.findIndex((insight) => insight.id === "upcoming-interviews");
+  if (interviewAt >= 0) {
+    const [interview] = out.splice(interviewAt, 1);
+    if (interview) {
+      const paceAt = out.findIndex((insight) => insight.id === "weekly-pace");
+      out.splice(paceAt >= 0 ? paceAt : Math.min(1, out.length), 0, interview);
+    }
   }
 
   return z.array(overviewInsightSchema).parse(out.slice(0, MAX_INSIGHTS));
@@ -658,6 +688,17 @@ export function buildOverviewBoard(apps: readonly AnalyticsAppInput[]): Overview
   });
 
   return overviewBoardSchema.parse({ columns, activeCount, closedCount });
+}
+
+/** Stale follow-ups: oldest applied date first, then higher score first. */
+function compareStaleFollowUps(a: AnalyticsAppInput, b: AnalyticsAppInput): number {
+  const aDate = a.effectiveDate ?? a.date;
+  const bDate = b.effectiveDate ?? b.date;
+  if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+  const aScore = a.score ?? -1;
+  const bScore = b.score ?? -1;
+  if (aScore !== bScore) return bScore - aScore;
+  return a.num - b.num;
 }
 
 /**
@@ -751,7 +792,7 @@ export function buildOverviewNextActions(
         app.effectiveDate !== null &&
         daysBetween(todayIso, app.effectiveDate) >= 14,
     )
-    .sort(compareBoardItems)
+    .sort(compareStaleFollowUps)
     .slice(0, 2);
   for (const app of staleApplied) {
     const days = app.effectiveDate ? daysBetween(todayIso, app.effectiveDate) : 14;

@@ -126,7 +126,7 @@ test.describe("Edit mode drawer (PR 20)", () => {
         };
       expect((await readLayout()).layout.panels.attention?.title).toBe("Priority queue");
       await page.getByTestId("edit-undo-button").click();
-      await expect(page.locator('[data-ed-title-for="attention"]')).toHaveText("Needs attention");
+      await expect(page.locator('[data-ed-title-for="attention"]')).toHaveText("Needs Attention");
       await expect
         .poll(async () => (await readLayout()).layout.panels.attention?.title)
         .toBeUndefined();

@@ -162,7 +162,8 @@ describe("Overview parity Part 2 analytics", () => {
     expect(insights.length).toBeGreaterThan(0);
     expect(insights.length).toBeLessThanOrEqual(3);
     expect(insights.some((i) => i.id === "waiting-14d")).toBe(true);
-    expect(insights.some((i) => i.id === "high-score-evaluated")).toBe(true);
+    // The time-sensitive upcoming interview stays in the top 3 ahead of lower-urgency cards.
+    expect(insights.some((i) => i.id === "upcoming-interviews")).toBe(true);
     for (const card of insights) {
       expect(card.href.startsWith("#")).toBe(true);
     }
@@ -570,6 +571,87 @@ describe("Overview parity Part 2 browser model helpers", () => {
     expect(unreadableCv.present).toBe(true);
     expect(unreadableCv.readable).toBe(false);
     expect(unreadableCv.readError).toBe("Permission denied reading cv.md");
+  });
+
+  it("keeps an upcoming interview in the top 3 insights ahead of the pace card", () => {
+    const apps = sampleApps();
+    const weekly = buildOverviewWeekly(apps, [], "2026-12-24");
+    const pulse = samplePulse();
+    pulse.interviews.nextSevenDays = 1;
+    const insights = buildOverviewInsights(apps, weekly, pulse, "2026-12-24");
+    const ids = insights.map((i) => i.id);
+    expect(ids).toHaveLength(3);
+    expect(ids).toEqual(["waiting-14d", "upcoming-interviews", "weekly-pace"]);
+  });
+
+  it("compares completed weeks for pace while the current week is partial", () => {
+    const base = sampleApps()[0]!;
+    const apps: AnalyticsAppInput[] = [
+      { ...base, id: "p1", num: 31, effectiveDate: "2026-12-15" },
+      { ...base, id: "p2", num: 32, effectiveDate: "2026-12-16" },
+      { ...base, id: "p3", num: 33, effectiveDate: "2026-12-23" },
+    ];
+    const pulse = samplePulse();
+    pulse.interviews.nextSevenDays = 0;
+    pulse.ready.pending = 0;
+    // Thursday Dec 24: the current week (Dec 21) is partial, so last week is used.
+    const weekday = buildOverviewInsights(
+      apps,
+      buildOverviewWeekly(apps, [], "2026-12-24"),
+      pulse,
+      "2026-12-24",
+    );
+    const partial = weekday.find((i) => i.id === "weekly-pace");
+    expect(partial?.title).toBe("2 sent last week, at or above your 4-week average");
+    expect(partial?.body).toContain("This week is still in progress, with 1 sent so far.");
+    // Sunday Dec 27: the current week is complete and is compared directly.
+    const sunday = buildOverviewInsights(
+      apps,
+      buildOverviewWeekly(apps, [], "2026-12-27"),
+      pulse,
+      "2026-12-27",
+    );
+    const complete = sunday.find((i) => i.id === "weekly-pace");
+    expect(complete?.title).toContain("sent this week");
+    expect(complete?.body).not.toContain("still in progress");
+  });
+
+  it("sorts stale follow-ups oldest applied first, then by higher score", () => {
+    const base = sampleApps()[0]!;
+    const apps: AnalyticsAppInput[] = [
+      {
+        ...base,
+        id: "s1",
+        num: 41,
+        company: "Newer High",
+        statusId: "applied",
+        effectiveDate: "2026-12-05",
+        score: 4.9,
+      },
+      {
+        ...base,
+        id: "s2",
+        num: 42,
+        company: "Oldest Low",
+        statusId: "applied",
+        effectiveDate: "2026-11-20",
+        score: 3.0,
+      },
+      {
+        ...base,
+        id: "s3",
+        num: 43,
+        company: "Oldest High",
+        statusId: "applied",
+        effectiveDate: "2026-11-20",
+        score: 4.5,
+      },
+    ];
+    const pulse = samplePulse();
+    pulse.interviews.soon = 0;
+    const actions = buildOverviewNextActions(apps, pulse, "2026-12-24", []);
+    const followUps = actions.filter((a) => a.id.startsWith("next-followup-")).map((a) => a.id);
+    expect(followUps).toEqual(["next-followup-s3", "next-followup-s2"]);
   });
 
   it("rejects malformed Part 2 payloads in isValidOverviewResponse", () => {
