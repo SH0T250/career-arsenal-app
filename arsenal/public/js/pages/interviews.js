@@ -907,6 +907,8 @@ export function mountInterviews(doc) {
 
     if (prepEnabled === true && record.applicationId) {
       const appId = record.applicationId;
+      // One application can have several interviews, and one interview can appear in several lists.
+      const prepTestKey = `${appId}-${sectionKey}-${record.id}`;
       const summary = prepByAppId[appId] ?? null;
       const isBuilding = buildingPrepAppId === appId;
       if (summary && summary.ready) {
@@ -916,7 +918,7 @@ export function mountInterviews(doc) {
         openPackLink.rel = "noopener noreferrer";
         openPackLink.className = "iv-btn iv-btn-primary iv-btn-sm";
         openPackLink.dataset.focusId = `prep-open:${cardKey}`;
-        openPackLink.setAttribute("data-testid", `iv-open-prep-${appId}`);
+        openPackLink.setAttribute("data-testid", `iv-open-prep-${prepTestKey}`);
         openPackLink.textContent = "Open prep pack";
         actions.append(openPackLink);
 
@@ -924,7 +926,7 @@ export function mountInterviews(doc) {
         rebuildBtn.type = "button";
         rebuildBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
         rebuildBtn.dataset.focusId = `prep-build:${cardKey}`;
-        rebuildBtn.setAttribute("data-testid", `iv-rebuild-prep-${appId}`);
+        rebuildBtn.setAttribute("data-testid", `iv-rebuild-prep-${prepTestKey}`);
         rebuildBtn.disabled = isBuilding;
         rebuildBtn.textContent = isBuilding ? "Rebuilding..." : "Rebuild pack";
         rebuildBtn.addEventListener("click", () => {
@@ -939,7 +941,7 @@ export function mountInterviews(doc) {
             "iv-prep-chip",
             formatChecklistProgress(summary.checklistDone, summary.checklistTotal),
           );
-          progChip.setAttribute("data-testid", `iv-prep-progress-${appId}`);
+          progChip.setAttribute("data-testid", `iv-prep-progress-${prepTestKey}`);
           actions.append(progChip);
         }
       } else {
@@ -947,7 +949,7 @@ export function mountInterviews(doc) {
         buildBtn.type = "button";
         buildBtn.className = "iv-btn iv-btn-secondary iv-btn-sm";
         buildBtn.dataset.focusId = `prep-build:${cardKey}`;
-        buildBtn.setAttribute("data-testid", `iv-build-prep-${appId}`);
+        buildBtn.setAttribute("data-testid", `iv-build-prep-${prepTestKey}`);
         buildBtn.disabled = isBuilding;
         buildBtn.textContent = isBuilding ? "Building..." : "Build prep pack";
         buildBtn.addEventListener("click", () => {

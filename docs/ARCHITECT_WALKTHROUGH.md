@@ -1474,3 +1474,10 @@ Not started. This section will be written when that pull request is built.
 - Second review follow-up: prep pack sync keeps an H1 appendix that follows a legacy checklist below the notes end marker, ignores a notes end marker example inside a closed code fence, and ignores fence markers and list markers inside HTML comments, so managed sections are not duplicated. Only a comment that starts the line opens a comment. The table of contents does not change list context inside an open code fence.
 - Third review follow-up: the checklist boundary scans and the appendix guard skip lines inside HTML comments, so a fence line or heading inside a comment cannot hide the next section. A legacy pack ignores a notes end marker example inside a closed code fence, and an indented managed checklist heading is replaced instead of duplicated.
 - Fourth review follow-up: a checklist that contains an HTML comment the user never closed no longer hides the next section from the checklist boundary scans, so sections below it are kept.
+
+## Interviews prep pack. Unique test ids and date-independent browser test
+
+- The Interviews page intentionally shows the same interview in more than one list, for example in both Follow-ups and Past and closed after a scheduled interview has ended. Several interviews can also belong to one application. Each card offers its own prep pack controls, and those controls used to share test ids based only on the application.
+- Each prep pack control (build, open, rebuild, and progress) now has a test id made from the application, the list, and the interview. The page looks and works exactly as before.
+- The end-to-end browser test had seeded its interview on the fixed date December 29, 2026. The next day that interview became a past interview and appeared twice, which stopped the test. Neither the Overview change nor the hardening change caused this. The test now seeds an upcoming interview five days from the current date.
+- A second browser test covers repeated cards across Upcoming, Follow-ups, and Past and closed, and checks that every test id on the page is unique before and after building and rebuilding the prep pack.
