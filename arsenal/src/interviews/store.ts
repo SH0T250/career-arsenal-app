@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "../db/database.ts";
+import { listStudyBlocks } from "./study-store.ts";
 import {
   INTERVIEW_OUTCOMES,
   type CalendarDay,
@@ -63,6 +64,15 @@ export function formatLocalDate(now: Date): string {
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+/** Returns weekday (0=Sun..6=Sat) for a YYYY-MM-DD string using UTC math so DST never shifts a day. */
+export function calendarWeekday(dateStr: string): number {
+  const parts = dateStr.split("-").map(Number);
+  const year = parts[0] ?? 2026;
+  const month = parts[1] ?? 1;
+  const day = parts[2] ?? 1;
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
 }
 
 /** Adds whole days to a YYYY-MM-DD string using UTC math so DST never shifts a day. */
@@ -306,6 +316,7 @@ export function listInterviews(
       isToday: offset === 0,
       interviews: [],
       followUps: [],
+      studyBlocks: [],
     };
     calendarMap.set(date, day);
     calendarDays.push(day);
@@ -319,6 +330,36 @@ export function listInterviews(
   for (const followUp of followUps) {
     const slot = calendarMap.get(followUp.dueDate);
     if (slot) slot.followUps.push(followUp);
+  }
+
+  const studyBlocks = listStudyBlocks(db);
+  let studyMinutesTwoWeeks = 0;
+  let activeStudyBlockCount = 0;
+  for (const block of studyBlocks) {
+    if (!block.enabled) continue;
+    activeStudyBlockCount += 1;
+    for (const day of calendarDays) {
+      if (block.startDate !== null && day.date < block.startDate) continue;
+      const weekday = calendarWeekday(day.date);
+      if (!block.days.includes(weekday)) continue;
+      day.studyBlocks.push({
+        blockId: block.id,
+        title: block.title,
+        startTime: block.startTime,
+        endTime: block.endTime,
+        durationMinutes: block.durationMinutes,
+        calendarUrl: block.calendarUrl,
+      });
+      studyMinutesTwoWeeks += block.durationMinutes;
+    }
+  }
+  for (const day of calendarDays) {
+    day.studyBlocks.sort((a, b) => {
+      if (a.startTime !== b.startTime) return a.startTime < b.startTime ? -1 : 1;
+      const titleCmp = a.title.localeCompare(b.title);
+      if (titleCmp !== 0) return titleCmp;
+      return a.blockId.localeCompare(b.blockId);
+    });
   }
 
   const nextSevenDaysCount = upcoming.filter((item) => item.interviewDate <= sevenDaysOut).length;
@@ -338,12 +379,15 @@ export function listInterviews(
       nextInterview: upcoming[0] ?? null,
       awaitingOutcomeCount,
       followUpDueCount,
+      studyMinutesTwoWeeks,
+      activeStudyBlockCount,
     },
     calendarDays,
     upcoming,
     followUps,
     past,
     interviews,
+    studyBlocks,
     applications,
   };
 }
