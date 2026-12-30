@@ -155,3 +155,59 @@ describe("prep-model", () => {
     expect(table?.rows).toEqual([["x \\\\", "y"]]);
   });
 });
+
+describe("prep reader list context", () => {
+  it("ends list context at a horizontal rule so a later indented fence line is not code", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- item", "", "---", "", "    ```", "## After", "    ```"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "After")).toBe(true);
+    expect(blocks.some((block) => block.type === "codeblock")).toBe(false);
+  });
+
+  it("keeps a heading after a top-level fence that contains a list-like line and an indented delimiter", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- [ ] old", "```", "- item", "    ```", "more", "```", "", "## Appendix"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "Appendix")).toBe(
+      true,
+    );
+  });
+
+  it("closes a fence opened under a list item with a closer indented up to 3 spaces more", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- item", "  ```", "  code", "    ```", "", "## H"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "H")).toBe(true);
+  });
+
+  it("ends list context at an indented horizontal rule", () => {
+    const blocks = parseMarkdownBlocks(
+      ["- item", "", " ---", "", "    ```", "## After", "    ```"].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(blocks.some((block) => block.type === "heading" && block.text === "After")).toBe(true);
+  });
+});
+
+describe("prep reader comments", () => {
+  it("shows sections after an excerpt that closes an HTML comment left open by truncation", () => {
+    const blocks = parseMarkdownBlocks(
+      [
+        "## 4. Job description snapshot",
+        "",
+        "<!-- internal note",
+        "filler",
+        "-->",
+        "",
+        "*(Excerpt truncated for quick reading.)*",
+        "",
+        "## 5. Story bank and saved answers",
+      ].join("\n"),
+    ) as Array<Record<string, unknown>>;
+    expect(
+      blocks.some(
+        (block) => block.type === "heading" && block.text === "5. Story bank and saved answers",
+      ),
+    ).toBe(true);
+  });
+});
