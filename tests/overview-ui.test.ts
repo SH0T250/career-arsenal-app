@@ -64,6 +64,79 @@ export function sampleOverview() {
       },
     ],
     pulse: samplePulse(),
+    flow: {
+      total: 2,
+      tiers: [{ id: "strong", label: "Strong Fit (4.0+)", count: 2, share: 100 }],
+      outcomes: [
+        { id: "waiting", label: "Waiting", count: 1, share: 50 },
+        { id: "talking", label: "Talking", count: 1, share: 50 },
+      ],
+      links: [
+        { from: "strong", to: "waiting", count: 1 },
+        { from: "strong", to: "talking", count: 1 },
+      ],
+    },
+    weekly: {
+      weeks: Array.from({ length: 8 }, (_, i) => ({
+        from: `2026-11-${String(2 + i * 2).padStart(2, "0")}`,
+        to: `2026-11-${String(8 + i * 2).padStart(2, "0")}`,
+        applied: i === 7 ? 2 : 0,
+        replies: i === 7 ? 1 : 0,
+        interviews: i === 7 ? 1 : 0,
+      })),
+      maxApplied: 2,
+      maxSeries: 2,
+      hotIndex: 7,
+    },
+    insights: [
+      {
+        id: "weekly-pace",
+        tone: "violet" as const,
+        tag: "Pace",
+        title: "2 sent this week, at or above your 4-week average",
+        body: "Your previous four weeks averaged 0 applications per week.",
+        cta: "Open Applications",
+        href: "#applications",
+      },
+    ],
+    board: {
+      columns: [
+        { id: "evaluated" as const, label: "Evaluated", count: 0, overflowCount: 0, items: [] },
+        { id: "applied" as const, label: "Applied", count: 1, overflowCount: 0, items: [] },
+        { id: "responded" as const, label: "Responded", count: 0, overflowCount: 0, items: [] },
+        {
+          id: "interview" as const,
+          label: "Interview",
+          count: 1,
+          overflowCount: 0,
+          items: [
+            {
+              id: "2",
+              num: 2,
+              company: "Paper Lantern Studio",
+              role: "Product Analyst",
+              score: 4.1,
+              scoreText: "4.1/5",
+              date: "2026-11-06",
+            },
+          ],
+        },
+        { id: "offer" as const, label: "Offer", count: 0, overflowCount: 0, items: [] },
+      ],
+      activeCount: 2,
+      closedCount: 0,
+    },
+    nextActions: [
+      {
+        id: "next-evaluate-3",
+        kind: "evaluate" as const,
+        title: "Decide on Blue Heron Analytics",
+        detail: "Data Engineer",
+        badge: "3.8/5",
+        tone: "neutral" as const,
+        href: "#applications/3",
+      },
+    ],
   };
 }
 

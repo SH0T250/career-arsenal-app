@@ -78,6 +78,11 @@
  * @property {OverviewAttentionItem[]} attention
  * @property {OverviewActivityItem[]} activity
  * @property {OverviewPulse} pulse
+ * @property {OverviewFlow} flow
+ * @property {OverviewWeekly} weekly
+ * @property {OverviewInsight[]} insights
+ * @property {OverviewBoard} board
+ * @property {OverviewNextAction[]} nextActions
  */
 
 const VALID_REASONS = new Set([
@@ -223,6 +228,12 @@ export function isValidOverviewResponse(data) {
   if (!Array.isArray(d.attention) || !d.attention.every(isValidAttentionItem)) return false;
   if (!Array.isArray(d.activity) || !d.activity.every(isValidActivityItem)) return false;
   if (!isValidOverviewPulse(d.pulse)) return false;
+  if (!isValidOverviewFlow(d.flow)) return false;
+  if (!isValidOverviewWeekly(d.weekly)) return false;
+  if (!Array.isArray(d.insights) || !d.insights.every(isValidOverviewInsight)) return false;
+  if (!isValidOverviewBoard(d.board)) return false;
+  if (!Array.isArray(d.nextActions) || !d.nextActions.every(isValidOverviewNextAction))
+    return false;
   return true;
 }
 
@@ -792,4 +803,777 @@ export function sparklineSummary(subject, series, window) {
   if (total === 0) return `${subject}: none ${window}.`;
   const peak = series.reduce((m, v) => (v > m ? v : m), 0);
   return `${subject}: ${total} ${window}, busiest day ${peak}.`;
+}
+
+// ---------------------------------------------------------------------------
+// Overview parity Part 2 (OV5-OV12): Pipeline flow, Applications per week,
+// Insights, Monthly costs, Master resume, Tools summary, Pipeline board,
+// and Next actions. Pure functions, no DOM.
+// ---------------------------------------------------------------------------
+
+/**
+ * @typedef {"strong" | "good" | "explore" | "unscored"} OverviewFlowTierId
+ * @typedef {"waiting" | "talking" | "offer" | "closed"} OverviewFlowOutcomeId
+ *
+ * @typedef {object} OverviewFlowNode
+ * @property {string} id
+ * @property {string} label
+ * @property {number} count
+ * @property {number} share
+ *
+ * @typedef {object} OverviewFlowLink
+ * @property {OverviewFlowTierId} from
+ * @property {OverviewFlowOutcomeId} to
+ * @property {number} count
+ *
+ * @typedef {object} OverviewFlow
+ * @property {number} total
+ * @property {OverviewFlowNode[]} tiers
+ * @property {OverviewFlowNode[]} outcomes
+ * @property {OverviewFlowLink[]} links
+ *
+ * @typedef {object} OverviewWeeklyBucket
+ * @property {string} from
+ * @property {string} to
+ * @property {number} applied
+ * @property {number} replies
+ * @property {number} interviews
+ *
+ * @typedef {object} OverviewWeekly
+ * @property {OverviewWeeklyBucket[]} weeks
+ * @property {number} maxApplied
+ * @property {number} maxSeries
+ * @property {number | null} hotIndex
+ *
+ * @typedef {object} OverviewInsight
+ * @property {string} id
+ * @property {"gold" | "violet" | "mint"} tone
+ * @property {string} tag
+ * @property {string} title
+ * @property {string} body
+ * @property {string} cta
+ * @property {string} href
+ *
+ * @typedef {object} OverviewBoardItem
+ * @property {string} id
+ * @property {number} num
+ * @property {string} company
+ * @property {string} role
+ * @property {number | null} score
+ * @property {string} scoreText
+ * @property {string} date
+ *
+ * @typedef {object} OverviewBoardColumn
+ * @property {"evaluated" | "applied" | "responded" | "interview" | "offer"} id
+ * @property {string} label
+ * @property {number} count
+ * @property {number} overflowCount
+ * @property {OverviewBoardItem[]} items
+ *
+ * @typedef {object} OverviewBoard
+ * @property {OverviewBoardColumn[]} columns
+ * @property {number} activeCount
+ * @property {number} closedCount
+ *
+ * @typedef {object} OverviewNextAction
+ * @property {string} id
+ * @property {"interview" | "followup" | "ready" | "mail" | "evaluate" | "lead"} kind
+ * @property {string} title
+ * @property {string} detail
+ * @property {string} badge
+ * @property {"warn" | "accent" | "violet" | "gold" | "neutral"} tone
+ * @property {string} href
+ */
+
+const VALID_FLOW_TIERS = new Set(["strong", "good", "explore", "unscored"]);
+const VALID_FLOW_OUTCOMES = new Set(["waiting", "talking", "offer", "closed"]);
+const VALID_INSIGHT_TONES = new Set(["gold", "violet", "mint"]);
+const VALID_BOARD_STAGES = new Set(["evaluated", "applied", "responded", "interview", "offer"]);
+const VALID_NEXT_KINDS = new Set(["interview", "followup", "ready", "mail", "evaluate", "lead"]);
+const VALID_NEXT_TONES = new Set(["warn", "accent", "violet", "gold", "neutral"]);
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidFlowNode(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const n = /** @type {Record<string, unknown>} */ (value);
+  return (
+    typeof n.id === "string" &&
+    n.id.length > 0 &&
+    typeof n.label === "string" &&
+    n.label.length > 0 &&
+    isNonNegInt(n.count) &&
+    typeof n.share === "number" &&
+    Number.isInteger(n.share) &&
+    n.share >= 0 &&
+    n.share <= 100
+  );
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidOverviewFlow(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const f = /** @type {Record<string, unknown>} */ (value);
+  if (!isNonNegInt(f.total)) return false;
+  if (!Array.isArray(f.tiers) || !f.tiers.every(isValidFlowNode)) return false;
+  if (!Array.isArray(f.outcomes) || !f.outcomes.every(isValidFlowNode)) return false;
+  if (!Array.isArray(f.links)) return false;
+  return f.links.every((raw) => {
+    if (typeof raw !== "object" || raw === null) return false;
+    const l = /** @type {Record<string, unknown>} */ (raw);
+    return (
+      typeof l.from === "string" &&
+      VALID_FLOW_TIERS.has(l.from) &&
+      typeof l.to === "string" &&
+      VALID_FLOW_OUTCOMES.has(l.to) &&
+      typeof l.count === "number" &&
+      Number.isInteger(l.count) &&
+      l.count > 0
+    );
+  });
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidOverviewWeekly(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const w = /** @type {Record<string, unknown>} */ (value);
+  if (!Array.isArray(w.weeks) || w.weeks.length !== 8) return false;
+  if (!isNonNegInt(w.maxApplied) || !isNonNegInt(w.maxSeries)) return false;
+  if (
+    w.hotIndex !== null &&
+    !(
+      typeof w.hotIndex === "number" &&
+      Number.isInteger(w.hotIndex) &&
+      w.hotIndex >= 0 &&
+      w.hotIndex < 8
+    )
+  ) {
+    return false;
+  }
+  return w.weeks.every((raw) => {
+    if (typeof raw !== "object" || raw === null) return false;
+    const b = /** @type {Record<string, unknown>} */ (raw);
+    return (
+      typeof b.from === "string" &&
+      ISO_DAY_RE.test(b.from) &&
+      typeof b.to === "string" &&
+      ISO_DAY_RE.test(b.to) &&
+      isNonNegInt(b.applied) &&
+      isNonNegInt(b.replies) &&
+      isNonNegInt(b.interviews)
+    );
+  });
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidOverviewInsight(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const i = /** @type {Record<string, unknown>} */ (value);
+  return (
+    typeof i.id === "string" &&
+    i.id.length > 0 &&
+    typeof i.tone === "string" &&
+    VALID_INSIGHT_TONES.has(i.tone) &&
+    typeof i.tag === "string" &&
+    i.tag.length > 0 &&
+    typeof i.title === "string" &&
+    i.title.length > 0 &&
+    typeof i.body === "string" &&
+    i.body.length > 0 &&
+    typeof i.cta === "string" &&
+    i.cta.length > 0 &&
+    typeof i.href === "string" &&
+    i.href.startsWith("#")
+  );
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidOverviewBoard(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const b = /** @type {Record<string, unknown>} */ (value);
+  if (!isNonNegInt(b.activeCount) || !isNonNegInt(b.closedCount)) return false;
+  if (!Array.isArray(b.columns) || b.columns.length !== 5) return false;
+  return b.columns.every((raw) => {
+    if (typeof raw !== "object" || raw === null) return false;
+    const col = /** @type {Record<string, unknown>} */ (raw);
+    if (!(
+      typeof col.id === "string" &&
+      VALID_BOARD_STAGES.has(col.id) &&
+      typeof col.label === "string" &&
+      col.label.length > 0 &&
+      isNonNegInt(col.count) &&
+      isNonNegInt(col.overflowCount) &&
+      Array.isArray(col.items)
+    )) {
+      return false;
+    }
+    return col.items.every((itemRaw) => {
+      if (typeof itemRaw !== "object" || itemRaw === null) return false;
+      const item = /** @type {Record<string, unknown>} */ (itemRaw);
+      return (
+        typeof item.id === "string" &&
+        item.id.length > 0 &&
+        typeof item.num === "number" &&
+        Number.isInteger(item.num) &&
+        item.num > 0 &&
+        typeof item.company === "string" &&
+        typeof item.role === "string" &&
+        (item.score === null || (typeof item.score === "number" && Number.isFinite(item.score))) &&
+        typeof item.scoreText === "string" &&
+        typeof item.date === "string"
+      );
+    });
+  });
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isValidOverviewNextAction(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const a = /** @type {Record<string, unknown>} */ (value);
+  return (
+    typeof a.id === "string" &&
+    a.id.length > 0 &&
+    typeof a.kind === "string" &&
+    VALID_NEXT_KINDS.has(a.kind) &&
+    typeof a.title === "string" &&
+    a.title.length > 0 &&
+    typeof a.detail === "string" &&
+    typeof a.badge === "string" &&
+    a.badge.length > 0 &&
+    typeof a.tone === "string" &&
+    VALID_NEXT_TONES.has(a.tone) &&
+    typeof a.href === "string" &&
+    a.href.startsWith("#")
+  );
+}
+
+/**
+ * Computes pure SVG geometry for OV5 Pipeline flow so the browser never sets
+ * inline styles. All coordinates live inside the SVG viewBox.
+ *
+ * @param {OverviewFlow} flow
+ * @param {number} [height]
+ * @param {number} [gap]
+ * @param {number} [minHeight]
+ * @returns {{
+ *   leftNodes: Array<OverviewFlowNode & { y: number, h: number }>,
+ *   rightNodes: Array<OverviewFlowNode & { y: number, h: number }>,
+ *   ribbons: Array<{ from: OverviewFlowTierId, to: OverviewFlowOutcomeId, fromLabel: string, toLabel: string, count: number, d: string }>
+ * }}
+ */
+export function computeFlowLayout(flow, height = 220, gap = 10, minHeight = 30) {
+  /**
+   * @param {OverviewFlowNode[]} nodes
+   */
+  const placeColumn = (nodes) => {
+    if (nodes.length === 0) return [];
+    const avail = Math.max(minHeight * nodes.length, height - gap * (nodes.length - 1));
+    /** @type {Set<string>} */
+    const small = new Set();
+    /** @type {(n: OverviewFlowNode) => number} */
+    let heightOf = () => minHeight;
+    for (;;) {
+      const big = nodes.filter((n) => !small.has(n.id));
+      const sum = big.reduce((acc, n) => acc + n.count, 0);
+      const k = sum > 0 ? (avail - minHeight * small.size) / sum : 0;
+      const add = big.filter((n) => n.count * k < minHeight);
+      if (add.length === 0 || add.length === big.length) {
+        heightOf = (n) => (small.has(n.id) ? minHeight : Math.max(minHeight, n.count * k));
+        break;
+      }
+      for (const n of add) small.add(n.id);
+    }
+    let y = 0;
+    return nodes.map((n) => {
+      const h = heightOf(n);
+      const placed = { ...n, y, h };
+      y += h + gap;
+      return placed;
+    });
+  };
+
+  const leftNodes = placeColumn(flow.tiers);
+  const rightNodes = placeColumn(flow.outcomes);
+  const leftById = new Map(leftNodes.map((n) => [n.id, { ...n, used: 0 }]));
+  const rightById = new Map(rightNodes.map((n) => [n.id, { ...n, used: 0 }]));
+
+  const x0 = 152;
+  const x1 = 448;
+  const cx = (x0 + x1) / 2;
+  /** @type {Array<{ from: OverviewFlowTierId, to: OverviewFlowOutcomeId, fromLabel: string, toLabel: string, count: number, d: string }>} */
+  const ribbons = [];
+
+  for (const link of flow.links) {
+    const a = leftById.get(link.from);
+    const b = rightById.get(link.to);
+    if (!a || !b || a.count <= 0 || b.count <= 0) continue;
+    const t0 = (a.h * link.count) / a.count;
+    const t1 = (b.h * link.count) / b.count;
+    const y0 = a.y + a.used;
+    const y1 = b.y + b.used;
+    a.used += t0;
+    b.used += t1;
+    const d = [
+      `M${x0.toFixed(1)} ${y0.toFixed(1)}`,
+      `C${cx.toFixed(1)} ${y0.toFixed(1)} ${cx.toFixed(1)} ${y1.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}`,
+      `L${x1.toFixed(1)} ${(y1 + t1).toFixed(1)}`,
+      `C${cx.toFixed(1)} ${(y1 + t1).toFixed(1)} ${cx.toFixed(1)} ${(y0 + t0).toFixed(1)} ${x0.toFixed(1)} ${(y0 + t0).toFixed(1)}Z`,
+    ].join(" ");
+    ribbons.push({
+      from: link.from,
+      to: link.to,
+      fromLabel: a.label,
+      toLabel: b.label,
+      count: link.count,
+      d,
+    });
+  }
+
+  return { leftNodes, rightNodes, ribbons };
+}
+
+/**
+ * Computes a clean y-axis step for OV6 Applications per week (4 intervals).
+ *
+ * @param {number} maxSeries
+ * @returns {number}
+ */
+export function weeklyScaleStep(maxSeries) {
+  const safeMax = Math.max(1, maxSeries);
+  const candidates = [1, 2, 5, 10, 20, 25, 50, 100, 250, 500];
+  for (const s of candidates) {
+    if (s * 4 >= safeMax) return s;
+  }
+  return Math.ceil(safeMax / 4);
+}
+
+/**
+ * Formats a Monday-to-Sunday week range ("Dec 14 to Dec 20" or "Dec 14 to 20").
+ *
+ * @param {string} from
+ * @param {string} to
+ * @returns {string}
+ */
+export function formatWeekRange(from, to) {
+  const a = formatShortDay(from);
+  const b = formatShortDay(to);
+  if (!a || !b) return `${from} to ${to}`;
+  const aMonth = a.split(" ")[0];
+  const bParts = b.split(" ");
+  if (aMonth && aMonth === bParts[0] && bParts[1]) {
+    return `${a} to ${bParts[1]}`;
+  }
+  return `${a} to ${b}`;
+}
+
+/**
+ * Formats a USD dollar figure with two decimals.
+ *
+ * @param {number} amount
+ * @returns {string}
+ */
+export function formatUsd(amount) {
+  if (!Number.isFinite(amount)) return "$0.00";
+  return `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * @typedef {object} OverviewCostsSummary
+ * @property {boolean} available
+ * @property {number} monthlyEquivalent
+ * @property {number} monthlyTotal
+ * @property {number} annualMonthly
+ * @property {string} updated
+ * @property {string} subtitle
+ * @property {Array<{ id: string, service: string, plan: string, cycle: "monthly" | "annual", amount: number, nextCharge: string, soonest: boolean }>} items
+ */
+
+/**
+ * Pure summary of GET /api/ready careerCosts for OV8 Monthly costs card.
+ *
+ * @param {unknown} readyPayload
+ * @returns {OverviewCostsSummary}
+ */
+export function summarizeCareerCosts(readyPayload) {
+  if (typeof readyPayload !== "object" || readyPayload === null) {
+    return {
+      available: false,
+      monthlyEquivalent: 0,
+      monthlyTotal: 0,
+      annualMonthly: 0,
+      updated: "",
+      subtitle: "What your job search tools cost each month.",
+      items: [],
+    };
+  }
+  const cc = /** @type {Record<string, unknown> | undefined} */ (
+    /** @type {Record<string, unknown>} */ (readyPayload).careerCosts
+  );
+  if (typeof cc !== "object" || cc === null || !Array.isArray(cc.items)) {
+    return {
+      available: false,
+      monthlyEquivalent: 0,
+      monthlyTotal: 0,
+      annualMonthly: 0,
+      updated: "",
+      subtitle: "What your job search tools cost each month.",
+      items: [],
+    };
+  }
+  const items = cc.items
+    .filter((x) => typeof x === "object" && x !== null)
+    .map((raw) => {
+      const it = /** @type {Record<string, unknown>} */ (raw);
+      return {
+        id: typeof it.id === "string" ? it.id : "",
+        service: typeof it.service === "string" ? it.service : "Tool",
+        plan: typeof it.plan === "string" ? it.plan : "",
+        cycle: /** @type {"monthly" | "annual"} */ (it.cycle === "annual" ? "annual" : "monthly"),
+        amount: typeof it.amount === "number" && Number.isFinite(it.amount) ? it.amount : 0,
+        nextCharge: typeof it.nextCharge === "string" ? it.nextCharge : "",
+        soonest: Boolean(it.soonest),
+      };
+    });
+
+  const monthlyEquivalent =
+    typeof cc.monthlyEquivalent === "number" && Number.isFinite(cc.monthlyEquivalent)
+      ? cc.monthlyEquivalent
+      : 0;
+  const monthlyTotal =
+    typeof cc.monthlyTotal === "number" && Number.isFinite(cc.monthlyTotal) ? cc.monthlyTotal : 0;
+  const annualMonthly =
+    typeof cc.annualMonthly === "number" && Number.isFinite(cc.annualMonthly)
+      ? cc.annualMonthly
+      : 0;
+  const updated = typeof cc.updated === "string" ? cc.updated : "";
+
+  const soonest =
+    typeof cc.soonest === "object" && cc.soonest !== null
+      ? /** @type {Record<string, unknown>} */ (cc.soonest)
+      : null;
+  let subtitle = "What your job search tools cost each month.";
+  if (soonest && typeof soonest.service === "string" && typeof soonest.nextCharge === "string") {
+    const dayLabel = formatShortDay(soonest.nextCharge) || soonest.nextCharge;
+    subtitle = `Next charge: ${soonest.service} on ${dayLabel}.`;
+  } else if (items.length > 0) {
+    subtitle = "Active job search tools and subscriptions.";
+  }
+
+  return {
+    available: true,
+    monthlyEquivalent,
+    monthlyTotal,
+    annualMonthly,
+    updated,
+    subtitle,
+    items,
+  };
+}
+
+/**
+ * @typedef {object} OverviewResumeBlock
+ * @property {string} type
+ * @property {number} [level]
+ * @property {string} [text]
+ * @property {boolean} [ordered]
+ * @property {string[]} [items]
+ * @property {string[]} [headers]
+ * @property {string[][]} [rows]
+ *
+ * @typedef {object} OverviewResumeSummary
+ * @property {boolean} available
+ * @property {boolean} present
+ * @property {boolean} readable
+ * @property {string | null} readError
+ * @property {number} sectionCount
+ * @property {number} wordCount
+ * @property {number} certCount
+ * @property {string | null} updatedAt
+ * @property {string[]} headings
+ * @property {OverviewResumeBlock[]} blocks
+ */
+
+/**
+ * Pure summary of GET /api/profile cv document for OV9 Master resume card.
+ *
+ * @param {unknown} profilePayload
+ * @returns {OverviewResumeSummary}
+ */
+export function summarizeMasterResume(profilePayload) {
+  if (typeof profilePayload !== "object" || profilePayload === null) {
+    return {
+      available: false,
+      present: false,
+      readable: false,
+      readError: null,
+      sectionCount: 0,
+      wordCount: 0,
+      certCount: 0,
+      updatedAt: null,
+      headings: [],
+      blocks: [],
+    };
+  }
+  const root = /** @type {Record<string, unknown>} */ (profilePayload);
+  const docs =
+    typeof root.documents === "object" && root.documents !== null
+      ? /** @type {Record<string, unknown>} */ (root.documents)
+      : null;
+  const cv = /** @type {Record<string, unknown> | undefined} */ (docs ? docs.cv : root.cv);
+  if (typeof cv !== "object" || cv === null) {
+    return {
+      available: false,
+      present: false,
+      readable: false,
+      readError: null,
+      sectionCount: 0,
+      wordCount: 0,
+      certCount: 0,
+      updatedAt: null,
+      headings: [],
+      blocks: [],
+    };
+  }
+  const present = Boolean(cv.present);
+  const readable = present && Boolean(cv.readable);
+  const readError = typeof cv.error === "string" && cv.error.trim() ? cv.error.trim() : null;
+  const sectionCount =
+    typeof cv.sectionCount === "number" && Number.isInteger(cv.sectionCount) ? cv.sectionCount : 0;
+  const wordCount =
+    typeof cv.wordCount === "number" && Number.isInteger(cv.wordCount) ? cv.wordCount : 0;
+  const updatedAt = typeof cv.updatedAt === "string" ? cv.updatedAt : null;
+  const headings = Array.isArray(cv.headings)
+    ? cv.headings
+        .filter((h) => typeof h === "object" && h !== null && typeof h.text === "string")
+        .map((h) => String(h.text))
+    : [];
+  const blocks = Array.isArray(cv.blocks)
+    ? /** @type {OverviewResumeBlock[]} */ (
+        cv.blocks.filter((b) => typeof b === "object" && b !== null && typeof b.type === "string")
+      )
+    : [];
+
+  let certCount = 0;
+  let inCerts = false;
+  for (const block of blocks) {
+    if (block.type === "heading") {
+      inCerts = /certification/i.test(block.text ?? "");
+      continue;
+    }
+    if (inCerts && block.type === "list" && Array.isArray(block.items)) {
+      certCount += block.items.length;
+    }
+  }
+
+  return {
+    available: true,
+    present,
+    readable,
+    readError,
+    sectionCount,
+    wordCount,
+    certCount,
+    updatedAt,
+    headings,
+    blocks,
+  };
+}
+
+/**
+ * @typedef {object} OverviewToolRow
+ * @property {string} id
+ * @property {string} name
+ * @property {string} purpose
+ * @property {"green" | "yellow" | "red" | "gray"} status
+ * @property {string} reason
+ * @property {string | null} checked
+ * @property {string} note
+ *
+ * @typedef {object} OverviewToolsSummary
+ * @property {boolean} available
+ * @property {boolean} running
+ * @property {string | null} updated
+ * @property {number} nextRefreshMinutes
+ * @property {{ green: number, yellow: number, red: number, gray: number }} counts
+ * @property {OverviewToolRow[]} visibleTools
+ * @property {number} hiddenCount
+ */
+
+/**
+ * Pure summary of GET /api/tools for OV10 Tools summary rows.
+ *
+ * @param {unknown} toolsPayload
+ * @returns {OverviewToolsSummary}
+ */
+export function summarizeToolsForOverview(toolsPayload) {
+  const emptyCounts = { green: 0, yellow: 0, red: 0, gray: 0 };
+  if (typeof toolsPayload !== "object" || toolsPayload === null) {
+    return {
+      available: false,
+      running: false,
+      updated: null,
+      nextRefreshMinutes: 30,
+      counts: emptyCounts,
+      visibleTools: [],
+      hiddenCount: 0,
+    };
+  }
+  const t = /** @type {Record<string, unknown>} */ (toolsPayload);
+  if (!Array.isArray(t.tools)) {
+    return {
+      available: false,
+      running: false,
+      updated: null,
+      nextRefreshMinutes: 30,
+      counts: emptyCounts,
+      visibleTools: [],
+      hiddenCount: 0,
+    };
+  }
+  const rawCounts =
+    typeof t.counts === "object" && t.counts !== null
+      ? /** @type {Record<string, unknown>} */ (t.counts)
+      : {};
+  const counts = {
+    green: typeof rawCounts.green === "number" ? rawCounts.green : 0,
+    yellow: typeof rawCounts.yellow === "number" ? rawCounts.yellow : 0,
+    red: typeof rawCounts.red === "number" ? rawCounts.red : 0,
+    gray: typeof rawCounts.gray === "number" ? rawCounts.gray : 0,
+  };
+  const validStatus = new Set(["green", "yellow", "red", "gray"]);
+  const visibleTools = t.tools
+    .filter(
+      (raw) =>
+        typeof raw === "object" &&
+        raw !== null &&
+        !(/** @type {Record<string, unknown>} */ (raw).hidden),
+    )
+    .map((raw) => {
+      const item = /** @type {Record<string, unknown>} */ (raw);
+      const st =
+        typeof item.status === "string" && validStatus.has(item.status) ? item.status : "gray";
+      return {
+        id: typeof item.id === "string" ? item.id : "",
+        name: typeof item.name === "string" ? item.name : "Tool",
+        purpose: typeof item.purpose === "string" ? item.purpose : "",
+        status: /** @type {"green" | "yellow" | "red" | "gray"} */ (st),
+        reason: typeof item.reason === "string" ? item.reason : "",
+        checked: typeof item.checked === "string" ? item.checked : null,
+        note: typeof item.note === "string" ? item.note : "",
+      };
+    });
+
+  return {
+    available: true,
+    running: Boolean(t.running),
+    updated: typeof t.updated === "string" ? t.updated : null,
+    nextRefreshMinutes:
+      typeof t.nextRefreshMinutes === "number" && t.nextRefreshMinutes > 0
+        ? t.nextRefreshMinutes
+        : 30,
+    counts,
+    visibleTools,
+    hiddenCount: t.tools.length - visibleTools.length,
+  };
+}
+
+/**
+ * Formats an ISO timestamp as a concise relative age ("Just now", "5 min ago", "2 hr ago").
+ *
+ * @param {string | null} iso
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatRelativeChecked(iso, nowMs = Date.now()) {
+  if (!iso) return "Not checked";
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return "Not checked";
+  const hours = Math.max(0, (nowMs - parsed) / 3_600_000);
+  return formatAge(hours) || "Just now";
+}
+
+/**
+ * Merges open Action Queue items (from GET /api/action-queue) ahead of
+ * pipeline next actions (from GET /api/overview) for OV12 Next actions.
+ *
+ * @param {unknown} actionQueuePayload
+ * @param {OverviewNextAction[]} pipelineActions
+ * @param {number} [limit]
+ * @returns {OverviewNextAction[]}
+ */
+export function mergeNextActions(actionQueuePayload, pipelineActions, limit = 8) {
+  /** @type {OverviewNextAction[]} */
+  const merged = [];
+  if (typeof actionQueuePayload === "object" && actionQueuePayload !== null) {
+    const rawItems = /** @type {Record<string, unknown>} */ (actionQueuePayload).items;
+    if (Array.isArray(rawItems)) {
+      for (const raw of rawItems) {
+        if (typeof raw !== "object" || raw === null) continue;
+        const item = /** @type {Record<string, unknown>} */ (raw);
+        if (typeof item.status === "string" && item.status !== "open") continue;
+        const title = typeof item.title === "string" ? item.title.trim() : "";
+        if (!title) continue;
+        const id = typeof item.id === "string" ? `aq-${item.id}` : `aq-${merged.length}`;
+        const added =
+          typeof item.added === "string" && item.added
+            ? formatShortDay(item.added) || item.added
+            : "";
+        const detail =
+          typeof item.detail === "string" && item.detail.trim()
+            ? item.detail.trim()
+            : added
+              ? `Added ${added}`
+              : "Open item in Action Queue";
+        const rawLink = typeof item.link === "string" ? item.link.trim() : "";
+        // Keep in-app hash links and safe https links. Anything else gets an empty href,
+        // and the Overview renders that item as a button that jumps to the Action Queue.
+        let href = "";
+        if (/^#[\w/-]{1,40}$/.test(rawLink)) {
+          href = rawLink;
+        } else if (/^https:\/\//i.test(rawLink)) {
+          try {
+            const parsed = new URL(rawLink);
+            if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+              href = parsed.href;
+            }
+          } catch {
+            href = "";
+          }
+        }
+        const badge = added ? `Added ${added}` : "Action Queue";
+        merged.push({
+          id,
+          kind: "followup",
+          title,
+          detail,
+          badge,
+          tone: "accent",
+          href,
+        });
+        if (merged.length >= limit) break;
+      }
+    }
+  }
+  for (const action of pipelineActions) {
+    if (merged.length >= limit) break;
+    merged.push(action);
+  }
+  return merged;
 }

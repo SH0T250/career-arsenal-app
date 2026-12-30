@@ -178,7 +178,12 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
     routes.push(...actionQueueRoutes(options.actionQueue));
   }
   if (options.applications) {
-    routes.push(...applicationsRoutes(options.applications));
+    const overviewModules: string[] = [];
+    if (options.ready) overviewModules.push("ready");
+    if (options.profile) overviewModules.push("profile");
+    if (options.tools) overviewModules.push("tools");
+    if (options.actionQueue) overviewModules.push("action-queue");
+    routes.push(...applicationsRoutes({ ...options.applications, overviewModules }));
   }
   if (options.interviews) {
     routes.push(...interviewsRoutes(options.interviews));
