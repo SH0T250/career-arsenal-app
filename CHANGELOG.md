@@ -8,6 +8,7 @@ Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Added
 
+- **Demo mode.** `npm run demo` starts the War Room with a fresh throwaway workspace of fictional sample data that fills every page, shows a gold Demo Mode chip in the top bar, and never reads or writes the real workspace. The throwaway workspace is deleted when the demo stops.
 - **Application editing.** Edit an application's status and notes from the detail panel. Changes are written back to the workspace tracker files.
 - **Profile page.** A read-only view of the workspace profile, CV, narrative, and targeting brief files, in four tabs.
 - **Interviews page.** Track interview rounds, outcomes, and follow-ups on a two-week schedule.

@@ -22,6 +22,7 @@ import { profileRoutes, type ProfileRoutesOptions } from "./profile-routes.ts";
 import { documentsRoutes, type DocumentsRoutesOptions } from "./documents-routes.ts";
 import { readyRoutes, type ReadyRoutesOptions } from "./ready-routes.ts";
 import { topbarRoutes, type TopbarRoutesOptions } from "./topbar-routes.ts";
+import { demoModeResponseSchema } from "../demo-mode.ts";
 import { statusResponseSchema, type LiveHub, type StatusResponse } from "./events.ts";
 import { isInsideByIdentity, isMissingError, streamConfinedFile } from "./files.ts";
 import {
@@ -69,6 +70,8 @@ export interface AppRoutesOptions {
   prep?: PrepRoutesOptions;
   ready?: ReadyRoutesOptions;
   topbar?: TopbarRoutesOptions;
+  /** True when the server runs the throwaway demo workspace. */
+  demo?: boolean;
 }
 
 /** The folder that holds the logo, under the repository root. */
@@ -125,7 +128,17 @@ export function appRoutes(repoRoot: string, options: AppRoutesOptions = {}): Rou
     ...(options.desktop?.workspaceId ? { workspaceId: options.desktop.workspaceId } : {}),
   });
 
+  const demoPayload = demoModeResponseSchema.parse({ ok: true, demo: options.demo === true });
+
   const routes: Route[] = [
+    {
+      method: "GET",
+      path: "/api/demo",
+      handler: (_req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        sendJson(res, 200, demoPayload);
+      },
+    },
     {
       method: "GET",
       path: "/api/health",

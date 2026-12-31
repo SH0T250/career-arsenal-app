@@ -5,6 +5,7 @@ import { getMeta, META_GENERATION, syncApplications } from "../src/applications/
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
+import { DEMO_ENV_FLAG, isDemoWorkspace } from "../src/demo-mode.ts";
 import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
 import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
@@ -48,6 +49,16 @@ try {
   config = loadConfig(process.env, repoRoot);
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Could not read the settings.");
+  process.exit(1);
+}
+
+// Demo mode is only honored for a workspace the demo launcher created and marked.
+const demoRequested = process.env[DEMO_ENV_FLAG]?.trim() === "1";
+const demoMode = isDemoWorkspace(process.env, config.dataRoot);
+if (demoRequested && !demoMode) {
+  console.error(
+    "Demo mode refused to start because this workspace was not created by npm run demo. Nothing was changed.",
+  );
   process.exit(1);
 }
 
@@ -379,6 +390,7 @@ const server = await startServer({
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    demo: demoMode,
     desktop: {
       instanceId,
       version: appVersion,
