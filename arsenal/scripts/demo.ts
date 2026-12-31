@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import {
   DEMO_TEMP_PREFIX,
@@ -141,6 +141,7 @@ async function main(): Promise<void> {
   const removeProfile = (): void => {
     if (profileDir && isDemoWorkspaceRoot(profileDir)) removeDemoWorkspace(profileDir);
   };
+  const profileNote = join(dirname(demoRoot), basename(demoRoot) + ".browser-profile");
   const cleanup = (): boolean => {
     let gone = false;
     try {
@@ -150,6 +151,7 @@ async function main(): Promise<void> {
       // Never delete a folder the guard does not recognize as ours.
     }
     removeProfile();
+    rmSync(profileNote, { force: true });
     return gone;
   };
 
@@ -196,6 +198,21 @@ async function main(): Promise<void> {
     env: demoServerEnv(process.env, demoRoot, port),
   });
   state.child = server;
+  // Windows ends the server together with a force-killed launcher, so neither
+  // can clean up. A detached watchdog deletes the throwaway folder once both are gone.
+  if (server.pid) {
+    const watchdog = spawn(
+      process.execPath,
+      [
+        resolve(repoRoot, "arsenal", "scripts", "demo-watchdog.ts"),
+        demoRoot,
+        String(process.pid),
+        String(server.pid),
+      ],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    watchdog.unref();
+  }
 
   server.on("exit", (code) => {
     const gone = cleanup();
@@ -235,6 +252,7 @@ async function main(): Promise<void> {
     try {
       profileDir = mkdtempSync(join(tmpdir(), DEMO_TEMP_PREFIX + "browser-"));
       writeFileSync(join(profileDir, DEMO_WORKSPACE_MARKER), "demo browser profile\n");
+      writeFileSync(profileNote, profileDir + "\n");
       const browserPath = findAppBrowser(process.platform, process.env);
       const spec = buildBrowserLaunchCommand({
         url: url + "/",

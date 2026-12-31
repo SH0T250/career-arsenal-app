@@ -855,12 +855,11 @@
   }
 
   .topbar .brand-name {
-    white-space: nowrap;
     overflow-wrap: normal;
   }
 
   .topbar-left {
-    flex: 0 0 auto;
+    flex: 1 0 auto;
   }
 
   .topbar-ready-pill {
@@ -870,7 +869,9 @@
 
   .profile-switcher {
     flex: 0 1 auto;
+    min-width: 0;
     margin-left: 4px;
+    max-width: calc(100vw - 940px);
   }
 
   .profile-segment {
@@ -881,6 +882,18 @@
 @media (min-width: 1201px) and (max-width: 1399px) {
   #last-scan-link {
     display: none;
+  }
+}
+
+@media (min-width: 1280px) and (max-width: 1399px) {
+  .profile-switcher {
+    max-width: calc(100vw - 1020px);
+  }
+}
+
+@media (min-width: 1400px) {
+  .profile-switcher {
+    max-width: calc(100vw - 1120px);
   }
 }
 

@@ -1010,8 +1010,8 @@ ${rows.join("\n")}
       "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
       `https://jobs.example.com/northwind/sre	${hoursAgoIso(26)}	example-board	Site Reliability Engineer	Northwind Labs	added	Remote`,
       `https://jobs.example.com/paper-lantern/writer	${hoursAgoIso(50)}	example-board	Content Analyst	Paper Lantern Studio	added	Remote`,
-      `https://demo.craigslist.org/cpg/d/site-audit/1001.html	${ago(2)}	craigslist	Weekend commercial site photo audit	Craigslist	added	Metro Area`,
-      `https://demo.craigslist.org/cpg/d/inventory/1002.html	${ago(4)}	craigslist	Inventory count assistant	Craigslist	added	Metro Area`,
+      `https://demo.craigslist.org/cpg/d/site-audit/1001.html	${hoursAgoIso(48)}	craigslist	Weekend commercial site photo audit	Craigslist	added	Metro Area`,
+      `https://demo.craigslist.org/cpg/d/inventory/1002.html	${hoursAgoIso(96)}	craigslist	Inventory count assistant	Craigslist	added	Metro Area`,
     ].join("\n") + "\n",
   );
   writeJson(demoRoot, "data/handoff.json", { scanSchedule: "6:00 AM" });

@@ -105,6 +105,11 @@ const DEFAULT_ENGINE_DIR = resolve(repoRootFromImport(import.meta.url), "engine"
  * changes even when they use different TEMP or TMP folders, without writing lock
  * files into the workspace (or the protected engine/).
  */
+function isInsideDemoRoot(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 async function crossProcessLockDir(dataRoot: string): Promise<string> {
   let keyPath = resolve(dataRoot);
   try {
@@ -116,10 +121,12 @@ async function crossProcessLockDir(dataRoot: string): Promise<string> {
   const key = createHash("sha256").update(keyPath).digest("hex").slice(0, 16);
   // Demo mode keeps its lock files inside the throwaway demo workspace.
   const override = process.env.CAREER_ARSENAL_LOCK_DIR?.trim();
-  const base =
-    process.env.CAREER_ARSENAL_DEMO?.trim() === "1" && override && isAbsolute(override)
-      ? override
-      : join(homedir(), ".arsenal-locks");
+  const demoLock =
+    process.env.CAREER_ARSENAL_DEMO?.trim() === "1" &&
+    override &&
+    isAbsolute(override) &&
+    isInsideDemoRoot(resolve(override), resolve(dataRoot));
+  const base = demoLock && override ? override : join(homedir(), ".arsenal-locks");
   await mkdir(base, { recursive: true });
   return join(base, "arsenal-targeting-" + key + ".lock");
 }

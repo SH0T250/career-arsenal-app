@@ -103,6 +103,7 @@ describe("demo mode safety guard", () => {
   });
 
   it("removes real workspace pointers from the demo server environment", () => {
+    const demoRootForEnv = join(tmpdir(), "career-arsenal-demo-abc");
     const env = demoServerEnv(
       {
         CAREER_OPS_ROOT: "/somewhere/real",
@@ -112,17 +113,17 @@ describe("demo mode safety guard", () => {
         CAREER_ARSENAL_LOCK_DIR: "/somewhere/locks",
         PATH: "/usr/bin",
       },
-      "/tmp/career-arsenal-demo-abc",
+      demoRootForEnv,
       7788,
     );
-    expect(env.CAREER_OPS_ROOT).toBe("/tmp/career-arsenal-demo-abc");
+    expect(env.CAREER_OPS_ROOT).toBe(demoRootForEnv);
     expect(env.CAREER_OPS_DATA_DIR).toBeUndefined();
     expect(env.CAREER_OPS_TRACKER).toBeUndefined();
     expect(env.CAREER_OPS_TRACKER_LOCK).toBeUndefined();
     expect(env.CAREER_ARSENAL_DEMO).toBe("1");
     expect(env.PORT).toBe("7788");
     expect(env.PATH).toBe("/usr/bin");
-    expect(env.CAREER_ARSENAL_LOCK_DIR).toBe("/tmp/career-arsenal-demo-abc/.arsenal-locks");
+    expect(env.CAREER_ARSENAL_LOCK_DIR).toBe(join(demoRootForEnv, ".arsenal-locks"));
   });
 
   it("only treats a marked workspace with the demo flag as the demo", () => {
