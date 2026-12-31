@@ -30,6 +30,7 @@ The second early preview release of Career Arsenal, prepared as the `v0.2.0` Git
 - **Top bar and header controls.** Ready to Send pill with live pending count, header profile switcher (loaded from `config/search-profiles.yml` with an `All` fallback) wired to global search filtering, quiet Outfit-numeral status cluster (Date, Last Scan link, Interviews link, Live status), global SQLite FTS5 workspace search (`GET /api/search`, `/` and `Ctrl/Cmd+K`), and a single 6-accent popover button synced with Settings (`GET /api/topbar`).
 - **Desktop integration.** Cross-platform desktop launcher (`npm run app`, `app:start`, `app:stop`, `app:toggle`, `app:status`, `app:shortcut`) with Chromium app mode, per-user shortcuts, atomic launcher state, loopback graceful shutdown (`POST /api/desktop/shutdown`), health identity (`GET /api/health`), generated icon assets under `arsenal/assets/icons/`, and Windows/macOS/Linux document openers.
 - **Overview parity Part 1.** Welcome header "Welcome back to the War Room" with a reminder line built from real state, a row of four system status lights (Daily Scan, Email Sweep, Ready to Send, Interviews) linking to their pages, a "Needs you now" chip row with a calm all-clear state, and 14-day SVG sparklines on the four KPI cards, all served in the pulse field of GET /api/overview.
+- **Overview parity Part 2.** Pipeline Flow chart by score tier and outcome, eight-week Applications per Week chart, Insights, Monthly Costs, Master Resume, Tools and Connectors, a five-column Pipeline Board, and a Next Actions list.
 - **Search placeholder fix.** The top bar search placeholder is now "Search", and the desktop search box is wider, so the placeholder is never cut off mid-word.
 - **Interviews recurring study blocks.** SQLite-backed recurring weekly study blocks (`013_study_blocks.sql`, `/api/interviews/study-blocks`) displayed as clickable chips on the Interviews two-week calendar with a legend bar (interviews, follow-ups, and study hours), Add/Edit modal with weekday toggles, quick Pause/Resume toggle, and two-step delete.
 
@@ -37,7 +38,7 @@ The second early preview release of Career Arsenal, prepared as the `v0.2.0` Git
 
 - **Top bar spacing.** On desktop widths the top bar adjusts to its content: it tightens spacing, then hides the date and last-scan text, and finally uses two rows when needed. Profile labels keep their full width, and status controls no longer overlap Search.
 - **KPI sparklines.** The four Overview KPI cards now draw line sparklines with a soft area and an end dot instead of dense bar stripes.
-- **README.** Refreshed to describe the current War Room, with a feature table of all 16 pages, an architecture and security section, a command reference, a corrected roadmap, and current screenshots from the fictional `demo/` workspace.
+- **README.** Refreshed to describe the current War Room, with a feature table of all 16 pages, an architecture and security section, a command reference, a corrected roadmap, and current screenshots captured in Demo Mode with `npm run demo`.
 
 ### Security
 

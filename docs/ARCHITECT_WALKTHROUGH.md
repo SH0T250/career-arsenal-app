@@ -1605,9 +1605,10 @@ The README roadmap listed a demo mode as still planned. Someone who wants to see
 
 ## Docs note. v0.2.0 release prep
 
-This pull request prepares the second early preview release, `v0.2.0`. It does not change how the app works. It does not create a tag or publish a GitHub Release (the download page GitHub makes for a tagged version). Publishing happens only after the owner approves it.
+This pull request prepares the second early preview release, `v0.2.0`. Normal startup and app behavior stay the same. It does not create a tag or publish a GitHub Release (the download page GitHub makes for a tagged version). Publishing happens only after the owner approves it.
 
 - **Version.** The root version in `package.json` and both root version entries in `package-lock.json` moved from `0.1.0` to `0.2.0`. Dependencies were not changed.
 - **Changelog.** The `Unreleased` section in `CHANGELOG.md` became `[0.2.0] - 2026-12-31`, and a fresh empty `Unreleased` section was added above it for future changes. The changelog has no compare links to update.
 - **README.** The roadmap now names `v0.2.0` as an early preview, lists Demo Mode as available, and keeps one-line installers, packaged downloads, and more documentation as planned. The Overview description and the three README screenshots were replaced with fresh captures from `npm run demo`, taken at 1440x900 with double pixel density. Every screenshot shows fictional data.
 - **Out of scope.** The social preview image is uploaded separately in the repository settings on GitHub. It is not used by the README, so it is not committed.
+- **Review follow-up.** The changelog now includes the second Overview update (Pipeline Flow, Applications per Week, Insights, and the other dashboard panels), and the README feature table describes the current Overview. The fallback version used only when no app version is available, `DEFAULT_APP_VERSION`, also moved to `0.2.0`. `SECURITY.md` now lists `v0.2.0` alongside `v0.1.0` as a supported version. If publishing happens after 2026-12-31, update the changelog date to the publish date.
