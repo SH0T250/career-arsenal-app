@@ -5,7 +5,7 @@ import { getMeta, META_GENERATION, syncApplications } from "../src/applications/
 import { DatabasePathError, MissingFts5Error } from "../src/db/database.ts";
 import { openWorkspaceDatabase } from "../src/db/workspace.ts";
 import { repoRootFromImport } from "../src/paths.ts";
-import { DEMO_ENV_FLAG, isDemoWorkspace } from "../src/demo-mode.ts";
+import { DEMO_ENV_FLAG, isDemoWorkspace, removeDemoWorkspace } from "../src/demo-mode.ts";
 import { PortInUseError, startServer, systemCode } from "../src/server/app.ts";
 import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
@@ -44,7 +44,7 @@ const shutdownToken = envShutdownToken.success ? envShutdownToken.data : undefin
 delete process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN;
 delete process.env.CAREER_ARSENAL_INSTANCE_ID;
 
-let config;
+let config: ReturnType<typeof loadConfig>;
 try {
   config = loadConfig(process.env, repoRoot);
 } catch (error) {
@@ -527,6 +527,7 @@ const server = await startServer({
 console.log(`Career Arsenal is running at ${server.url}  (Ctrl+C to stop)`);
 
 let stopping = false;
+let launcherGone = false;
 function stop(signal: string): void {
   // The handlers stay on, so a second signal during the drain is ignored instead of killing the process.
   if (stopping) return;
@@ -535,6 +536,7 @@ function stop(signal: string): void {
   server.close().then(
     () => {
       console.log("Stopped.");
+      if (launcherGone) removeDemoWorkspace(config.dataRoot);
       process.exit(0);
     },
     () => {
@@ -546,3 +548,18 @@ function stop(signal: string): void {
 
 process.on("SIGINT", () => stop("SIGINT"));
 process.on("SIGTERM", () => stop("SIGTERM"));
+
+// Demo mode only: the launcher starts this server with an IPC channel. If the
+// launcher goes away (closed terminal or hard kill), the channel disconnects,
+// so stop the server and delete the throwaway demo workspace.
+if (demoMode && typeof process.send === "function") {
+  process.on("disconnect", () => {
+    launcherGone = true;
+    stop("Demo launcher closed");
+    // Safety net if open connections keep the drain from finishing.
+    setTimeout(() => {
+      removeDemoWorkspace(config.dataRoot);
+      process.exit(0);
+    }, 5000).unref();
+  });
+}

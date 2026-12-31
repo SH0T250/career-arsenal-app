@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -9,13 +8,15 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { actionQueueCreateSchema } from "./action-queue/schema.ts";
 import { createActionQueueItem } from "./action-queue/store.ts";
 import { applyAnswerAction } from "./answers/bank.ts";
 import { syncApplications } from "./applications/sync.ts";
 import { databasePath } from "./db/database.ts";
+import { loadTrackerRowsFromDb, syncPackets } from "./documents/mirror.ts";
 import { openWorkspaceDatabase } from "./db/workspace.ts";
 import { interviewCreateSchema } from "./interviews/schema.ts";
 import { addCalendarDays, createInterview, formatLocalDate } from "./interviews/store.ts";
@@ -68,7 +69,7 @@ export class DemoSafetyError extends Error {
 }
 
 function fold(path: string): string {
-  return process.platform === "win32" ? path.toLowerCase() : path;
+  return process.platform === "win32" || process.platform === "darwin" ? path.toLowerCase() : path;
 }
 
 /** Real path when it exists, otherwise the real path of the nearest existing parent plus the rest. */
@@ -92,7 +93,7 @@ export function realish(path: string): string {
 function sameOrInside(child: string, parent: string): boolean {
   const rel = relative(fold(parent), fold(child));
   if (rel === "") return true;
-  return !rel.startsWith("..") && !isAbsolute(rel) && !rel.startsWith(`..${sep}`);
+  return rel !== ".." && !rel.startsWith(`..${sep}`);
 }
 
 function overlaps(a: string, b: string): boolean {
@@ -118,8 +119,12 @@ export function findRealWorkspace(
   repoRoot: string,
 ): RealWorkspaceLocations {
   const engineDir = resolve(repoRoot, "engine");
-  const parsed = envSchema.safeParse(env);
-  const dataRoot = parsed.success ? resolveDataRoot(parsed.data, engineDir, env) : engineDir;
+  // Only the workspace pointers matter here. An invalid PORT must not hide the real root.
+  const roots = {
+    PORT: 7777,
+    ...envSchema.pick({ CAREER_OPS_ROOT: true, CAREER_OPS_DATA_DIR: true }).parse(env),
+  };
+  const dataRoot = resolveDataRoot(roots, engineDir, env);
   let databaseFile: string;
   try {
     databaseFile = databasePath({ dataRoot, engineDir });
@@ -175,13 +180,65 @@ export function assertDemoWorkspaceSafe(
   }
 }
 
-/** True when the server should run as the demo: the flag is set and the data root carries the demo marker. */
-export function isDemoWorkspace(env: NodeJS.ProcessEnv, dataRoot: string): boolean {
-  if (env[DEMO_ENV_FLAG]?.trim() !== "1") return false;
+/**
+ * Checks a data root is a demo workspace the launcher created: directly inside
+ * the OS temp folder, named with the demo prefix, not a link, and carrying the
+ * demo marker as a regular file.
+ */
+export function isDemoWorkspaceRoot(dataRoot: string, tempBase: string = tmpdir()): boolean {
   try {
-    return lstatSync(join(dataRoot, DEMO_WORKSPACE_MARKER)).isFile();
+    if (!lstatSync(join(dataRoot, DEMO_WORKSPACE_MARKER)).isFile()) return false;
+    if (lstatSync(resolve(dataRoot)).isSymbolicLink()) return false;
   } catch {
     return false;
+  }
+  const target = realish(dataRoot);
+  const parent = dirname(target);
+  if (fold(parent) !== fold(realish(tempBase))) return false;
+  return target.slice(parent.length + 1).startsWith(DEMO_TEMP_PREFIX);
+}
+
+/** True when the server should run as the demo: the flag is set and the data root is a marked demo folder. */
+export function isDemoWorkspace(env: NodeJS.ProcessEnv, dataRoot: string): boolean {
+  if (env[DEMO_ENV_FLAG]?.trim() !== "1") return false;
+  return isDemoWorkspaceRoot(dataRoot);
+}
+
+/**
+ * Deletes a demo workspace, but only when it is a marked demo folder in the temp
+ * folder. Used by the launcher on exit and by the demo server when its launcher
+ * goes away. Returns true when the folder is gone.
+ */
+export function removeDemoWorkspace(dataRoot: string): boolean {
+  if (!isDemoWorkspaceRoot(dataRoot)) return !existsSync(dataRoot);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // Retry below.
+    }
+    if (!existsSync(dataRoot)) return true;
+  }
+  return !existsSync(dataRoot);
+}
+
+/** Throws DemoSafetyError when the OS temp folder is inside the real workspace or the repository. */
+export function assertTempBaseSafe(
+  real: RealWorkspaceLocations,
+  tempBase: string = tmpdir(),
+): void {
+  const base = realish(tempBase);
+  const blocked = [
+    realish(real.dataRoot),
+    dirname(realish(real.databaseFile)),
+    ...real.protectedDirs.map((dir) => realish(dir)),
+  ];
+  for (const dir of blocked) {
+    if (sameOrInside(base, dir)) {
+      throw new DemoSafetyError(
+        "Demo mode stopped because the temporary folder is inside your real workspace or this repository. Nothing was changed.",
+      );
+    }
   }
 }
 
@@ -192,7 +249,11 @@ export function demoServerEnv(
   port: number,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
-  for (const key of WORKSPACE_ENV_KEYS) delete env[key];
+  const drop = new Set<string>([...WORKSPACE_ENV_KEYS, "CAREER_ARSENAL_DEMO", "PORT"]);
+  for (const key of Object.keys(env)) {
+    const upper = process.platform === "win32" ? key.toUpperCase() : key;
+    if (drop.has(upper)) delete env[key];
+  }
   delete env.CAREER_ARSENAL_SHUTDOWN_TOKEN;
   delete env.CAREER_ARSENAL_INSTANCE_ID;
   env.CAREER_OPS_ROOT = demoRoot;
@@ -403,7 +464,7 @@ const APPLICATIONS: readonly DemoApplication[] = [
     via: "Referral",
     role: "Site Reliability Engineer",
     score: "4.6/5",
-    status: "Applied",
+    status: "Interview",
     notes: "Referred by a former teammate.",
   },
   {
@@ -556,7 +617,38 @@ function writeJson(root: string, rel: string, value: unknown): void {
   writeRel(root, rel, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-const DEMO_PDF = "%PDF-1.4\n% Fictional demo file for Career Arsenal demo mode.\n";
+const DEMO_SOURCE_FILES = [
+  "README.md",
+  "cv.md",
+  "modes/_profile.md",
+  "modes/_brief.md",
+  "config/profile.yml",
+  "portals.yml",
+] as const;
+
+/** A small but valid one-page PDF with a line of fictional text, so previews open. */
+export function demoPdf(label: string): string {
+  const safe = label.replace(/[^\x20-\x7e]/g, "").replace(/[\\()]/g, " ");
+  const stream = `BT /F1 16 Tf 72 720 Td (${safe}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(out));
+    out += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(out);
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) out += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return out;
+}
 
 export interface SeedDemoWorkspaceOptions {
   repoRoot: string;
@@ -582,10 +674,27 @@ export async function seedDemoWorkspace(
   const today = formatLocalDate(now);
   const day = (offset: number): string => addCalendarDays(today, offset);
   const ago = (days: number): string => addCalendarDays(today, -days);
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+  const logHeader = (daysAgo: number): string => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 6, 0, 0);
+    return `===== ${weekdays[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()} 06:00 =====`;
+  };
   const engineDir = resolve(options.repoRoot, "engine");
   const demoSource = resolve(options.repoRoot, "demo");
 
-  if (existsSync(demoSource)) cpSync(demoSource, demoRoot, { recursive: true });
+  // Reuse the tracked fictional demo files, but only a fixed list of regular
+  // files, so ignored files, databases, or links in demo/ are never copied.
+  for (const rel of DEMO_SOURCE_FILES) {
+    const src = join(demoSource, ...rel.split("/"));
+    try {
+      if (!lstatSync(src).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const dest = join(demoRoot, ...rel.split("/"));
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, readFileSync(src));
+  }
   mkdirSync(join(demoRoot, "data"), { recursive: true });
 
   const scanHeader = scanRunsHeaderFromSource(readFileSync(join(engineDir, "scan.mjs"), "utf8"));
@@ -771,21 +880,29 @@ Fictional job description for the demo.
     const companySlug = slug(app.company);
     const cvName = `cv-${pad3(app.num)}-${companySlug}.pdf`;
     const coverName = `${companySlug}-cover-${pad3(app.num)}.pdf`;
-    writeRel(demoRoot, `output/${cvName}`, DEMO_PDF);
-    writeRel(demoRoot, `output/${coverName}`, DEMO_PDF);
+    writeRel(
+      demoRoot,
+      `output/${cvName}`,
+      demoPdf(`Tailored resume for ${app.role} at ${app.company} (fictional demo)`),
+    );
+    writeRel(
+      demoRoot,
+      `output/${coverName}`,
+      demoPdf(`Cover letter for ${app.role} at ${app.company} (fictional demo)`),
+    );
     pdfIndex.push(`${app.num}	${cvName}	${coverName}`);
     const folder = evaluatedOnly
       ? `packets/Not Yet Applied/${app.company}`
       : `packets/${app.company}`;
-    writeRel(demoRoot, `${folder}/${cvName}`, DEMO_PDF);
-    writeRel(demoRoot, `${folder}/${coverName}`, DEMO_PDF);
     writeRel(
       demoRoot,
-      `${folder}/${reportName}`,
-      `# ${app.company}, ${app.role}
-
-Fictional report.
-`,
+      `${folder}/${cvName}`,
+      demoPdf(`Tailored resume for ${app.role} at ${app.company} (fictional demo)`),
+    );
+    writeRel(
+      demoRoot,
+      `${folder}/${coverName}`,
+      demoPdf(`Cover letter for ${app.role} at ${app.company} (fictional demo)`),
     );
   }
   writeRel(
@@ -814,7 +931,12 @@ ${rows.join("\n")}
   writeRel(
     demoRoot,
     "interview-prep/paper-lantern-studio-product-analyst.md",
-    "# Interview Prep, Paper Lantern Studio\n\nFictional prep notes for the demo.\n",
+    "# Interview Prep: Paper Lantern Studio, Product Analyst\n\nFictional prep notes for the demo.\n",
+  );
+  writeRel(
+    demoRoot,
+    "interview-prep/northwind-labs-platform-engineer.md",
+    "# Interview Prep: Northwind Labs, Platform Engineer\n\nFictional prep notes for the demo.\n",
   );
 
   writeRel(
@@ -841,7 +963,10 @@ ${rows.join("\n")}
     added: number,
     errors: number,
   ): string => {
-    const stamp = `${ago(daysAgo)}T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const at = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+    if (daysAgo > 0) at.setHours(hour, 0, 0, 0);
+    else at.setTime(now.getTime() - 2 * 60 * 60 * 1000);
+    const stamp = at.toISOString();
     const known: Record<string, string> = {
       timestamp: stamp,
       status: "completed",
@@ -867,7 +992,7 @@ ${rows.join("\n")}
       scanRow(3, 12, 117, 14, 0),
       scanRow(2, 12, 101, 10, 1),
       scanRow(1, 12, 109, 11, 0),
-      scanRow(0, Math.max(now.getUTCHours() - 2, 0), 113, 13, 0),
+      scanRow(0, 0, 113, 13, 0),
     ].join("\n") + "\n",
   );
   writeRel(
@@ -898,10 +1023,10 @@ ${rows.join("\n")}
     demoRoot,
     "data/scheduled-scan.log",
     [
-      `===== Scan ${ago(1)} 06:00 =====`,
+      logHeader(1),
       "Scanning 12 companies and 3 boards...",
       "Added 11 new postings.",
-      `===== Scan ${ago(0)} 06:00 =====`,
+      logHeader(0),
       "Scanning 12 companies and 3 boards...",
       "  * Tidewater Logistics (rate limited at page 2)",
       "Added 13 new postings.",
@@ -1502,8 +1627,11 @@ ${rows.join("\n")}
     const prepApp = appFor(1);
     if (prepApp) {
       const prep = createPrepStore({ db, dataRoot: demoRoot, engineDir });
-      await prep.buildPack({ applicationId: prepApp.company ? prepApp.id : prepApp.id });
+      await prep.buildPack({ applicationId: prepApp.id });
     }
+    // Mirror reports and interview prep into the packet folders, the same way
+    // the Documents page Sync folder button does.
+    await syncPackets({ dataRoot: demoRoot, tracker: loadTrackerRowsFromDb(db) });
   } finally {
     workspace.close();
   }

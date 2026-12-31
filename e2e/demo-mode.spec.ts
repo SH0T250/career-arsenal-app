@@ -82,7 +82,8 @@ test("demo mode shows the Demo Mode chip and fills every page, with no CSP viola
     await page.goto(demoUrl + "/#" + entry.id);
     const chip = page.locator("#demo-mode-chip");
     await expect(chip, entry.id).toBeVisible();
-    await expect(chip).toHaveText("Demo Mode");
+    await expect(chip).toContainText("Demo Mode");
+    await expect(chip.locator(".sr-only")).toHaveCount(1);
     await expect(
       page.getByRole("heading", { name: entry.heading }).first(),
       entry.id,
@@ -93,7 +94,7 @@ test("demo mode shows the Demo Mode chip and fills every page, with no CSP viola
 
   await page.goto(demoUrl + "/prep?id=1");
   await expect(page.locator("#demo-mode-chip")).toBeVisible();
-  await expect(page.locator("#demo-mode-chip")).toHaveText("Demo Mode");
+  await expect(page.locator("#demo-mode-chip")).toContainText("Demo Mode");
   await expect(
     page.getByRole("heading", { name: /Interview prep pack: Northwind Labs/ }),
   ).toBeVisible();

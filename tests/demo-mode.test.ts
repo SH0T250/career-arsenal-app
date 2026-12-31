@@ -19,7 +19,11 @@ import {
   DEMO_WORKSPACE_MARKER,
   DemoSafetyError,
   assertDemoWorkspaceSafe,
+  assertTempBaseSafe,
   demoModeResponseSchema,
+  demoPdf,
+  isDemoWorkspaceRoot,
+  removeDemoWorkspace,
   demoServerEnv,
   findRealWorkspace,
   isDemoWorkspace,
@@ -125,6 +129,37 @@ describe("demo mode safety guard", () => {
     writeFileSync(join(dir, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
     expect(isDemoWorkspace({}, dir)).toBe(false);
     expect(isDemoWorkspace({ CAREER_ARSENAL_DEMO: "1" }, dir)).toBe(true);
+  });
+
+  it("does not treat a marked folder outside the temp folder as a demo workspace", () => {
+    const outside = tempDir("arsenal-real-workspace-");
+    writeFileSync(join(outside, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    expect(isDemoWorkspace({ CAREER_ARSENAL_DEMO: "1" }, outside)).toBe(false);
+    expect(removeDemoWorkspace(outside)).toBe(false);
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  it("deletes a marked demo folder and refuses to delete anything else", () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    expect(isDemoWorkspaceRoot(dir)).toBe(true);
+    expect(removeDemoWorkspace(dir)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("refuses a temp folder that sits inside the real workspace", () => {
+    const realRoot = tempDir("arsenal-real-workspace-");
+    const inside = join(realRoot, "tmp");
+    mkdirSync(inside);
+    const real = findRealWorkspace({ CAREER_OPS_ROOT: realRoot }, repoRoot);
+    expect(() => assertTempBaseSafe(real, inside)).toThrow(DemoSafetyError);
+    expect(() => assertTempBaseSafe(real, tmpdir())).not.toThrow();
+  });
+
+  it("finds the real workspace even when PORT is invalid", () => {
+    const realRoot = tempDir("arsenal-real-workspace-");
+    const real = findRealWorkspace({ CAREER_OPS_ROOT: realRoot, PORT: "not-a-port" }, repoRoot);
+    expect(real.dataRoot).toBe(realRoot);
   });
 
   it("validates the /api/demo response strictly", () => {
@@ -233,6 +268,30 @@ describe("demo mode seeder", () => {
     const scans = readFileSync(join(dir, "data", "scan-runs.tsv"), "utf8");
     expect(scans).toContain("2027-03-10T");
     expect(scans).not.toContain("2026-12-02");
+  });
+
+  it("writes valid demo PDFs, parseable scan log headers, and no duplicate reports", async () => {
+    const dir = await seed();
+    const pdf = demoPdf("Tailored resume (fictional demo)");
+    expect(pdf.startsWith("%PDF-1.4")).toBe(true);
+    expect(pdf.trimEnd().endsWith("%%EOF")).toBe(true);
+    const reports = readdirSync(join(dir, "reports")).filter((name) => name.startsWith("001-"));
+    expect(reports).toHaveLength(1);
+    const log = readFileSync(join(dir, "data", "scheduled-scan.log"), "utf8");
+    const headers = log.split("\n").filter((line) => line.startsWith("====="));
+    expect(headers.length).toBeGreaterThanOrEqual(2);
+    for (const header of headers) {
+      expect(header).toMatch(/^===== [A-Za-z]{1,12} (\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+    }
+    const runs = readFileSync(join(dir, "data", "scan-runs.tsv"), "utf8")
+      .trim()
+      .split("\n");
+    const columns = (runs[0] ?? "").split("\t");
+    const stampIndex = columns.indexOf("timestamp");
+    for (const row of runs.slice(1)) {
+      const stamp = new Date((row.split("\t")[stampIndex] ?? "").toString()).getTime();
+      expect(stamp).toBeLessThanOrEqual(now.getTime());
+    }
   });
 
   it("uses only fictional people and example domains", async () => {

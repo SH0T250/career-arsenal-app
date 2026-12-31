@@ -1,15 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
   DEMO_TEMP_PREFIX,
+  DEMO_WORKSPACE_MARKER,
   DemoSafetyError,
   assertDemoWorkspaceSafe,
+  assertTempBaseSafe,
   demoServerEnv,
   findRealWorkspace,
+  isDemoWorkspaceRoot,
+  removeDemoWorkspace,
   seedDemoWorkspace,
 } from "../src/demo-mode.ts";
 import {
@@ -24,11 +28,14 @@ import { repoRootFromImport } from "../src/paths.ts";
  * fills it with fictional sample data, starts the server on 127.0.0.1, prints
  * the URL, and opens it in the browser. The throwaway folder is deleted when
  * the demo stops. The real workspace is never read for data or written.
+ *
+ * The server is started with an IPC channel. If this launcher is killed without
+ * a chance to clean up, the channel closes, the server notices, stops, and
+ * deletes the throwaway folder itself.
  */
 
 const DEFAULT_DEMO_PORT = 7788;
 const PORT_ATTEMPTS = 20;
-const STALE_MS = 24 * 60 * 60 * 1000;
 
 const repoRoot = repoRootFromImport(import.meta.url);
 
@@ -72,7 +79,7 @@ async function pickPort(preferred: number | undefined): Promise<number> {
   const start = preferred ?? DEFAULT_DEMO_PORT;
   for (let i = 0; i < PORT_ATTEMPTS; i += 1) {
     const port = start + i;
-    if (port > 65535 || port === 80) continue;
+    if (port > 65535) continue;
     if (await portFree(port)) return port;
   }
   throw new Error(
@@ -80,35 +87,23 @@ async function pickPort(preferred: number | undefined): Promise<number> {
   );
 }
 
-/** Removes demo folders left behind by a demo that was force-killed more than a day ago. */
-function sweepStaleDemoDirs(real: ReturnType<typeof findRealWorkspace>): void {
-  const base = tmpdir();
-  const cutoff = Date.now() - STALE_MS;
-  let names: string[];
-  try {
-    names = readdirSync(base);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!name.startsWith(DEMO_TEMP_PREFIX)) continue;
-    const full = join(base, name);
-    try {
-      if (statSync(full).mtimeMs >= cutoff) continue;
-      assertDemoWorkspaceSafe(full, real);
-      rmSync(full, { recursive: true, force: true });
-    } catch {
-      // Busy, linked, or not ours: leave it alone.
-    }
-  }
-}
-
-async function waitForHealth(url: string, child: ChildProcess): Promise<boolean> {
+/** Waits until the demo server answers /api/demo with demo: true, so the port belongs to this demo. */
+async function waitForDemo(url: string, child: ChildProcess): Promise<boolean> {
   for (let i = 0; i < 120; i += 1) {
     if (child.exitCode !== null) return false;
     try {
-      const res = await fetch(url + "/api/health");
-      if (res.ok) return true;
+      const res = await fetch(url + "/api/demo");
+      if (res.ok) {
+        const body: unknown = await res.json();
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          (body as Record<string, unknown>).ok === true &&
+          (body as Record<string, unknown>).demo === true
+        ) {
+          return true;
+        }
+      }
     } catch {
       // Not listening yet.
     }
@@ -126,18 +121,52 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const real = findRealWorkspace(process.env, repoRoot);
-  sweepStaleDemoDirs(real);
+  let real: ReturnType<typeof findRealWorkspace>;
+  try {
+    real = findRealWorkspace(process.env, repoRoot);
+    assertTempBaseSafe(real);
+  } catch (error) {
+    console.error(
+      error instanceof DemoSafetyError
+        ? error.message
+        : "Demo mode stopped because it could not confirm where your real workspace is. Nothing was changed.",
+    );
+    process.exit(1);
+  }
 
   const demoRoot = mkdtempSync(join(tmpdir(), DEMO_TEMP_PREFIX));
-  const cleanup = (): void => {
+  // The browser profile lives beside the workspace, not inside it, so an open
+  // browser window cannot keep the workspace folder from being deleted.
+  let profileDir: string | undefined;
+  const removeProfile = (): void => {
+    if (profileDir && isDemoWorkspaceRoot(profileDir)) removeDemoWorkspace(profileDir);
+  };
+  const cleanup = (): boolean => {
+    let gone = false;
     try {
       assertDemoWorkspaceSafe(demoRoot, real);
-      rmSync(demoRoot, { recursive: true, force: true });
+      gone = removeDemoWorkspace(demoRoot);
     } catch {
       // Never delete a folder the guard does not recognize as ours.
     }
+    removeProfile();
+    return gone;
   };
+
+  const state: { child: ChildProcess | undefined } = { child: undefined };
+  let stopping = false;
+  const stop = (signal: NodeJS.Signals): void => {
+    if (stopping) return;
+    stopping = true;
+    if (state.child && state.child.exitCode === null) state.child.kill(signal);
+    else if (!state.child) {
+      cleanup();
+      process.exit(0);
+    }
+  };
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("SIGHUP", () => stop("SIGTERM"));
 
   try {
     assertDemoWorkspaceSafe(demoRoot, real);
@@ -162,34 +191,35 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const child = spawn(process.execPath, [resolve(repoRoot, "arsenal", "scripts", "serve.ts")], {
-    stdio: "inherit",
+  const server = spawn(process.execPath, [resolve(repoRoot, "arsenal", "scripts", "serve.ts")], {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
     env: demoServerEnv(process.env, demoRoot, port),
   });
+  state.child = server;
 
-  let stopping = false;
-  const stop = (signal: NodeJS.Signals): void => {
-    if (stopping) return;
-    stopping = true;
-    if (child.exitCode === null) child.kill(signal);
-  };
-  process.on("SIGINT", () => stop("SIGINT"));
-  process.on("SIGTERM", () => stop("SIGTERM"));
-
-  child.on("exit", (code) => {
-    cleanup();
-    console.log("Demo stopped. The throwaway demo workspace was deleted.");
+  server.on("exit", (code) => {
+    const gone = cleanup();
+    console.log(
+      gone
+        ? "Demo stopped. The throwaway demo workspace was deleted."
+        : "Demo stopped. The throwaway demo workspace could not be deleted yet: " + demoRoot,
+    );
     process.exit(stopping ? 0 : (code ?? 1));
   });
-  child.on("error", () => {
+  server.on("error", () => {
     cleanup();
     console.error("Could not start the demo server.");
     process.exit(1);
   });
 
   const url = "http://127.0.0.1:" + String(port);
-  const ready = await waitForHealth(url, child);
-  if (!ready) return;
+  const ready = await waitForDemo(url, server);
+  if (!ready) {
+    console.error("The demo server did not start in time. Stopping.");
+    stopping = true;
+    if (server.exitCode === null) server.kill("SIGTERM");
+    return;
+  }
   console.log("");
   console.log("Demo mode is ready at " + url);
   console.log("Everything you see is fictional sample data. Your real workspace is not used.");
@@ -203,10 +233,12 @@ async function main(): Promise<void> {
     (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
   if (!skipOpen) {
     try {
+      profileDir = mkdtempSync(join(tmpdir(), DEMO_TEMP_PREFIX + "browser-"));
+      writeFileSync(join(profileDir, DEMO_WORKSPACE_MARKER), "demo browser profile\n");
       const browserPath = findAppBrowser(process.platform, process.env);
       const spec = buildBrowserLaunchCommand({
         url: url + "/",
-        profileDir: join(demoRoot, ".browser-profile"),
+        profileDir,
         platform: process.platform,
         browserPath,
       });
