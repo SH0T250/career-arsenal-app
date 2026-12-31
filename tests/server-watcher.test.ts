@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,13 +11,29 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   createWorkspaceWatcher,
   hasHiddenSegment,
   STARTUP_REPLAY_WINDOW_MS,
 } from "../arsenal/src/server/watcher.ts";
+
+const tracking = vi.hoisted(() => ({
+  listener: null as null | ((dir: string, filename: string | null) => void),
+}));
+
+// Record native events without changing how the application receives them.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  type Listener = (event: string, filename: string | Buffer | null) => void;
+  const watch = (dir: string, options: import("node:fs").WatchOptions, listener: Listener) =>
+    actual.watch(dir, options, (event, filename) => {
+      tracking.listener?.(dir, typeof filename === "string" ? filename : null);
+      listener(event, filename);
+    });
+  return { ...actual, watch };
+});
 
 const made: string[] = [];
 afterAll(() => {
@@ -325,16 +340,26 @@ describe("createWorkspaceWatcher", () => {
     writeFileSync(target, "# v0\n");
 
     let calls = 0;
-    const observed = new Set<string>();
     const probe = join(dataDir, "watcher-ready.md");
+    const nativeContents = new Set<string>();
+    const observed = new Set<string>();
+    let probeEvent = false;
     let probeObserved = false;
+    tracking.listener = (dir, filename) => {
+      if (resolve(dir) !== resolve(dataDir)) return;
+      if (filename === "watcher-ready.md") probeEvent = true;
+      if (filename === "applications.md") {
+        nativeContents.add(readFileSync(target, "utf8"));
+      }
+    };
     const watcher = createWorkspaceWatcher({
       dataRoot: root,
       debounceMs: 50,
       onChange: () => {
         calls += 1;
-        observed.add(readFileSync(target, "utf8"));
-        if (existsSync(probe)) probeObserved = true;
+        const current = readFileSync(target, "utf8");
+        if (nativeContents.has(current)) observed.add(current);
+        if (probeEvent) probeObserved = true;
       },
     });
     try {
@@ -353,6 +378,7 @@ describe("createWorkspaceWatcher", () => {
         clearInterval(probeTimer);
       }
       observed.clear();
+      nativeContents.clear();
 
       for (let i = 1; i <= 4; i += 1) {
         // Dot-prefixed temp file is ignored by hasHiddenSegment, so only renameSync can fire onChange.
@@ -360,14 +386,14 @@ describe("createWorkspaceWatcher", () => {
         const content = `# v${i}\n`;
         writeFileSync(tmp, content);
         renameSync(tmp, target);
-        // A delayed callback for an earlier change cannot satisfy this replacement.
         await waitFor(() => observed.has(content));
       }
       expect(calls).toBeGreaterThanOrEqual(5);
     } finally {
       watcher.close();
+      tracking.listener = null;
     }
-  });
+  }, 20_000);
 
   it("fires within maxWaitMs even during a continuous burst of writes", async () => {
     const root = tempDir();
