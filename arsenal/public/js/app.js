@@ -8,6 +8,7 @@
  */
 
 import { mountActionQueue } from "./action-queue.js";
+import { showDemoModeChip } from "./demo-mode.js";
 import { mountEditMode } from "./edit-mode.js";
 import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
@@ -645,3 +646,5 @@ window.addEventListener("popstate", () => {
 window.addEventListener("hashchange", route);
 route();
 void refreshAnswersBadge();
+
+void showDemoModeChip(document);

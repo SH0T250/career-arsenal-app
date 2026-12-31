@@ -11,6 +11,7 @@ import {
   isValidOverviewResponse,
   relativeDay,
   sparklineBars,
+  sparklineLine,
   sparklineSummary,
 } from "../arsenal/public/js/overview-model.js";
 import { repoRootFromImport } from "../arsenal/src/paths.ts";
@@ -289,5 +290,44 @@ describe("overview round 3 labels", () => {
     expect(buildStatusLights(p).find((light) => light.key === "scan")?.detail).toBe(
       "Check the scan time",
     );
+  });
+});
+
+describe("line sparkline geometry", () => {
+  it("spaces long series evenly across the fixed viewBox", () => {
+    for (const n of [8, 14, 30, 90]) {
+      const series = Array.from({ length: n }, (_, i) => (i * 7) % 5);
+      const geo = sparklineLine(series);
+      expect(geo.points).toHaveLength(n);
+      expect(geo.points[0]?.x).toBe(3);
+      expect(geo.points[n - 1]?.x).toBe(81);
+      const gaps = geo.points.slice(1).map((p, i) => p.x - (geo.points[i]?.x ?? 0));
+      for (const gap of gaps) expect(gap).toBeGreaterThan(0);
+      expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThan(0.02);
+      for (const p of geo.points) {
+        expect(p.y).toBeGreaterThanOrEqual(3);
+        expect(p.y).toBeLessThanOrEqual(21);
+      }
+      expect(geo.line.split(" ")).toHaveLength(n);
+    }
+  });
+
+  it("puts the peak at the top and zero on the baseline", () => {
+    const geo = sparklineLine([0, 2, 4]);
+    expect(geo.max).toBe(4);
+    expect(geo.points[2]?.y).toBe(3);
+    expect(geo.points[0]?.y).toBe(21);
+    expect(geo.last).toEqual({ x: 81, y: 3 });
+    expect(geo.area.startsWith("3,24 ")).toBe(true);
+  });
+
+  it("draws flat and empty series as a quiet baseline", () => {
+    const zero = sparklineLine(Array(14).fill(0));
+    expect(zero.flat).toBe(true);
+    expect(zero.points.every((p) => p.y === 21)).toBe(true);
+    expect(sparklineLine([]).points).toHaveLength(14);
+    const single = sparklineLine([3]);
+    expect(single.points[0]?.x).toBe(42);
+    expect(single.area).toBe("");
   });
 });

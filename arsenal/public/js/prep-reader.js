@@ -1,4 +1,5 @@
 // @ts-check
+import { showDemoModeChip } from "./demo-mode.js";
 import {
   formatChecklistProgress,
   formatPrepTimestamp,
@@ -655,3 +656,5 @@ async function init() {
 }
 
 void init();
+
+void showDemoModeChip(document);

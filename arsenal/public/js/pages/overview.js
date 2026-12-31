@@ -27,7 +27,7 @@ import {
   formatWeekRange,
   isValidOverviewResponse,
   mergeNextActions,
-  sparklineBars,
+  sparklineLine,
   sparklineSummary,
   summarizeCareerCosts,
   summarizeMasterResume,
@@ -243,7 +243,7 @@ function buildNeedsYou(doc, pulse) {
  * @returns {SVGSVGElement}
  */
 function buildSparkline(doc, series, subject, windowText, testId) {
-  const geo = sparklineBars(series);
+  const geo = sparklineLine(series);
   const svg = doc.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", geo.flat ? "ov-spark is-flat" : "ov-spark");
   svg.setAttribute("viewBox", "0 0 " + geo.width + " " + geo.height);
@@ -253,15 +253,23 @@ function buildSparkline(doc, series, subject, windowText, testId) {
   svg.setAttribute("aria-label", sparklineSummary(subject, series, windowText));
   svg.setAttribute("focusable", "false");
   svg.setAttribute("data-testid", testId);
-  for (const bar of geo.bars) {
-    const rect = doc.createElementNS(SVG_NS, "rect");
-    rect.setAttribute("x", String(bar.x));
-    rect.setAttribute("y", String(bar.y));
-    rect.setAttribute("width", String(bar.width));
-    rect.setAttribute("height", String(bar.height));
-    rect.setAttribute("rx", "1");
-    rect.setAttribute("class", bar.value > 0 ? "ov-spark-bar is-on" : "ov-spark-bar");
-    svg.append(rect);
+  if (geo.area) {
+    const area = doc.createElementNS(SVG_NS, "polygon");
+    area.setAttribute("points", geo.area);
+    area.setAttribute("class", "ov-spark-area");
+    svg.append(area);
+  }
+  const line = doc.createElementNS(SVG_NS, "polyline");
+  line.setAttribute("points", geo.line);
+  line.setAttribute("class", "ov-spark-line");
+  svg.append(line);
+  if (geo.last) {
+    const dot = doc.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", String(geo.last.x));
+    dot.setAttribute("cy", String(geo.last.y));
+    dot.setAttribute("r", "2");
+    dot.setAttribute("class", "ov-spark-dot");
+    svg.append(dot);
   }
   return svg;
 }

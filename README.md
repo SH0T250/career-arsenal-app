@@ -66,6 +66,16 @@ npm start
 
 Then open `http://127.0.0.1:8080`. Port 80 is not supported. The War Room server reads these settings from the shell and does not read a `.env` file. [`.env.example`](.env.example) lists the setting names.
 
+### Try the demo
+
+To explore every page with realistic sample data, run one command:
+
+```bash
+npm run demo
+```
+
+Demo mode creates a fresh, throwaway workspace in your temporary folder, fills it with a fictional job search (applications across every stage, interviews, follow-ups, job leads, Ready to Send packets, documents, answers, email sweep and scan history, and an interview prep pack), starts the War Room on `127.0.0.1`, and opens it in your browser. A gold **Demo Mode** chip in the top bar shows that the data is sample data. Your real workspace and database are never read for data or changed. If the temporary folder would overlap them, demo mode stops with a clear message instead. Changes you make in the demo stay in the throwaway workspace, and it is deleted when you press Ctrl+C. Run the command again to start clean. Use `--port <number>` to pick a port (the default starts at 7788) and `--no-open` to skip opening the browser.
+
 ### Open it like an app
 
 Launch the War Room in a dedicated app window (Chrome, Edge, Brave, or Chromium in app mode, or your default browser) and manage the background server with these commands:
@@ -218,7 +228,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. Every page in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls have shipped. Still planned: one-line installers, packaged downloads, a demo mode, and more documentation. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+Career Arsenal is built one small pull request at a time. Every page in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls have shipped. Demo mode has shipped: `npm run demo` opens the War Room with fictional sample data. Still planned: one-line installers, packaged downloads, and more documentation. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 

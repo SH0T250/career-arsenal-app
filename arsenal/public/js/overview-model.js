@@ -791,6 +791,47 @@ export function sparklineBars(series, options = {}) {
 }
 
 /**
+ * Geometry for a line sparkline drawn as an SVG polyline with a soft area
+ * underneath. Works for any series length: points are spaced evenly across a
+ * fixed viewBox, so long series never turn into dense barcode stripes.
+ *
+ * @param {readonly number[]} series
+ * @param {{ width?: number, height?: number, pad?: number }} [options]
+ * @returns {{ width: number, height: number, flat: boolean, max: number, line: string, area: string, last: { x: number, y: number } | null, points: { x: number, y: number, value: number }[] }}
+ */
+export function sparklineLine(series, options = {}) {
+  const width = options.width ?? 84;
+  const height = options.height ?? 24;
+  const pad = options.pad ?? 3;
+  const values = series.length > 0 ? series : Array.from({ length: 14 }, () => 0);
+  const n = values.length;
+  const max = values.reduce((m, v) => (v > m ? v : m), 0);
+  const min = values.reduce((m, v) => (v < m ? v : m), max);
+  const top = pad;
+  const bottom = height - pad;
+  const round = (/** @type {number} */ v) => Math.round(v * 100) / 100;
+  const points = values.map((value, i) => {
+    const x = n === 1 ? width / 2 : pad + (i * (width - pad * 2)) / (n - 1);
+    const y = max === 0 ? bottom : bottom - (value / max) * (bottom - top);
+    return { x: round(x), y: round(y), value };
+  });
+  const line = points.map((p) => `${p.x},${p.y}`).join(" ");
+  const first = points[0];
+  const last = points[points.length - 1] ?? null;
+  const area = first && last && n > 1 ? `${first.x},${height} ${line} ${last.x},${height}` : "";
+  return {
+    width,
+    height,
+    flat: max === min,
+    max,
+    line,
+    area,
+    last: last ? { x: last.x, y: last.y } : null,
+    points,
+  };
+}
+
+/**
  * Screen-reader summary for a sparkline.
  *
  * @param {string} subject

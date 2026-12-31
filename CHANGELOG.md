@@ -8,6 +8,7 @@ Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Added
 
+- **Demo mode.** `npm run demo` starts the War Room with a fresh throwaway workspace of fictional sample data that fills every page, shows a gold Demo Mode chip in the top bar, and never reads or writes the real workspace. The throwaway workspace is deleted when the demo stops.
 - **Application editing.** Edit an application's status and notes from the detail panel. Changes are written back to the workspace tracker files.
 - **Profile page.** A read-only view of the workspace profile, CV, narrative, and targeting brief files, in four tabs.
 - **Interviews page.** Track interview rounds, outcomes, and follow-ups on a two-week schedule.
@@ -32,6 +33,8 @@ Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Changed
 
+- **Top bar spacing.** On desktop widths the top bar adjusts to its content: it tightens spacing, then hides the date and last-scan text, and finally uses two rows when needed. Profile labels keep their full width, and status controls no longer overlap Search.
+- **KPI sparklines.** The four Overview KPI cards now draw line sparklines with a soft area and an end dot instead of dense bar stripes.
 - **README.** Refreshed to describe the current War Room, with a feature table of all 16 pages, an architecture and security section, a command reference, a corrected roadmap, and current screenshots from the fictional `demo/` workspace.
 
 ### Security

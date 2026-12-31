@@ -23,6 +23,7 @@
     "test:e2e": "playwright test",
     "guard": "node arsenal/scripts/guard.ts",
     "seed": "node arsenal/scripts/seed-demo.ts",
+    "demo": "node arsenal/scripts/demo.ts",
     "answers": "node arsenal/scripts/answers.ts",
     "learn": "node arsenal/scripts/learn.ts",
     "websites:import": "node arsenal/scripts/websites-import.ts",
