@@ -763,4 +763,70 @@ test.describe("War Room Action Queue strip", () => {
       await harness.close();
     }
   });
+
+  test("moves focus to Show all when the strip collapses while the Completed summary is focused and a save is pending", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedActionQueueServer();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      for (const title of ["First completed item", "Second completed item"]) {
+        createActionQueueItem(
+          harness.wsDb.db,
+          actionQueueCreateSchema.parse({ title, addedDate: "2026-12-18", by: "Ops" }),
+        );
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(harness.baseUrl + "/#overview", { waitUntil: "networkidle" });
+      await expect(page.locator("#aq-count")).toHaveText("2");
+
+      await page.locator("[data-aq-done]").first().click();
+      await expect(page.locator("#aq-done summary")).toBeVisible();
+      await expect(page.locator("#aq-count")).toHaveText("1");
+      await page.reload({ waitUntil: "networkidle" });
+      await expect(page.locator("#aq-count")).toHaveText("1");
+
+      let seen: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        seen = resolve;
+      });
+      await page.route("**/api/action-queue/check", async (route) => {
+        seen();
+        await held;
+        await route.continue();
+      });
+      await page.locator("[data-aq-done]").first().click();
+      await started;
+
+      const summary = page.locator("#aq-done summary");
+      await summary.focus();
+      await expect(summary).toBeFocused();
+      await page.setViewportSize({ width: 800, height: 900 });
+      const toggle = page.locator("#aq-toggle");
+      await expect(toggle).toHaveText("Show all");
+      await expect(toggle).toBeFocused();
+
+      const saved = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/action-queue/check",
+      );
+      release();
+      await saved;
+      await expect(page.locator("#aq-count")).toHaveText("0");
+      await expect(toggle).toBeFocused();
+
+      // A later refresh keeps focus on Show all.
+      const refreshed = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/action-queue" && r.request().method() === "GET",
+      );
+      await page.locator("#refresh-button").dispatchEvent("click");
+      await (await refreshed).finished();
+      await expect(toggle).toBeFocused();
+    } finally {
+      release();
+      await harness.close();
+    }
+  });
 });
