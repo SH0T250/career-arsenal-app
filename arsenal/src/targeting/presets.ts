@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { engineDirLock } from "../applications/engine.ts";
 import { repoRootFromImport } from "../paths.ts";
@@ -114,7 +114,12 @@ async function crossProcessLockDir(dataRoot: string): Promise<string> {
   }
   if (process.platform === "win32") keyPath = keyPath.toLowerCase();
   const key = createHash("sha256").update(keyPath).digest("hex").slice(0, 16);
-  const base = join(homedir(), ".arsenal-locks");
+  // Demo mode keeps its lock files inside the throwaway demo workspace.
+  const override = process.env.CAREER_ARSENAL_LOCK_DIR?.trim();
+  const base =
+    process.env.CAREER_ARSENAL_DEMO?.trim() === "1" && override && isAbsolute(override)
+      ? override
+      : join(homedir(), ".arsenal-locks");
   await mkdir(base, { recursive: true });
   return join(base, "arsenal-targeting-" + key + ".lock");
 }

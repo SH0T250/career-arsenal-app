@@ -454,7 +454,12 @@ test.describe("Overview parity Part 1", () => {
         const spark = page.getByTestId("kpi-" + id + "-spark");
         await expect(spark).toHaveCount(1);
         await expect(spark).toHaveAttribute("role", "img");
-        expect(await spark.locator("rect").count()).toBe(14);
+        expect(await spark.locator("rect").count()).toBe(0);
+        await expect(spark.locator("polyline.ov-spark-line")).toHaveCount(1);
+        expect(
+          ((await spark.locator("polyline.ov-spark-line").getAttribute("points")) ?? "").split(" ")
+            .length,
+        ).toBe(14);
         expect(((await spark.getAttribute("aria-label")) ?? "").length).toBeGreaterThan(10);
       }
       await expect(page.locator(".ov-kpi-label")).toHaveText([

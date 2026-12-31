@@ -109,6 +109,7 @@ describe("demo mode safety guard", () => {
         CAREER_OPS_DATA_DIR: "/somewhere/else",
         CAREER_OPS_TRACKER: "/somewhere/real/applications.md",
         CAREER_OPS_TRACKER_LOCK: "1",
+        CAREER_ARSENAL_LOCK_DIR: "/somewhere/locks",
         PATH: "/usr/bin",
       },
       "/tmp/career-arsenal-demo-abc",
@@ -121,6 +122,7 @@ describe("demo mode safety guard", () => {
     expect(env.CAREER_ARSENAL_DEMO).toBe("1");
     expect(env.PORT).toBe("7788");
     expect(env.PATH).toBe("/usr/bin");
+    expect(env.CAREER_ARSENAL_LOCK_DIR).toBe("/tmp/career-arsenal-demo-abc/.arsenal-locks");
   });
 
   it("only treats a marked workspace with the demo flag as the demo", () => {

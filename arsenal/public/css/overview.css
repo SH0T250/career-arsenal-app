@@ -1979,3 +1979,33 @@ button.ov-next-link {
 .ov-tool-status[data-status="red"] {
   color: #ff6b6b;
 }
+
+/* KPI line sparklines (replace the bar stripes for long series). */
+
+.ov-spark-line {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.9;
+}
+
+.ov-spark-area {
+  fill: currentcolor;
+  opacity: 0.14;
+  stroke: none;
+}
+
+.ov-spark-dot {
+  fill: currentcolor;
+}
+
+.ov-spark.is-flat .ov-spark-line,
+.ov-spark.is-flat .ov-spark-dot {
+  opacity: 0.4;
+}
+
+.ov-spark.is-flat .ov-spark-area {
+  opacity: 0.06;
+}

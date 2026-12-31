@@ -249,7 +249,12 @@ export function demoServerEnv(
   port: number,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
-  const drop = new Set<string>([...WORKSPACE_ENV_KEYS, "CAREER_ARSENAL_DEMO", "PORT"]);
+  const drop = new Set<string>([
+    ...WORKSPACE_ENV_KEYS,
+    "CAREER_ARSENAL_DEMO",
+    "CAREER_ARSENAL_LOCK_DIR",
+    "PORT",
+  ]);
   for (const key of Object.keys(env)) {
     const upper = process.platform === "win32" ? key.toUpperCase() : key;
     if (drop.has(upper)) delete env[key];
@@ -259,6 +264,7 @@ export function demoServerEnv(
   env.CAREER_OPS_ROOT = demoRoot;
   env[DEMO_ENV_FLAG] = "1";
   env.PORT = String(port);
+  env.CAREER_ARSENAL_LOCK_DIR = join(demoRoot, ".arsenal-locks");
   return env;
 }
 
@@ -674,6 +680,8 @@ export async function seedDemoWorkspace(
   const today = formatLocalDate(now);
   const day = (offset: number): string => addCalendarDays(today, offset);
   const ago = (days: number): string => addCalendarDays(today, -days);
+  const hoursAgoIso = (hours: number): string =>
+    new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString();
   const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
   const logHeader = (daysAgo: number): string => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 6, 0, 0);
@@ -1000,8 +1008,8 @@ ${rows.join("\n")}
     "data/scan-history.tsv",
     [
       "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation",
-      `https://jobs.example.com/northwind/sre	${ago(1)}T12:00:00.000Z	example-board	Site Reliability Engineer	Northwind Labs	added	Remote`,
-      `https://jobs.example.com/paper-lantern/writer	${ago(2)}T12:00:00.000Z	example-board	Content Analyst	Paper Lantern Studio	added	Remote`,
+      `https://jobs.example.com/northwind/sre	${hoursAgoIso(26)}	example-board	Site Reliability Engineer	Northwind Labs	added	Remote`,
+      `https://jobs.example.com/paper-lantern/writer	${hoursAgoIso(50)}	example-board	Content Analyst	Paper Lantern Studio	added	Remote`,
       `https://demo.craigslist.org/cpg/d/site-audit/1001.html	${ago(2)}	craigslist	Weekend commercial site photo audit	Craigslist	added	Metro Area`,
       `https://demo.craigslist.org/cpg/d/inventory/1002.html	${ago(4)}	craigslist	Inventory count assistant	Craigslist	added	Metro Area`,
     ].join("\n") + "\n",
@@ -1011,12 +1019,12 @@ ${rows.join("\n")}
     demoRoot,
     "data/portal-health.tsv",
     [
-      `${ago(1)}T12:00:00.000Z	Northwind Labs	reachable`,
-      `${ago(0)}T12:00:00.000Z	Northwind Labs	reachable`,
-      `${ago(1)}T12:00:00.000Z	Blue Heron Analytics	reachable`,
-      `${ago(0)}T12:00:00.000Z	Blue Heron Analytics	reachable`,
-      `${ago(1)}T12:00:00.000Z	Tidewater Logistics	reachable`,
-      `${ago(0)}T12:00:00.000Z	Tidewater Logistics	partial`,
+      `${hoursAgoIso(26)}	Northwind Labs	reachable`,
+      `${hoursAgoIso(3)}	Northwind Labs	reachable`,
+      `${hoursAgoIso(26)}	Blue Heron Analytics	reachable`,
+      `${hoursAgoIso(3)}	Blue Heron Analytics	reachable`,
+      `${hoursAgoIso(26)}	Tidewater Logistics	reachable`,
+      `${hoursAgoIso(3)}	Tidewater Logistics	partial`,
     ].join("\n") + "\n",
   );
   writeRel(
@@ -1540,19 +1548,19 @@ ${rows.join("\n")}
         title: "Send a thank-you note to Tidewater Logistics",
         detail: "After the technical screen",
         link: "#interviews",
-        by: "Demo",
+        by: "Sample Data",
       },
       {
         title: "Reply to Morgan Ellis with two call times",
         detail: "Copper Finch Media recruiter",
         link: "#mail",
-        by: "Demo",
+        by: "Sample Data",
       },
       {
         title: "Review the Paper Lantern Studio offer details",
         detail: "Compare pay, start date, and benefits",
         link: "#applications",
-        by: "Demo",
+        by: "Sample Data",
       },
     ]) {
       createActionQueueItem(db, actionQueueCreateSchema.parse({ ...item, addedDate: ago(1) }));
