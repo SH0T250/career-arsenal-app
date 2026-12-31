@@ -1409,6 +1409,107 @@ Previously, the War Room top bar held only the brand mark, the live status chip,
 - `tests/topbar-routes.test.ts`: integration tests for `GET /api/topbar` and `GET /api/search` covering FTS5 application search, interview/lead search, FTS5 and `LIKE` metacharacter safety, strict query parameter validation, and closed-database `503` handling.
 - `e2e/topbar.spec.ts`: real Chromium tests verifying all top bar controls, zero CSP violations, profile-scoped search filtering, delayed-search cancellation on Escape, profile persistence and arrow-key navigation, 6-accent popover and Settings sync, global search `/` shortcut, keyboard navigation, XSS safety, header link routing, and zero horizontal overflow across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
 
+## Parity 2. Overview Part 1
+
+### Why this pull request exists
+
+The War Room Overview page already showed summary cards, a Needs attention queue, a pipeline breakdown, and recent activity. This pull request adds the first half of Overview parity with the live dashboard: a welcome header with a reminder line, a row of system status lights, a "Needs you now" strip of alert chips, and small sparklines on the KPI cards. It also fixes the top bar search placeholder, which was cut off mid-word on wide desktop screens.
+
+### What changed
+
+- **Welcome header (OV1).** The page title now reads "Welcome back to the War Room", with a smaller lead-in line above "War Room", matching the live dashboard. Under it, a reminder line sums up today's real state: interviews in the next 2 or 7 days (with the next company, day, and time), packets waiting in Ready to Send, and overdue interview follow-ups. When nothing is scheduled or waiting, it says so calmly. No personal name is used.
+- **System status lights (OV2).** Four compact lights: Daily Scan, Email Sweep, Ready to Send, and Interviews. Each shows a colored dot, a short label, and a plain-English detail such as "9 hr ago", "No sweep logged yet", or "2 packets waiting". Each light links to the page that inspects or fixes it (`#scans`, `#mail`, `#ready`, `#interviews`). States are `ok`, `warn`, `stale`, and `idle`, and the state is also written as text for screen readers. A feed that has never run reads `idle` instead of pretending to be healthy. The daily scan turns stale after 36 hours, and the email sweep after 72 hours, the same thresholds the live dashboard uses.
+- **Needs you now (OV3).** A single calm row of chips built only from real local state: interviews today or tomorrow, overdue or due follow-ups, packets waiting in Ready to Send, open email actions, unread job lead messages, and a stale or unfinished scan or sweep. Each chip links to its page. When nothing needs action, the row shows "All clear. Nothing needs you right now." There is no flashing and no dismiss state to manage.
+- **KPI sparklines (OV4).** Each of the four KPI cards gets a 14-day bar sparkline in the top right corner. The server buckets real dates from SQLite: active roles, all roles, and scored roles by their effective date, and interviews by interview date (cancelled interviews are left out). The bars are SVG rectangles created with `document.createElementNS` and styled with CSS classes, so the strict Content Security Policy stays intact. A flat or empty series draws a quiet baseline, and each sparkline has a screen-reader summary.
+- **Search placeholder fix.** On single-row desktop widths (1201px and up) the search box was only about 144 to 186px wide, so the long placeholder was cut off mid-word. The placeholder is now "Search", and the desktop search box is widened to 190px so it always fits, including at 320px with 200% text.
+
+### Architecture
+
+- `arsenal/src/overview/pulse.ts` builds the new `pulse` object: status light states, counts for the reminder line and chips, and the four sparkline series. It reads SQLite tables (email sweep, ready packets, interviews, job leads) and the workspace `data/scan-runs.tsv` through a confined read that refuses symlinks pointing outside the workspace.
+- `GET /api/overview` now returns `pulse` inside the existing response. The response schema is strict (`.strict()`), the route still rejects query parameters, still sends `Cache-Control: no-store`, and still returns `503` when the index is closed. The route passes the workspace folder from the applications workspace settings, so no new endpoint was needed.
+- The browser checks the `pulse` shape before rendering (`arsenal/public/js/overview-model.js`) and builds every element with the DOM API and `textContent`.
+
+### Intentional deviations from the live dashboard
+
+- The live dashboard keeps its system status lights in the left sidebar, where they shrink to dots until the sidebar is hovered. Here they are a readable row on the Overview page, so the state and age are visible without hovering.
+- The live "Needs you now" banner is hidden on the Overview page and shown on other pages. Here it is a compact chip row on Overview, and the existing Action Queue strip stays as it is.
+- The live reminder line includes a count that is outside this app's scope, so the line uses interviews, Ready to Send packets, and follow-ups instead.
+- The live sparklines use inline `style` heights, which the strict CSP forbids. Here they are SVG bars with attributes and CSS classes.
+- The live KPI cards are Applied, To review, Interviews, and In inbox. This app keeps its existing four cards (Active Roles, Interviews, Last 7 Days, Average Score) and adds sparklines to them.
+- The search placeholder is "Search" instead of "Search roles, companies, or notes", because the long text cannot fit the desktop search box. The input keeps its accessible name "Global workspace search".
+- Below 1100px the KPI cards switch to two columns, so the "Average Score" label no longer wraps beside its sparkline.
+
+### Verification
+
+- `tests/overview-pulse.test.ts`: server tests for idle, ok, warn, and stale lights, missing and symlinked scan logs, email sweep freshness, ready packets, interviews today and tomorrow, overdue follow-ups, cancelled interviews, sparkline buckets, strict schema checks, and closed-database `503`.
+- `tests/overview-part1-model.test.ts`: browser model tests for pulse validation, reminder line copy, light labels, chip order and links, sparkline geometry for flat, zero, and single-point series, and static CSP checks.
+- **Review hardening.** Future timestamps, including times only a minute ahead, and impossible dates are warnings. A newest scan log row that cannot be parsed also warns, instead of leaving an older run looking current. Loose sweep dates such as a spelled-out impossible day are rejected. Interview rows with impossible dates are left out of counts, the next interview, and the sparkline. Ready to Send counts use the same packet rules as the Ready page. A career-cost read failure no longer hides packets, and if packet data itself cannot be read the Ready light says "Could not read packets" with a "Check Ready to Send" chip. Pulse tests use local noon so they pass in every time zone.
+
+- `e2e/overview.spec.ts`: Chromium tests for rendering, links, keyboard navigation, the empty workspace state, zero console and CSP errors, zero horizontal overflow, and an unclipped search placeholder across `1440x900`, `1280x720`, `1024x768`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+
+## Docs note. README showcase refresh
+
+### Why this pull request exists
+
+The README still described the War Room as it looked after the first Overview release. Its "What works today" list named only Overview, Applications, the detail panel, live updates, and Settings, and the roadmap still said "Next up come email sweep, documents", even though both pages, and many more, had shipped. Its three screenshots showed the early three-page layout, before the current top bar, Action Queue, and icon rail.
+
+### What changed
+
+- **Features.** "What works today" became a **Features** table listing all 16 pages in the navigation menu, using the menu labels, followed by a **Shared controls and workflows** list for the top bar, the Action Queue strip, Edit mode, the Applications detail panel, interview prep packs, and live updates. Only features merged on `main` are listed.
+- **Architecture and security.** "Why local-first" became **Architecture and security**, keeping the loopback-only, file-first, strict Content Security Policy, privacy, and no-accounts points, and adding short notes on Zod validation at boundaries, numbered migrations, and the checks on write requests.
+- **Commands.** The desktop launcher list now includes `npm run app:start`. Together, the launcher list and a new command table cover every script in `package.json`, and each name was checked against that file.
+- **Screenshots.** Three new screenshots show the current interface, captured at 1440x900 with double pixel density from a disposable copy of the fictional `demo/` workspace: `docs/assets/war-room-overview-current.png`, `docs/assets/war-room-applications-current.png` (with a detail panel open), and `docs/assets/war-room-profile-current.png`. The earlier screenshots stay in `docs/assets/` unchanged, and the logo file is untouched.
+- **Roadmap.** The roadmap now lists what has shipped and names only the remaining planned work: one-line installers, packaged downloads, a demo mode, and more documentation.
+- **Links.** Every relative link in the README was checked to resolve to a file in the repository. `CHANGELOG.md` gained an `Unreleased` section for the features merged since the `v0.1.0` early preview, and the `0.1.0` section now carries its publication date, 2026-12-19, instead of "Unreleased".
+
+### How it is tested
+
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npm test`. Windows: `npm run format:check` and `npm run guard`. Every relative README link and every npm script name was checked by script. The diff went through Claude Code and Codex review rounds, and the valid accuracy findings were fixed.
+
+## Interviews recurring study blocks
+
+Adds recurring weekly study blocks directly to the Interviews two-week schedule so interview prep sessions live alongside scheduled rounds and follow-ups in one local SQLite database.
+
+### What changed and why
+
+- **SQLite migration (`013_study_blocks.sql`) and store (`arsenal/src/interviews/study-schema.ts`, `arsenal/src/interviews/study-store.ts`).** Adds a `STRICT` `main.study_blocks` table with optimistic concurrency (`version`), sorted weekday indices (`0` through `6`), 24-hour start time, duration in minutes (`15` to `480`, constrained so sessions finish on the same calendar day by `23:59`), optional effective-from date, optional `https://` calendar link, notes, and an `enabled` flag for pausing without deleting.
+- **Same-origin CRUD API (`arsenal/src/server/interviews-routes.ts`).** Exposes `GET`, `POST`, `PATCH`, and `DELETE` on `/api/interviews/study-blocks` with strict Zod validation (`.strict()`), `Sec-Fetch-Site: same-origin`, `X-Dashboard: 1`, `Content-Type: application/json`, `Cache-Control: no-store`, integer `expectedVersion` conflict detection (`409`), and SSE live refresh broadcasts. `GET /api/interviews` expands active study blocks across the 14-day calendar window using DST-safe UTC weekday math and reports total study minutes for the two-week window.
+- **Calendar chips, legend, and management panel (`arsenal/public/js/interviews-model.js`, `arsenal/public/js/pages/interviews.js`, `arsenal/public/css/interviews.css`).** Renders violet study block chips inside each matching day cell, adds a scannable legend bar (interviews, follow-ups, and study hours), and adds a `Recurring study blocks` panel with an accessible Add/Edit modal, weekday toggle pills, quick `Pause`/`Resume` actions, and two-step delete confirmation. Built with pure DOM APIs and design tokens only under the strict Content Security Policy.
+
+### Verification
+
+- `tests/interviews-model.test.ts`: unit tests for weekday formatting, time-range and study-hour labels, study block form validation, and strict payload parsing.
+- `tests/interviews-study-store.test.ts`: schema validation, partial `PATCH` toggle preserving optional fields, same-day overflow rejection, optimistic concurrency `409` conflicts, delete handling, and 14-day calendar expansion with `startDate` and paused blocks.
+- `tests/server-interviews-study.test.ts`: full HTTP round trip on `/api/interviews/study-blocks`, SSE broadcast counts, `400`/`403`/`404`/`409`/`415` error paths, and `GET /api/interviews` calendar integration.
+- `e2e/interviews.spec.ts`: Playwright Chromium test covering Add, calendar chip rendering and click-to-edit, legend study-hour totals, Pause/Resume, two-step Delete, and zero CSP, console, or external network errors.
+
+## Overview parity Part 2 (OV5 to OV12)
+
+What this pull request builds on top of Overview parity Part 1 (PR #41):
+
+- **OV5 Pipeline Flow (`arsenal/src/overview/analytics.ts`, `arsenal/public/js/pages/overview.js`):** Groups every sent application by score tier (Strong Fit 4.0+, Good Fit 3.0 to 3.9, Explore below 3.0, Unscored) and connects it with pure SVG ribbons to its current outcome (Waiting, Talking, Offer, Closed). Unsent roles (Evaluated, SKIP, Discarded) are left out.
+- **OV6 Applications per Week:** Aggregates the last 8 Monday-to-Sunday weeks from surviving status log events (with a fallback to applied dates when a workspace has no status log), showing sent applications, first replies, and interviews. Clicking a week pill, or focusing it and pressing Enter or Space, updates the live readout above the chart.
+- **OV7 Insights:** Surfaces up to 3 plain-language, data-backed cards (applications waiting 14 days or more, this week's pace versus the prior 4-week average, high-scoring evaluated roles not sent yet, upcoming interviews, or ready packets awaiting review). Only real pipeline signals appear here.
+- **OV8 Monthly Costs:** Reuses the existing `GET /api/ready` career costs store to display monthly equivalent spend, next upcoming charge, active recurring tools, and a link to manage items on Ready to Send.
+- **OV9 Master Resume:** Reuses `GET /api/profile` (`cv.md`) to display section, word, and certification counts, an Open Profile link, and a Read Resume modal built with pure DOM nodes (Escape closes and restores focus).
+- **OV10 Tools and Connectors:** Reuses `GET /api/tools` and `POST /api/tools/recheck` to show visible tool health rows, status summary counts, a Full List link, and a working Recheck All button.
+- **OV11 Pipeline Board:** Displays active roles across 5 progression columns (Evaluated, Applied, Responded, Interview, Offer) linking directly to each application detail view, plus an archived closed-role summary in the footer. Uses a clean responsive 5-column grid instead of a 2D/3D tilted canvas.
+- **OV12 Next Actions:** Merges open Action Queue items from `GET /api/action-queue` ahead of prioritized pipeline next steps (upcoming interviews, due follow-ups, ready packets, email actions, unread leads, stale applications, and top evaluated roles).
+- **Round 2 review fixes:** Applications per Week ignores status events for tracker numbers shared by more than one row and counts each sent duplicate row once by its own applied date, ignores dates after today, and resolves configured status labels and aliases to canonical ids. The Pipeline Board places Speculative roles in the Applied column, keeps outstanding Offers in the Offer column, archives Hired roles with closed roles, and reports the same active count as the Part 1 Active KPI (non-terminal roles). The waiting 14 days insight and stale follow-up actions skip roles whose ledger already has a reply. Pipeline Flow lists score tier pills, outcome pills, and tier-to-outcome path counts as readable text, and hides the fixed-size SVG labels at 480px and below. Interview dates and times in Insights and Next Actions read like "Dec 25" and "2:00 PM". The Tools card button reads "Recheck All", each tool row shows a visible status word, and the summary notes when counts include hidden tools. Monthly Costs, Master Resume, and Tools cards are hidden when their module is missing from the `X-Arsenal-Modules` header. The core Overview renders before optional module requests finish, a Tools response from a load that overlapped Recheck All cannot overwrite the fresh result, a failed Action Queue refresh keeps the last loaded items and shows a scoped error, and Action Queue items without a usable link jump to the Action Queue panel. The Read Resume modal also cleans up on the dialog `close` event and renders code blocks and tables.
+- **Strict CSP and Tests:** Zero inline styles, zero `.style` assignments in browser JS, zero `innerHTML`, strict Zod `.strict()` schemas at the API boundary, unit and route tests in `tests/overview-part2.test.ts`, and Chromium E2E tests in `e2e/overview.spec.ts` covering interactions, strict CSP, and zero horizontal overflow across `1440x900`, `768x1024`, `390x844`, and `320x640` at `200%` text.
+
+## Overview polish: Title Case headings and deferred fixes
+
+This small follow-up sits on top of Overview parity Part 2 (PR #45). It makes the Overview page read consistently and fixes a few small accessibility and ordering issues left over from PR #41 and PR #45.
+
+- **Matching capitalization:** The Part 1 panel headings and links now use the same Title Case as the Part 2 panels: "Needs Attention", "Pipeline Breakdown", "Recent Activity", "Needs You Now", "All Applications", and "Browse All Applications". The Edit mode drawer uses the same default panel names. Subtitles, helper text, and sentences stay in sentence case.
+- **Applications per Week:** The week readout is announced through a polite live region that stays on the page between redraws, so screen readers hear the newly selected week. Each week button is keyed by its week start date instead of its position, so keyboard focus stays on the same week after a Monday rollover.
+- **Read Resume modal:** If a refresh removes the Read Resume button while the modal is open, closing the modal moves focus to the Master Resume heading, or the page heading, instead of dropping it to the page body.
+- **Pipeline Board:** The "+N more" links now carry stable focus keys like the other Overview controls.
+- **Insights:** An upcoming interview stays in the top 3 cards and sits ahead of the pace card. While the current week is still in progress (Monday to Saturday), the pace card compares last week with the four full weeks before it and says the current week is still in progress.
+- **Next Actions:** Stale application follow-ups list the oldest applied date first, and ties go to the higher score.
+- **Small PR #41 fixes:** The Average Score sparkline label now names the card, and a stored interview time with invalid minutes, such as 13:99, is left out of the welcome line instead of being shown as a clock time.
+
 ## PR 23. Engine additions: parsers and sources
 
 Not started. This section will be written when that pull request is built.
@@ -1424,3 +1525,50 @@ Not started. This section will be written when that pull request is built.
 ## PR 26. Demo mode, docs, and first release
 
 Not started. This section will be written when that pull request is built.
+
+## Pre-v1.0 hardening. CI reliability and deferred fixes
+
+- `tests/guard.test.ts` gives `accepts the files we wrote` a 20 second timeout, because scanning the whole repository passed the 5 second Vitest default on a slow macOS runner.
+- Edit mode keeps the text selection of the focused drawer field across a forced drawer rebuild, and only restores the captured text when it is still an unsaved draft, so a save or a newer stored value is not overwritten. Before, when the opening loads finished while a panel title was selected and about to be replaced, the rebuilt field lost the selection and the new title was appended to the old one (`Needs attentionPriority queue`).
+- Global search keeps a search that the user started in the focused search box when a queued hash change arrives, and the Applications detail panel no longer moves focus out of the global search while a search is pending or its results are open. Opening a result with Enter still moves focus to the detail title. Before, either one cancelled the pending search, so the results popover stayed hidden.
+- `GET /api/search` returns `400` for a `profile` value that is not `all` or a configured search profile, instead of silently returning unfiltered results.
+- Interview prep packs: an empty `checklist: []` in `PATCH /api/prep/pack` stays empty instead of restoring the default checklist. Markerless packs whose notes sit above the checklist and end with the notes end marker update the checklist below the marker instead of duplicating it. Managed headings inside multiline HTML comments are ignored by the sync and left out of the table of contents. The reader hides multiline HTML comments, reads code fences indented under list items, and keeps an escaped pipe inside one table cell.
+- Review follow-up: prep pack sync keeps the appendix when the notes contain an unclosed HTML comment or mention `<!--` inline, because only a line that starts with `<!--` opens a comment and a hidden end marker is still used when every end marker is hidden. A checklist heading under an H1 appendix is left alone, and fences indented under list items are tracked by the sync. The reader splits a table cell separator that follows an even run of backslashes.
+- Second review follow-up: prep pack sync keeps an H1 appendix that follows a legacy checklist below the notes end marker, ignores a notes end marker example inside a closed code fence, and ignores fence markers and list markers inside HTML comments, so managed sections are not duplicated. Only a comment that starts the line opens a comment. The table of contents does not change list context inside an open code fence.
+- Third review follow-up: the checklist boundary scans and the appendix guard skip lines inside HTML comments, so a fence line or heading inside a comment cannot hide the next section. A legacy pack ignores a notes end marker example inside a closed code fence, and an indented managed checklist heading is replaced instead of duplicated.
+- Fourth review follow-up: a checklist that contains an HTML comment the user never closed no longer hides the next section from the checklist boundary scans, so sections below it are kept.
+
+## Interviews prep pack. Unique test ids and date-independent browser test
+
+- The Interviews page intentionally shows the same interview in more than one list, for example in both Follow-ups and Past and closed after a scheduled interview has ended. Several interviews can also belong to one application. Each card offers its own prep pack controls, and those controls used to share test ids based only on the application.
+- Each prep pack control (build, open, rebuild, and progress) now has a test id made from the application, the list, and the interview. The page looks and works exactly as before.
+- The end-to-end browser test had seeded its interview on the fixed date December 29, 2026. The next day that interview became a past interview and appeared twice, which stopped the test. Neither the Overview change nor the hardening change caused this. The test now seeds an upcoming interview five days from the current date.
+- A second browser test covers repeated cards across Upcoming, Follow-ups, and Past and closed, and checks that every test id on the page is unique before and after building and rebuilding the prep pack.
+
+## Docs note. Architecture and security documents
+
+### Why this pull request exists
+
+The repository already had a short security policy, but it did not explain how the app protects your data. There was also no single document that showed how the server, storage, dashboard, and desktop launcher fit together. This pull request expands `SECURITY.md` and adds `docs/ARCHITECTURE.md`, so a reviewer can check the design and the security controls against the code.
+
+### What changed
+
+- **`SECURITY.md`.** Keeps the rule to report privately and adds a supported versions table (`main` and the `v0.1.0` early preview), reporting steps, a summary of the security model, and a list of what is out of scope. The summary covers loopback-only binding, the `Host`, `Origin`, and `X-Dashboard` checks on writes, the strict Content Security Policy, DOM-only rendering, path and symlink confinement, atomic writes with conflict checks, launcher-owned shutdown, and network use. It names the one outbound request: the Learn page can download the public Awesome index from GitHub and cache it for 7 days.
+- **`docs/ARCHITECTURE.md`.** A new engineering overview with design principles, a Mermaid diagram of the parts and how data moves between them, the repository layout and the untouched `engine/` boundary, the server and its write gates, SQLite with WAL, 12 numbered migrations and FTS5 search, atomic file writes, the plain JavaScript frontend, the desktop launcher and file opener, the checks and the cross-platform CI matrix, and the trade-offs behind leaving out a framework, a bundler, a vector database, and Electron or Tauri.
+- **Not changed.** `README.md`, `CHANGELOG.md`, `engine/`, and all app code are untouched.
+
+### How it is tested
+
+- Claims were compared with the code on `main` at `e30aaab`, and every relative link was checked by script to point at a real file.
+- Linux: `npm run format:check`, `npm run guard`, `npm run lint`, `npm run typecheck`, and `npx vitest run tests/guard.test.ts tests/shell-static.test.ts`.
+- Claude Code and Codex reviewed the diff against the repository files. Their accuracy findings, such as the scope of the search index, per-route body limits, backup steps for the WAL database, and the private reporting steps, were fixed in a follow-up commit.
+
+## Pre-v1.0 hardening follow-up. Deferred edge cases
+
+- Search profile ids: two configured profile ids longer than 32 characters that share their first 32 characters now get separate ids, each with a short hash of the full id, so each profile keeps its own search filter. A long id whose 32 character form ends with a space is shortened without that space, so the top bar and search agree on it. Ids of 32 characters or fewer keep their own id, even when a longer id starts with it, and long ids with a unique prefix keep the same ids as before.
+- Global search: `data-search-pending` is removed as soon as results or an error are shown, so it now means only that a search is pending. The Applications detail panel still leaves focus in the search box while a search is pending or while results are open, because it also checks `aria-expanded="true"`.
+- Interview prep packs: an excerpt that ends inside an HTML comment, for example because truncation cut the comment, now closes the comment, so later sections stay visible in the reader. A user section with any heading level placed between a marked checklist and the notes start marker is kept. A delimiter indented 4 or more spaces no longer closes a top-level code fence, so a list-like line inside the fence cannot hide a following appendix, and a heading below a fence that is never closed is still treated as a section boundary. An indented checklist heading that ends with closing hashes is replaced instead of left as a duplicate.
+- Prep reader and table of contents: the table of contents lists a heading that follows a closing comment marker on the same line, matching the reader. The reader ends list context at a horizontal rule, so a later line indented 4 spaces is not read as a list fence.
+- Edit mode: when a drawer rebuild happens after another load changed the text of the focused field, the saved selection offsets are not reused, because they belong to the old text.
+- Tests: regression tests were added in `tests/topbar-routes.test.ts`, `tests/prep-store.test.ts`, `tests/prep-model.test.ts`, `e2e/topbar.spec.ts`, and `e2e/edit-mode.spec.ts`. Each new test fails on the previous commit.
+- Review follow-up: a fence opened under a list item can still be closed by a closer indented up to 3 spaces more than the opener, matching the reader before this change. Headings inside any fence never start a managed section, so user text inside an unclosed fence that contains sample managed headings is kept. A user heading that follows a closing comment marker on the same line ends the marked checklist and is kept. The excerpt check and the table of contents treat text after a closing comment marker as a new line, so a second comment opened there is tracked. The reader ends list context at a horizontal rule indented up to 3 spaces.

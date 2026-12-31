@@ -30,7 +30,7 @@ describe("edit-model pure helpers", () => {
 
   it("resolves War Room layout safely from corrupt input", () => {
     const resolved = resolveWarroomLayout(null);
-    expect(resolved.attention.defaultTitle).toBe("Needs attention");
+    expect(resolved.attention.defaultTitle).toBe("Needs Attention");
     expect(resolved.attention.hidden).toBe(false);
     expect(resolved.breakdown.order).toBe(0);
     expect(resolved.activity.order).toBe(1);

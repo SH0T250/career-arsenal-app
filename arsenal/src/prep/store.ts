@@ -411,7 +411,10 @@ function parseChecklist(raw: string): PrepChecklistItem[] {
       const checked = prepChecklistItemSchema.safeParse(item);
       if (checked.success) out.push(checked.data);
     }
-    return out.length > 0 ? out : DEFAULT_CHECKLIST.map((item) => ({ ...item }));
+    // An empty array is a checklist the user cleared on purpose, not missing data.
+    return parsed.length === 0 || out.length > 0
+      ? out
+      : DEFAULT_CHECKLIST.map((item) => ({ ...item }));
   } catch {
     return DEFAULT_CHECKLIST.map((item) => ({ ...item }));
   }

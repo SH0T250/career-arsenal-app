@@ -6,7 +6,7 @@ import {
   isValidOverviewResponse,
 } from "../arsenal/public/js/overview-model.js";
 
-function sampleOverview() {
+export function sampleOverview() {
   return {
     ok: true,
     trackerFound: true,
@@ -63,6 +63,115 @@ function sampleOverview() {
         ambiguous: false,
       },
     ],
+    pulse: samplePulse(),
+    flow: {
+      total: 2,
+      tiers: [{ id: "strong", label: "Strong Fit (4.0+)", count: 2, share: 100 }],
+      outcomes: [
+        { id: "waiting", label: "Waiting", count: 1, share: 50 },
+        { id: "talking", label: "Talking", count: 1, share: 50 },
+      ],
+      links: [
+        { from: "strong", to: "waiting", count: 1 },
+        { from: "strong", to: "talking", count: 1 },
+      ],
+    },
+    weekly: {
+      weeks: Array.from({ length: 8 }, (_, i) => ({
+        from: `2026-11-${String(2 + i * 2).padStart(2, "0")}`,
+        to: `2026-11-${String(8 + i * 2).padStart(2, "0")}`,
+        applied: i === 7 ? 2 : 0,
+        replies: i === 7 ? 1 : 0,
+        interviews: i === 7 ? 1 : 0,
+      })),
+      maxApplied: 2,
+      maxSeries: 2,
+      hotIndex: 7,
+    },
+    insights: [
+      {
+        id: "weekly-pace",
+        tone: "violet" as const,
+        tag: "Pace",
+        title: "2 sent this week, at or above your 4-week average",
+        body: "Your previous four weeks averaged 0 applications per week.",
+        cta: "Open Applications",
+        href: "#applications",
+      },
+    ],
+    board: {
+      columns: [
+        { id: "evaluated" as const, label: "Evaluated", count: 0, overflowCount: 0, items: [] },
+        { id: "applied" as const, label: "Applied", count: 1, overflowCount: 0, items: [] },
+        { id: "responded" as const, label: "Responded", count: 0, overflowCount: 0, items: [] },
+        {
+          id: "interview" as const,
+          label: "Interview",
+          count: 1,
+          overflowCount: 0,
+          items: [
+            {
+              id: "2",
+              num: 2,
+              company: "Paper Lantern Studio",
+              role: "Product Analyst",
+              score: 4.1,
+              scoreText: "4.1/5",
+              date: "2026-11-06",
+            },
+          ],
+        },
+        { id: "offer" as const, label: "Offer", count: 0, overflowCount: 0, items: [] },
+      ],
+      activeCount: 2,
+      closedCount: 0,
+    },
+    nextActions: [
+      {
+        id: "next-evaluate-3",
+        kind: "evaluate" as const,
+        title: "Decide on Blue Heron Analytics",
+        detail: "Data Engineer",
+        badge: "3.8/5",
+        tone: "neutral" as const,
+        href: "#applications/3",
+      },
+    ],
+  };
+}
+
+export function samplePulse() {
+  const days = Array.from({ length: 14 }, (_, i) => `2026-12-${String(11 + i).padStart(2, "0")}`);
+  return {
+    today: "2026-12-24",
+    generatedAt: "2026-12-24T18:00:00.000Z",
+    scan: {
+      state: "ok" as const,
+      at: "2026-12-24T15:00:00.000Z",
+      status: "completed",
+      ageHours: 3,
+    },
+    mail: { state: "idle" as const, at: null, ageHours: null, openActions: 0 },
+    ready: { state: "warn" as const, pending: 2, approved: 0, total: 2 },
+    interviews: {
+      state: "ok" as const,
+      upcoming: 1,
+      nextSevenDays: 1,
+      soon: 0,
+      soonToday: 0,
+      soonTomorrow: 0,
+      followUpsDue: 0,
+      followUpsOverdue: 0,
+      next: { company: "Paper Lantern Studio", date: "2026-12-29", time: "10:00" },
+    },
+    leads: { unreadMessages: 0 },
+    sparks: {
+      days,
+      active: [0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+      interviews: days.map(() => 0),
+      recent: [0, 1, 0, 0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+      scored: [0, 1, 0, 0, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+    },
   };
 }
 

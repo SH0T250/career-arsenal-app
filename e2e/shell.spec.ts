@@ -441,7 +441,9 @@ test("lists only War Room, Applications, Interviews, Email Sweep, Job Leads, Rea
   await expect(links.nth(15)).toHaveText("Settings");
   await expect(links.nth(15)).toHaveAttribute("href", "#settings");
   await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
-  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Welcome back to the War Room" }),
+  ).toBeVisible();
   await expect(page.getByTestId("overview-empty")).toContainText("No tracker file found");
 
   await links.nth(15).click();
