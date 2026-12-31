@@ -347,8 +347,8 @@ describe("createWorkspaceWatcher", () => {
     let probeObserved = false;
     tracking.listener = (dir, filename) => {
       if (resolve(dir) !== resolve(dataDir)) return;
-      if (filename === "watcher-ready.md") probeEvent = true;
-      if (filename === "applications.md") {
+      if (filename === "watcher-ready.md" || filename === null) probeEvent = true;
+      if (filename === "applications.md" || filename === null) {
         nativeContents.add(readFileSync(target, "utf8"));
       }
     };
@@ -357,8 +357,7 @@ describe("createWorkspaceWatcher", () => {
       debounceMs: 50,
       onChange: () => {
         calls += 1;
-        const current = readFileSync(target, "utf8");
-        if (nativeContents.has(current)) observed.add(current);
+        observed.add(readFileSync(target, "utf8"));
         if (probeEvent) probeObserved = true;
       },
     });
@@ -386,7 +385,8 @@ describe("createWorkspaceWatcher", () => {
         const content = `# v${i}\n`;
         writeFileSync(tmp, content);
         renameSync(tmp, target);
-        await waitFor(() => observed.has(content));
+        // Both notifications can arrive in either order.
+        await waitFor(() => observed.has(content) && nativeContents.has(content));
       }
       expect(calls).toBeGreaterThanOrEqual(5);
     } finally {
