@@ -10,9 +10,9 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge"></a>
 </p>
 
-![Career Arsenal War Room Overview page with the top bar, the Action Queue strip, pipeline KPIs, a Needs attention queue, a pipeline breakdown, and recent activity, using fictional demo data](docs/assets/war-room-overview-current.png)
+![Career Arsenal War Room Overview page with the top bar, the Action Queue, system status lights, KPI sparklines, and pipeline charts, using fictional demo data](docs/assets/war-room-overview-current.png)
 
-<p align="center"><sub>The Overview page, the first page the War Room opens. Every screenshot in this README uses the fictional data in <code>demo/</code>.</sub></p>
+<p align="center"><sub>The Overview page, the first page the War Room opens. Every screenshot in this README was captured in Demo Mode with <code>npm run demo</code> and shows fictional data.</sub></p>
 
 ---
 
@@ -228,7 +228,20 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-Career Arsenal is built one small pull request at a time. Every page in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls have shipped. Demo mode has shipped: `npm run demo` opens the War Room with fictional sample data. Still planned: one-line installers, packaged downloads, and more documentation. The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
+**Current version: v0.2.0 (early preview).** Career Arsenal is built one small pull request at a time.
+
+**Available now**
+
+- All 16 pages in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls.
+- Demo mode: `npm run demo` opens the War Room with fictional sample data in a throwaway workspace.
+
+**Still planned**
+
+- One-line installers.
+- Packaged downloads.
+- More documentation.
+
+The open-source app stays free under the MIT license. The `pro/` folder is reserved for possible future paid modules and holds no paid features today.
 
 ---
 

@@ -4,7 +4,9 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
-Changes merged on `main` since the `v0.1.0` early preview.
+## [0.2.0] - 2026-12-31
+
+The second early preview release of Career Arsenal, prepared as the `v0.2.0` GitHub pre-release.
 
 ### Added
 
