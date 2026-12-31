@@ -13,6 +13,7 @@ issue, a pull request, or a commit.
 | Version                              | Reports accepted | Where fixes land |
 | ------------------------------------ | ---------------- | ---------------- |
 | `main`                               | Yes              | `main`           |
+| `v0.2.0` (Early Preview pre-release) | Yes              | `main`           |
 | `v0.1.0` (Early Preview pre-release) | Yes              | `main`           |
 
 Security fixes land on `main`. There is no separate maintenance branch. When

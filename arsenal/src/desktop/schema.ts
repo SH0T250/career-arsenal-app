@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const APP_IDENTITY = "career-arsenal" as const;
 
-export const DEFAULT_APP_VERSION = "0.1.0" as const;
+export const DEFAULT_APP_VERSION = "0.2.0" as const;
 
 export const LAUNCHER_STATE_VERSION = 1 as const;
 
