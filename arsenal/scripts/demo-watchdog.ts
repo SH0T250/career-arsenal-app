@@ -76,7 +76,7 @@ if (process.argv[2] === "--launch-detached") {
   }
 
   let launcherEndedAt: number | undefined;
-  let failures = 0;
+  let firstFailureAt: number | undefined;
   let nextAttempt = 0;
 
   let lastServerPid: number | undefined;
@@ -85,7 +85,7 @@ if (process.argv[2] === "--launch-detached") {
       const value = readFileSync(join(demoRoot, DEMO_SERVER_FILE), "utf8").trim();
       const pid = pidSchema.safeParse(value);
       if (pid.success) lastServerPid = pid.data;
-      else if (!alive(launcherPid)) {
+      else if (lastServerPid === undefined && !alive(launcherPid)) {
         // The launcher stopped while it was starting the server. Give that server
         // time to notice the closed connection and stop on its own.
         return Date.now() - (launcherEndedAt ?? Date.now()) < 6000;
@@ -121,10 +121,10 @@ if (process.argv[2] === "--launch-detached") {
       clearInterval(timer);
       process.exit(0);
     }
-    failures += 1;
+    firstFailureAt ??= performance.now();
     // Retry for up to 30 minutes, for example while a browser window still
     // holds files in the demo profile open on Windows.
-    if (failures >= 360) {
+    if (performance.now() - firstFailureAt >= 30 * 60_000) {
       clearInterval(timer);
       process.exit(1);
     }

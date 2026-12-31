@@ -1038,3 +1038,15 @@
     max-width: 340px;
   }
 }
+
+/* Reduced motion otherwise gives every property a short transition, which makes
+   the desktop header measure intermediate sizes and hide controls too early. */
+@media (min-width: 1201px) and (prefers-reduced-motion: reduce) {
+  .shell > .topbar,
+  .shell > .topbar *,
+  .shell > .topbar *::before,
+  .shell > .topbar *::after {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+}

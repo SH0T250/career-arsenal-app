@@ -866,6 +866,7 @@ export function mountTopbar(doc, options) {
     headerResize?.observe(header);
     window.addEventListener("resize", scheduleHeaderFit);
     void doc.fonts?.ready.then(scheduleHeaderFit);
+    doc.fonts?.addEventListener("loadingdone", scheduleHeaderFit);
     scheduleHeaderFit();
   }
 
@@ -891,6 +892,7 @@ export function mountTopbar(doc, options) {
       headerMutations.disconnect();
       headerResize?.disconnect();
       window.removeEventListener("resize", scheduleHeaderFit);
+      doc.fonts?.removeEventListener("loadingdone", scheduleHeaderFit);
       if (layoutFrame !== 0) window.cancelAnimationFrame(layoutFrame);
       cancelPendingSearch();
       accentObserver.disconnect();

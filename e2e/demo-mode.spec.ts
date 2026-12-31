@@ -130,6 +130,14 @@ test("demo top bar keeps profiles and status controls separate across screen wid
         }
       });
     }
+    if (!extra) {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.reload();
+      await expect(page.locator("#demo-mode-chip")).toBeVisible();
+      await expect(page.locator("#topbar-date")).toBeVisible();
+      await expect(page.locator("#last-scan-link")).toBeVisible();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+    }
     for (const width of [1920, 1440, 1400, 1280, 1279, 1201, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect

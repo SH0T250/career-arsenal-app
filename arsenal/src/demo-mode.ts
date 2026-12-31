@@ -6,6 +6,8 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  unlinkSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
 import { rmSync } from "node:fs";
@@ -252,14 +254,25 @@ function linkExists(path: string): boolean {
  */
 export function removeDemoWorkspace(dataRoot: string): boolean {
   if (!isDemoWorkspaceRoot(dataRoot)) return !existsSync(dataRoot);
+  const identity = lstatSync(dataRoot);
+  const unchanged = (): boolean => {
+    if (!isDemoWorkspaceRoot(dataRoot)) return false;
+    const current = lstatSync(dataRoot);
+    return current.dev === identity.dev && current.ino === identity.ino;
+  };
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
+      if (!unchanged()) break;
       // Keep the ownership marker until every other entry is gone, so a locked
       // browser file on Windows does not prevent a later cleanup attempt.
       const children = readdirSync(dataRoot).filter((name) => name !== DEMO_WORKSPACE_MARKER);
       let remaining = false;
       for (const name of children) {
         try {
+          if (!unchanged()) {
+            remaining = true;
+            break;
+          }
           rmSync(join(dataRoot, name), {
             recursive: true,
             force: true,
@@ -271,7 +284,29 @@ export function removeDemoWorkspace(dataRoot: string): boolean {
         }
       }
       if (remaining) continue;
-      rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      if (!unchanged()) break;
+      const markerPath = join(dataRoot, DEMO_WORKSPACE_MARKER);
+      const marker = readFileSync(markerPath);
+      unlinkSync(markerPath);
+      try {
+        rmdirSync(dataRoot);
+      } catch (error) {
+        // Restore ownership only in the same directory so cleanup can retry.
+        try {
+          const current = lstatSync(dataRoot);
+          if (
+            current.isDirectory() &&
+            !current.isSymbolicLink() &&
+            current.dev === identity.dev &&
+            current.ino === identity.ino
+          ) {
+            writeFileSync(markerPath, marker, { flag: "wx" });
+          }
+        } catch {
+          // The directory may already be gone.
+        }
+        throw error;
+      }
     } catch {
       // Retry below.
     }

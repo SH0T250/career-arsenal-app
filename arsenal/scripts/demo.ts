@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -180,6 +180,15 @@ async function main(): Promise<void> {
   try {
     assertDemoWorkspaceSafe(demoRoot, real);
     writeFileSync(join(demoRoot, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    // Never attach this run to a browser profile left by an earlier run.
+    let profileTaken = false;
+    try {
+      lstatSync(profileDir);
+      profileTaken = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (profileTaken) throw new Error("A browser profile already exists at " + profileDir);
     // Windows ends the server together with a force-killed launcher, so neither
     // can clean up. A detached watchdog deletes the throwaway folder once both are gone.
     const watchdogArgs = [
@@ -234,20 +243,38 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  writeFileSync(join(demoRoot, DEMO_SERVER_FILE), "starting\n");
+  const serverFile = join(demoRoot, DEMO_SERVER_FILE);
+  writeFileSync(serverFile, "starting\n");
   const server = spawn(process.execPath, [resolve(repoRoot, "arsenal", "scripts", "serve.ts")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     env: demoServerEnv(process.env, demoRoot, port),
   });
   state.child = server;
-  if (server.pid) writeFileSync(join(demoRoot, DEMO_SERVER_FILE), String(server.pid) + "\n");
+  if (server.pid) {
+    try {
+      const nextFile = serverFile + ".next";
+      writeFileSync(nextFile, String(server.pid) + "\n");
+      renameSync(nextFile, serverFile);
+    } catch {
+      // The helper still sees "starting" and waits before deleting anything.
+    }
+  }
 
   server.on("exit", (code) => {
     const gone = cleanup();
+    const left = [demoRoot, ...(ownsProfile ? [profileDir] : [])].filter((path) => {
+      try {
+        lstatSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     console.log(
       gone
         ? "Demo stopped. The throwaway demo workspace was deleted."
-        : "Demo stopped. The throwaway demo workspace could not be deleted yet: " + demoRoot,
+        : "Demo stopped. Temporary demo files could not be deleted yet: " +
+            (left.length > 0 ? left.join(", ") : demoRoot),
     );
     process.exit(stopping ? 0 : (code ?? 1));
   });
