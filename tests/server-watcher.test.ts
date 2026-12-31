@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -323,23 +325,45 @@ describe("createWorkspaceWatcher", () => {
     writeFileSync(target, "# v0\n");
 
     let calls = 0;
+    const observed = new Set<string>();
+    const probe = join(dataDir, "watcher-ready.md");
+    let probeObserved = false;
     const watcher = createWorkspaceWatcher({
       dataRoot: root,
       debounceMs: 50,
       onChange: () => {
         calls += 1;
+        observed.add(readFileSync(target, "utf8"));
+        if (existsSync(probe)) probeObserved = true;
       },
     });
     try {
+      // macOS starts filesystem event delivery asynchronously. Establish that
+      // this watcher is delivering events by changing a separate probe file.
+      let probeVersion = 0;
+      const writeProbe = (): void => {
+        probeVersion += 1;
+        writeFileSync(probe, String(probeVersion));
+      };
+      writeProbe();
+      const probeTimer = setInterval(writeProbe, 200);
+      try {
+        await waitFor(() => probeObserved);
+      } finally {
+        clearInterval(probeTimer);
+      }
+      observed.clear();
+
       for (let i = 1; i <= 4; i += 1) {
-        const before = calls;
         // Dot-prefixed temp file is ignored by hasHiddenSegment, so only renameSync can fire onChange.
         const tmp = join(dataDir, `.applications.tmp-${i}`);
-        writeFileSync(tmp, `# v${i}\n`);
+        const content = `# v${i}\n`;
+        writeFileSync(tmp, content);
         renameSync(tmp, target);
-        await waitFor(() => calls > before);
+        // A delayed callback for an earlier change cannot satisfy this replacement.
+        await waitFor(() => observed.has(content));
       }
-      expect(calls).toBeGreaterThanOrEqual(4);
+      expect(calls).toBeGreaterThanOrEqual(5);
     } finally {
       watcher.close();
     }

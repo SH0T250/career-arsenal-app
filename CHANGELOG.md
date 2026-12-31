@@ -12,7 +12,7 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ### Changed
 
-- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures and confirmed that none of them will fail as time passes. The Edit mode backup limit test now starts with prepared backup history, so it runs much faster on Windows.
+- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures and confirmed that none of them will fail as time passes. The Edit mode backup limit test now starts with prepared backup history, so it runs much faster on Windows. The file watcher test now confirms the watcher is ready before replacing files, which avoids a startup race on macOS.
 
 ## [0.2.0] - 2026-12-31
 
