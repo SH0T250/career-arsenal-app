@@ -547,6 +547,7 @@ export function mountReady(doc) {
   let approveAllResult = null;
   /** @type {string | undefined} */
   let displayedUndoBatch = undefined;
+  let approvingAll = false;
 
   /** @param {{ count: number; batchId?: string }} state */
   function undoNote(state) {
@@ -595,7 +596,7 @@ export function mountReady(doc) {
     if (!lastPayload) return;
     const st = approveAllButtonState(lastPayload.counts, confirmingApproveAll, confirmApprovable);
     approveAllBtn.hidden = st.hidden;
-    approveAllBtn.disabled = st.disabled;
+    approveAllBtn.disabled = st.disabled || approvingAll;
     approveAllBtn.textContent = st.label;
     approveAllBtn.title = st.title;
     approveAllBtn.classList.toggle("is-confirming", confirmingApproveAll && !st.disabled);
@@ -717,7 +718,7 @@ export function mountReady(doc) {
   }
 
   async function handleApproveAll() {
-    if (!lastPayload) return;
+    if (!lastPayload || approvingAll) return;
     const approvable = lastPayload.counts.approvable;
     if (approvable <= 0) return;
     if (!confirmingApproveAll) {
@@ -752,6 +753,7 @@ export function mountReady(doc) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
     }
+    approvingAll = true;
     approveAllBtn.disabled = true;
     try {
       const res = await apiWrite("/api/ready/approve-all", "POST", {
@@ -777,8 +779,14 @@ export function mountReady(doc) {
       if (count === 0) {
         // Show immediate feedback without attaching it to an earlier batch.
         if (state) {
-          if (state.canUndo) undoNote(state);
-          else approveAllResult = null;
+          if (
+            approveAllResult &&
+            (!state.canUndo ||
+              approveAllResult.batchId !== state.batchId ||
+              approveAllResult.count !== state.count)
+          ) {
+            approveAllResult = null;
+          }
           displayedUndoBatch = state.canUndo ? state.batchId : undefined;
           setApproveNote(result, state.canUndo);
         } else {
@@ -791,10 +799,9 @@ export function mountReady(doc) {
 
       if (state) {
         // The queue read after the approval response is the current saved state.
-        approveAllResult =
-          state.canUndo && out.batchId !== undefined && state.batchId === out.batchId
-            ? { text: result, count, batchId: out.batchId }
-            : null;
+        if (state.canUndo && out.batchId !== undefined && state.batchId === out.batchId) {
+          approveAllResult = { text: result, count, batchId: out.batchId };
+        }
         if (state.canUndo && state.batchId === out.batchId && state.count !== count) {
           showUndoState(state);
         } else if (state.canUndo && state.batchId === out.batchId) {
@@ -816,6 +823,9 @@ export function mountReady(doc) {
     } catch {
       setApproveNote("Could not approve. Is the local server running?");
       await load();
+    } finally {
+      approvingAll = false;
+      if (!destroyed) syncApproveAll();
     }
   }
 
@@ -830,17 +840,28 @@ export function mountReady(doc) {
         /** @type {{ ok?: boolean; restored?: number[]; kept?: number[]; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
-      await load();
+      await loadCurrent();
+      if (destroyed) return;
       if (!res.ok || !out.ok) {
         setApproveNote(extractErrorMessage(out, "Nothing to undo."));
         return;
       }
       const restored = Array.isArray(out.restored) ? out.restored.length : 0;
       const kept = Array.isArray(out.kept) ? out.kept.length : 0;
-      setApproveNote(formatUndoResult(restored, kept), false);
       if (!approveAllBtn.hidden && !approveAllBtn.disabled) approveAllBtn.focus();
+      if (lastPayload?.undoState.canUndo) {
+        // Another tab approved a new batch while this Undo was completing.
+        showUndoState(lastPayload.undoState);
+        return;
+      }
+      displayedUndoBatch = undefined;
+      approveAllResult = null;
+      setApproveNote(formatUndoResult(restored, kept), false);
       noteTimer = window.setTimeout(() => {
-        if (!destroyed) setApproveNote("", false);
+        noteTimer = null;
+        if (destroyed) return;
+        if (lastPayload?.undoState.canUndo) showUndoState(lastPayload.undoState);
+        else setApproveNote("", false);
       }, 6000);
     } catch {
       setApproveNote("Could not undo Approve All.");

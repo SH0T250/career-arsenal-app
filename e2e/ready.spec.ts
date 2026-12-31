@@ -541,4 +541,110 @@ test.describe("Ready to Send page", () => {
       await harness.close();
     }
   });
+  test("keeps Approve All disabled until the pending approval finishes", async ({ page }) => {
+    const harness = await startIsolatedReadyServer();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 1,
+          company: "Northwind Labs",
+          role: "Platform Engineer",
+          cover: "northwind-cover.pdf",
+        }),
+      );
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 2,
+          company: "Paper Lantern Studio",
+          role: "Product Analyst",
+          noCoverNote: "Recruiter outreach",
+        }),
+      );
+      const connected = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/events");
+      await page.goto(harness.baseUrl + "/#ready");
+      await connected;
+      const approveAll = page.locator("#ready-approve-all");
+      await expect(approveAll).toHaveText("Approve All (1)");
+
+      let requested: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        requested = resolve;
+      });
+      await page.route("**/api/ready/approve-all", async (route) => {
+        requested();
+        await held;
+        await route.continue();
+      });
+      await approveAll.click();
+      await expect(approveAll).toHaveText("Click again to approve 1");
+      await approveAll.click();
+      await started;
+
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 3,
+          company: "Harbor Point Analytics",
+          role: "Implementation Specialist",
+          cover: "harbor-cover.pdf",
+        }),
+      );
+      harness.liveHub.broadcastRefresh();
+      await expect(page.locator('.ready-card[data-row="3"]')).toBeVisible();
+      await expect(approveAll).toHaveText("Approve All (2)");
+      await expect(approveAll).toBeDisabled();
+
+      release();
+      const note = page.locator("#ready-approve-note");
+      await expect(note).toHaveText("Approved 1. Skipped 1 that still needs a cover letter.");
+      await expect(approveAll).toBeEnabled();
+    } finally {
+      release();
+      await harness.close();
+    }
+  });
+
+  test("shows a newer batch approved while Undo is completing", async ({ page }) => {
+    const harness = await startIsolatedReadyServer();
+    try {
+      for (const row of [1, 2]) {
+        createReadyPacket(
+          harness.wsDb.db,
+          readyPacketCreateSchema.parse({
+            row,
+            company: "Northwind Labs",
+            role: "Platform Engineer",
+            cover: "northwind-cover.pdf",
+          }),
+        );
+      }
+      approveAllReady(harness.wsDb.db, { rows: [1] });
+      await page.goto(harness.baseUrl + "/#ready");
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+
+      await page.route("**/api/ready/approve-all/undo", async (route) => {
+        const response = await route.fetch();
+        approveAllReady(harness.wsDb.db, { rows: [1, 2] });
+        await route.fulfill({ response });
+      });
+      await page.locator(".ready-undo-link").click();
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("2");
+      await expect(page.locator("#ready-approve-note")).toHaveText("Approve All changed 2.");
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+
+      await page.unroute("**/api/ready/approve-all/undo");
+      await page.locator("#refresh-button").click();
+      await expect(page.locator("#ready-approve-note")).toHaveText("Approve All changed 2.");
+      await page.locator(".ready-undo-link").click();
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
+    } finally {
+      await harness.close();
+    }
+  });
 });
