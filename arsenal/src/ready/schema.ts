@@ -245,8 +245,8 @@ export interface ReadyRecruiters {
 export interface ReadyApproveAllUndoState {
   canUndo: boolean;
   count: number;
-  /** Timestamp that identifies the saved Approve All batch. */
-  at?: string;
+  /** Unique identifier of the saved Approve All batch. */
+  batchId?: string;
 }
 
 export interface ReadyPayload {
@@ -296,6 +296,12 @@ const safeFileField = z
   );
 
 export const readyEmptyBodySchema = z.object({}).strict();
+
+export const readyUndoBodySchema = z
+  .object({
+    batchId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
 
 export const readyApproveAllSchema = z
   .object({

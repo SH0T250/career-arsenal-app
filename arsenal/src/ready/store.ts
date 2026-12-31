@@ -108,6 +108,8 @@ interface CostRow {
 
 interface UndoChangeEntry {
   row: number;
+  /** Stored on the first entry. Older saved batches do not have one. */
+  batchId?: string;
   prev: { decision: string; decided_at: string; bulk_tag: string; packet_sig: string } | null;
 }
 
@@ -352,6 +354,11 @@ function loadDecisionsMap(db: Database): Map<number, DecisionRow> {
   return map;
 }
 
+function savedUndoBatchId(snap: UndoRow, changed: UndoChangeEntry[]): string {
+  const id = changed[0]?.batchId;
+  return typeof id === "string" && id.length > 0 ? id : `legacy:${snap.stamped_at}`;
+}
+
 export function getApproveAllUndoState(db: Database): ReadyApproveAllUndoState {
   const snap = db
     .prepare("SELECT id, stamped_at, changed_json FROM main.ready_approve_all_undo WHERE id = 1")
@@ -379,7 +386,7 @@ export function getApproveAllUndoState(db: Database): ReadyApproveAllUndoState {
     }
   }
   return still > 0
-    ? { canUndo: true, count: still, at: snap.stamped_at }
+    ? { canUndo: true, count: still, batchId: savedUndoBatchId(snap, changed) }
     : { canUndo: false, count: still };
 }
 
@@ -801,6 +808,7 @@ export function approveAllReady(
   skippedCount: number;
   canUndo: boolean;
   at?: string;
+  batchId?: string;
 } {
   const at = (options.now ? options.now() : new Date()).toISOString();
   const allowedRows = options.rows ? new Set(options.rows) : null;
@@ -838,6 +846,7 @@ export function approveAllReady(
     }
     const decisions = loadDecisionsMap(db);
     const changed: UndoChangeEntry[] = [];
+    const batchId = randomUUID();
     const upsert = db.prepare(
       `INSERT INTO main.ready_decisions (row_num, decision, decided_at, bulk_tag, packet_sig)
        VALUES (?, 'approve', ?, 'approve-all', ?)
@@ -862,6 +871,8 @@ export function approveAllReady(
       });
       upsert.run(c.row, at, c.signature);
     }
+    const first = changed[0];
+    if (first) first.batchId = batchId;
     db.prepare(
       `INSERT INTO main.ready_approve_all_undo (id, stamped_at, changed_json)
        VALUES (1, ?, ?)
@@ -878,6 +889,7 @@ export function approveAllReady(
       skippedCount: skipped.length,
       canUndo: true,
       at,
+      batchId,
     };
   } catch (error) {
     db.exec("ROLLBACK");
@@ -887,6 +899,7 @@ export function approveAllReady(
 
 export function undoApproveAll(
   db: Database,
+  expectedBatchId?: string,
 ):
   | { ok: true; restored: number[]; kept: number[] }
   | { ok: false; error: string; restored: number[]; kept: number[] } {
@@ -910,6 +923,16 @@ export function undoApproveAll(
     } catch {
       db.exec("COMMIT");
       return { ok: false, error: "Nothing to undo.", restored: [], kept: [] };
+    }
+
+    if (expectedBatchId !== undefined && savedUndoBatchId(snap, changed) !== expectedBatchId) {
+      db.exec("COMMIT");
+      return {
+        ok: false,
+        error: "The approved packets changed in another tab. Nothing was undone.",
+        restored: [],
+        kept: [],
+      };
     }
 
     const decisions = loadDecisionsMap(db);

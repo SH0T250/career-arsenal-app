@@ -249,7 +249,7 @@ describe("Ready to Send HTTP routes", () => {
     expect(JSON.parse(stateRes.body)).toEqual({
       canUndo: true,
       count: 2,
-      at: (JSON.parse(approveAll.body) as { at: string }).at,
+      batchId: (JSON.parse(approveAll.body) as { batchId: string }).batchId,
     });
 
     const undoRes = await rawRequest(port, {

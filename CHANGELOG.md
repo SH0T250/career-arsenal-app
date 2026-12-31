@@ -6,7 +6,7 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ### Fixed
 
-- **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically.
+- **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically. Undo now refuses to reverse a different set of approvals made in another tab.
 
 ### Changed
 
