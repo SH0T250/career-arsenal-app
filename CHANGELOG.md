@@ -10,7 +10,7 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ### Changed
 
-- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures to confirm they do not depend on the current date.
+- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures and confirmed that none of them will fail as time passes.
 
 ## [0.2.0] - 2026-12-31
 

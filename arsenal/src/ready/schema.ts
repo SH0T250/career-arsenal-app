@@ -245,6 +245,8 @@ export interface ReadyRecruiters {
 export interface ReadyApproveAllUndoState {
   canUndo: boolean;
   count: number;
+  /** Timestamp that identifies the saved Approve All batch. */
+  at?: string;
 }
 
 export interface ReadyPayload {

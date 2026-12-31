@@ -378,7 +378,9 @@ export function getApproveAllUndoState(db: Database): ReadyApproveAllUndoState {
       still += 1;
     }
   }
-  return { canUndo: still > 0, count: still };
+  return still > 0
+    ? { canUndo: true, count: still, at: snap.stamped_at }
+    : { canUndo: false, count: still };
 }
 
 function loadFilePackets(

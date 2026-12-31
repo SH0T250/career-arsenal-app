@@ -102,7 +102,7 @@ import {
  * }} careerCosts
  * @property {{ updated: string; note: string; items: { name: string; firm: string; role: string; location: string; pay: string; date: string; kind: "interview" | "recruiter"; note: string }[] }} recruiters
  * @property {{ updated: string; source: string; tools: { name: string; result: string; note: string }[]; needsUser: { id: string; title: string; detail: string; required: boolean }[]; failing: number }} toolHealth
- * @property {{ canUndo: boolean; count: number }} undoState
+ * @property {{ canUndo: boolean; count: number; at?: string }} undoState
  */
 
 /**
@@ -542,22 +542,28 @@ export function mountReady(doc) {
   }
 
   // Keep the detailed Approve All result across live refreshes while the same
-  // number of approved packets can still be undone. A fresh page shows the generic note.
-  /** @type {{ text: string; count: number } | null} */
+  // batch, with the same number of undoable packets, can still be undone.
+  /** @type {{ text: string; count: number; at: string | undefined } | null} */
   let approveAllResult = null;
 
-  /** @param {number} count */
-  function undoNote(count) {
-    if (approveAllResult && approveAllResult.count === count) return approveAllResult.text;
+  /** @param {{ count: number; at?: string }} state */
+  function undoNote(state) {
+    if (
+      approveAllResult &&
+      approveAllResult.count === state.count &&
+      approveAllResult.at === state.at
+    ) {
+      return approveAllResult.text;
+    }
     approveAllResult = null;
-    return `Approve All changed ${count}.`;
+    return `Approve All changed ${state.count}.`;
   }
 
   function syncUndoBanner() {
     if (!lastPayload || confirmingApproveAll) return;
     if (lastPayload.undoState.canUndo) {
       if (!approveNote.textContent || undoBtn.hidden === false) {
-        approveNote.textContent = undoNote(lastPayload.undoState.count);
+        approveNote.textContent = undoNote(lastPayload.undoState);
       }
       undoBtn.hidden = false;
     } else {
@@ -590,7 +596,7 @@ export function mountReady(doc) {
       confirmTimer = null;
     }
     if (lastPayload?.undoState.canUndo) {
-      setApproveNote(undoNote(lastPayload.undoState.count), true);
+      setApproveNote(undoNote(lastPayload.undoState), true);
     } else {
       setApproveNote("");
     }
@@ -735,7 +741,7 @@ export function mountReady(doc) {
         eligible: eligibleRows,
       });
       const out =
-        /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; error?: unknown }} */ (
+        /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; at?: string; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
       if (!res.ok || !out.ok) {
@@ -747,8 +753,29 @@ export function mountReady(doc) {
       const count = Number(out.count ?? 0);
       const skipped = Number(out.skippedCount ?? 0);
       const result = formatApproveAllResult(count, skipped);
-      approveAllResult = out.canUndo ? { text: result, count } : null;
+      if (out.canUndo && count > 0) {
+        approveAllResult = { text: result, count, at: out.at };
+      } else if (out.canUndo && lastPayload?.undoState.canUndo) {
+        // Nothing changed; keep this result alongside the earlier batch's Undo.
+        approveAllResult = {
+          text: result,
+          count: lastPayload.undoState.count,
+          at: lastPayload.undoState.at,
+        };
+      } else {
+        approveAllResult = null;
+      }
       setApproveNote(result, Boolean(out.canUndo));
+      // If a newer refresh already rendered a different batch, show the current state.
+      if (
+        approveAllResult &&
+        lastPayload?.undoState.canUndo &&
+        lastPayload.undoState.at !== undefined &&
+        approveAllResult.at !== undefined &&
+        lastPayload.undoState.at > approveAllResult.at
+      ) {
+        setApproveNote(undoNote(lastPayload.undoState), true);
+      }
     } catch {
       setApproveNote("Could not approve. Is the local server running?");
       await load();

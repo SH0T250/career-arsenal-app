@@ -332,7 +332,7 @@ describe("ready regressions: Approve All skips incomplete packets", () => {
       [3, ""],
       [4, "approve"],
     ]);
-    expect(after.undoState).toEqual({ canUndo: true, count: 2 });
+    expect(after.undoState).toEqual({ canUndo: true, count: 2, at: expect.any(String) });
   });
 
   it("reports skipped packets over HTTP and handles more than 200 reviewed rows", async () => {

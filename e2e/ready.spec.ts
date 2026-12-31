@@ -276,11 +276,14 @@ test.describe("Ready to Send page", () => {
       await liveConnected;
 
       const refresh = async (): Promise<void> => {
-        const response = page.waitForResponse(
-          (r) => new URL(r.url()).pathname === "/api/ready" && r.request().method() === "GET",
+        // Match a request that starts after this broadcast, not an earlier response.
+        const request = page.waitForRequest(
+          (r) => new URL(r.url()).pathname === "/api/ready" && r.method() === "GET",
         );
         harness.liveHub.broadcastRefresh();
-        await (await response).finished();
+        const response = await (await request).response();
+        if (!response) throw new Error("Ready queue refresh did not return a response.");
+        await response.finished();
         await page.evaluate(
           () =>
             new Promise<void>((resolve) => {
@@ -319,6 +322,65 @@ test.describe("Ready to Send page", () => {
       await expect(page.locator(".ready-undo-link")).toBeVisible();
       await expect(note).toHaveText("Approve All changed 1.");
     } finally {
+      await harness.close();
+    }
+  });
+
+  test("replaces the detailed result when another tab approves a different batch of the same size", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedReadyServer();
+    const other = await page.context().newPage();
+    try {
+      const add = (packet: Record<string, unknown>): void => {
+        createReadyPacket(harness.wsDb.db, readyPacketCreateSchema.parse(packet));
+      };
+      add({
+        row: 1,
+        company: "Northwind Labs",
+        role: "Platform Engineer",
+        cover: "northwind-cover.pdf",
+      });
+      add({
+        row: 2,
+        company: "Paper Lantern Studio",
+        role: "Product Analyst",
+        noCoverNote: "Recruiter outreach",
+      });
+
+      await page.goto(harness.baseUrl + "/#ready");
+      const approveAll = page.locator("#ready-approve-all");
+      await expect(approveAll).toHaveText("Approve All (1)");
+      await approveAll.click();
+      await expect(approveAll).toHaveText("Click again to approve 1");
+      await approveAll.click();
+      await expect(page.locator("#ready-approve-note")).toHaveText(
+        "Approved 1. Skipped 1 that still needs a cover letter.",
+      );
+
+      // Hold the skipped packet so the second batch approves only the new complete packet.
+      await page.locator('.ready-card[data-row="2"] button[data-decision="hold"]').click();
+      await expect(page.locator("#ready-held-box")).toBeVisible();
+      add({
+        row: 3,
+        company: "Harbor Point Analytics",
+        role: "Implementation Specialist",
+        cover: "harbor-cover.pdf",
+      });
+
+      await other.goto(harness.baseUrl + "/#ready");
+      const otherApprove = other.locator("#ready-approve-all");
+      await expect(otherApprove).toHaveText("Approve All (1)");
+      await otherApprove.click();
+      await expect(otherApprove).toHaveText("Click again to approve 1");
+      await otherApprove.click();
+      await expect(other.locator("#ready-approve-note")).toHaveText("Approved 1.");
+
+      await page.locator("#refresh-button").click();
+      await expect(page.locator("#ready-approve-note")).toHaveText("Approve All changed 1.");
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+    } finally {
+      await other.close();
       await harness.close();
     }
   });
