@@ -8,14 +8,19 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { withWorkspaceLock } from "../arsenal/src/targeting/presets.ts";
 import { openWorkspaceDatabase } from "../arsenal/src/db/workspace.ts";
 import {
+  DEMO_BROWSER_MARKER,
   DEMO_TEMP_PREFIX,
+  demoBrowserProfile,
+  pathIsSameOrInside,
   DEMO_WORKSPACE_MARKER,
   DemoSafetyError,
   assertDemoWorkspaceSafe,
@@ -383,5 +388,155 @@ describe("npm run demo process", () => {
     expect(code).toBe(1);
     expect(output).toContain("Demo mode refused to start");
     expect(existsSync(join(realRoot, ".arsenal"))).toBe(false);
+  }, 30_000);
+});
+
+describe("demo mode review regressions", () => {
+  it("distinguishes separate Windows drives from nested Windows folders", () => {
+    expect(pathIsSameOrInside("C:\\Temp\\career-arsenal-demo-abc", "D:\\a\\repo", "win32")).toBe(
+      false,
+    );
+    expect(pathIsSameOrInside("D:\\a\\repo", "C:\\Temp\\career-arsenal-demo-abc", "win32")).toBe(
+      false,
+    );
+    expect(pathIsSameOrInside("C:\\Temp\\demo", "C:\\Temp", "win32")).toBe(true);
+    expect(pathIsSameOrInside("C:\\Temp", "C:\\Temp", "win32")).toBe(true);
+    expect(pathIsSameOrInside("C:\\Other", "C:\\Temp", "win32")).toBe(false);
+    expect(pathIsSameOrInside("C:\\Temp\\..draft", "C:\\Temp", "win32")).toBe(true);
+  });
+
+  it("keeps demo locks in the demo folder and refuses outside or linked lock folders", async () => {
+    const dir = tempDir();
+    const outside = tempDir("arsenal-real-workspace-");
+    const home = tempDir("arsenal-test-home-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("CAREER_ARSENAL_DEMO", "1");
+    try {
+      const locks = join(dir, ".arsenal-locks");
+      vi.stubEnv("CAREER_ARSENAL_LOCK_DIR", locks);
+      await withWorkspaceLock(dir, async () => {
+        expect(existsSync(locks)).toBe(true);
+        expect(readdirSync(locks).length).toBeGreaterThan(0);
+      });
+
+      for (const invalid of [outside, dir, join(dir, "..", "outside-locks")]) {
+        vi.stubEnv("CAREER_ARSENAL_LOCK_DIR", invalid);
+        const action = vi.fn(async () => undefined);
+        await expect(withWorkspaceLock(dir, action)).rejects.toThrow();
+        expect(action).not.toHaveBeenCalled();
+      }
+
+      rmSync(locks, { recursive: true, force: true });
+      symlinkSync(outside, locks, process.platform === "win32" ? "junction" : "dir");
+      vi.stubEnv("CAREER_ARSENAL_LOCK_DIR", locks);
+      const action = vi.fn(async () => undefined);
+      await expect(withWorkspaceLock(dir, action)).rejects.toThrow();
+      expect(action).not.toHaveBeenCalled();
+      expect(readdirSync(outside)).toEqual([]);
+      expect(existsSync(join(home, ".arsenal-locks"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      const locks = join(dir, ".arsenal-locks");
+      if (existsSync(locks)) {
+        try {
+          unlinkSync(locks);
+        } catch {
+          rmSync(locks, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+
+  async function startOwner(): Promise<ChildProcess> {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    await new Promise<void>((done, fail) => {
+      child.once("spawn", done);
+      child.once("error", fail);
+    });
+    return child;
+  }
+
+  function exited(child: ChildProcess): Promise<number | null> {
+    if (child.exitCode !== null || child.signalCode !== null)
+      return Promise.resolve(child.exitCode);
+    return new Promise((done) => child.once("exit", (code) => done(code)));
+  }
+
+  it("cleans only its own workspace and browser profile after its owner exits", async () => {
+    const base = tempDir("arsenal-watchdog-test-");
+    const real = tempDir("arsenal-real-workspace-");
+    const dir = mkdtempSync(join(base, DEMO_TEMP_PREFIX));
+    const other = mkdtempSync(join(base, DEMO_TEMP_PREFIX));
+    const profile = demoBrowserProfile(dir);
+    mkdirSync(profile);
+    writeFileSync(join(dir, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    writeFileSync(join(other, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    writeFileSync(join(profile, DEMO_WORKSPACE_MARKER), DEMO_BROWSER_MARKER);
+    // An old sidecar must never redirect cleanup to another demo run.
+    const sidecar = dir + ".browser-profile";
+    writeFileSync(sidecar, other + "\n");
+
+    const owner = await startOwner();
+    const watchdog = spawn(
+      process.execPath,
+      [join(repoRoot, "arsenal", "scripts", "demo-watchdog.ts"), dir, String(owner.pid)],
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TMPDIR: base,
+          TEMP: base,
+          TMP: base,
+          CAREER_OPS_ROOT: real,
+        },
+      },
+    );
+    try {
+      await new Promise((done) => setTimeout(done, 1500));
+      expect(existsSync(dir)).toBe(true);
+      expect(watchdog.exitCode).toBeNull();
+      owner.kill("SIGKILL");
+      await exited(owner);
+      expect(await exited(watchdog)).toBe(0);
+      expect(existsSync(dir)).toBe(false);
+      expect(existsSync(profile)).toBe(false);
+      expect(existsSync(other)).toBe(true);
+      expect(readFileSync(sidecar, "utf8")).toBe(other + "\n");
+    } finally {
+      owner.kill("SIGKILL");
+      watchdog.kill("SIGKILL");
+      await Promise.all([exited(owner), exited(watchdog)]);
+    }
+  }, 30_000);
+
+  it("does not delete an unmarked folder when the cleanup helper runs", async () => {
+    const base = tempDir("arsenal-watchdog-test-");
+    const real = tempDir("arsenal-real-workspace-");
+    const dir = mkdtempSync(join(base, DEMO_TEMP_PREFIX));
+    writeFileSync(join(dir, "keep.txt"), "keep");
+    const owner = await startOwner();
+    owner.kill("SIGKILL");
+    await exited(owner);
+    const watchdog = spawn(
+      process.execPath,
+      [join(repoRoot, "arsenal", "scripts", "demo-watchdog.ts"), dir, String(owner.pid)],
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        env: { ...process.env, TMPDIR: base, TEMP: base, TMP: base, CAREER_OPS_ROOT: real },
+      },
+    );
+    try {
+      await new Promise((done) => setTimeout(done, 1800));
+      expect(readFileSync(join(dir, "keep.txt"), "utf8")).toBe("keep");
+    } finally {
+      watchdog.kill("SIGKILL");
+      await exited(watchdog);
+    }
   }, 30_000);
 });

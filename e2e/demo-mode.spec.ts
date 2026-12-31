@@ -107,3 +107,77 @@ test("the normal server does not report demo mode", async ({ request, baseURL })
   expect(res.ok()).toBe(true);
   expect(await res.json()).toEqual({ ok: true, demo: false });
 });
+
+test("demo top bar keeps profiles and status controls separate across screen widths", async ({
+  page,
+}) => {
+  await watchCsp(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(demoUrl + "/#overview");
+  await expect(page.locator("#demo-mode-chip")).toBeVisible();
+  await expect(page.locator("#profile-switcher button[role='radio']")).toHaveCount(3);
+
+  for (const extra of [false, true]) {
+    if (extra) {
+      await page.evaluate(() => {
+        const switcher = document.getElementById("profile-switcher");
+        const original = switcher?.querySelector("button[role='radio']");
+        if (!switcher || !original) throw new Error("profile switcher missing");
+        for (let i = 1; i <= 4; i += 1) {
+          const button = original.cloneNode(true);
+          button.textContent = "Extra Profile " + String(i);
+          switcher.append(button);
+        }
+      });
+    }
+    for (const width of [1920, 1440, 1400, 1280, 1279, 1201, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect
+        .poll(
+          async () =>
+            page.evaluate((withExtra) => {
+              const problems: string[] = [];
+              const switcher = document.getElementById("profile-switcher");
+              const header = document.querySelector("header.topbar");
+              if (!switcher || !header) return ["missing header"];
+              const controls = Array.from(
+                header.querySelectorAll(
+                  ".topbar-left > *, .topbar-meta > *, .topbar-right > .global-search, .topbar-utilities",
+                ),
+              ).filter((el) => el.getBoundingClientRect().width > 0);
+              controls.forEach((el, index) => {
+                const a = el.getBoundingClientRect();
+                if (a.left < -1 || a.right > window.innerWidth + 1)
+                  problems.push("outside viewport: " + (el.id || el.className));
+                for (const other of controls.slice(index + 1)) {
+                  const b = other.getBoundingClientRect();
+                  const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                  const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                  if (x > 1 && y > 1)
+                    problems.push(
+                      "overlap: " +
+                        (el.id || el.className) +
+                        " and " +
+                        (other.id || other.className),
+                    );
+                }
+              });
+              if (!withExtra && switcher.scrollWidth > switcher.clientWidth + 1)
+                problems.push("profile labels clipped");
+              if (window.innerWidth >= 901) {
+                const rail = document.querySelector("nav.rail");
+                if (
+                  rail &&
+                  rail.getBoundingClientRect().top < header.getBoundingClientRect().bottom - 1
+                )
+                  problems.push("navigation overlaps header");
+              }
+              return problems;
+            }, extra),
+          { message: "top bar at " + String(width) + (extra ? " with extra profiles" : "") },
+        )
+        .toEqual([]);
+    }
+  }
+  expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
+});

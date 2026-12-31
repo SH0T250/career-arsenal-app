@@ -1,18 +1,21 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
+  DEMO_BROWSER_MARKER,
+  DEMO_SERVER_FILE,
   DEMO_TEMP_PREFIX,
   DEMO_WORKSPACE_MARKER,
   DemoSafetyError,
   assertDemoWorkspaceSafe,
   assertTempBaseSafe,
+  demoBrowserProfile,
   demoServerEnv,
   findRealWorkspace,
-  isDemoWorkspaceRoot,
+  removeDemoBrowserProfile,
   removeDemoWorkspace,
   seedDemoWorkspace,
 } from "../src/demo-mode.ts";
@@ -137,22 +140,26 @@ async function main(): Promise<void> {
   const demoRoot = mkdtempSync(join(tmpdir(), DEMO_TEMP_PREFIX));
   // The browser profile lives beside the workspace, not inside it, so an open
   // browser window cannot keep the workspace folder from being deleted.
-  let profileDir: string | undefined;
-  const removeProfile = (): void => {
-    if (profileDir && isDemoWorkspaceRoot(profileDir)) removeDemoWorkspace(profileDir);
-  };
-  const profileNote = join(dirname(demoRoot), basename(demoRoot) + ".browser-profile");
+  const profileDir = demoBrowserProfile(demoRoot);
+  let ownsProfile = false;
   const cleanup = (): boolean => {
     let gone = false;
+    let profileGone = true;
+    try {
+      if (ownsProfile) {
+        assertDemoWorkspaceSafe(profileDir, real);
+        profileGone = removeDemoBrowserProfile(demoRoot);
+      }
+    } catch {
+      profileGone = false;
+    }
     try {
       assertDemoWorkspaceSafe(demoRoot, real);
       gone = removeDemoWorkspace(demoRoot);
     } catch {
       // Never delete a folder the guard does not recognize as ours.
     }
-    removeProfile();
-    rmSync(profileNote, { force: true });
-    return gone;
+    return gone && profileGone;
   };
 
   const state: { child: ChildProcess | undefined } = { child: undefined };
@@ -172,6 +179,40 @@ async function main(): Promise<void> {
 
   try {
     assertDemoWorkspaceSafe(demoRoot, real);
+    writeFileSync(join(demoRoot, DEMO_WORKSPACE_MARKER), "career-arsenal-demo-workspace\n");
+    // Windows ends the server together with a force-killed launcher, so neither
+    // can clean up. A detached watchdog deletes the throwaway folder once both are gone.
+    const watchdogArgs = [
+      resolve(repoRoot, "arsenal", "scripts", "demo-watchdog.ts"),
+      demoRoot,
+      String(process.pid),
+    ];
+    const warnWatchdog = (): void => {
+      console.error("The backup cleanup helper could not start. Stop the demo with Ctrl+C.");
+    };
+    try {
+      if (process.platform === "win32") {
+        const [script, ...rest] = watchdogArgs;
+        const launched = spawnSync(process.execPath, [script ?? "", "--launch-detached", ...rest], {
+          stdio: "ignore",
+          windowsHide: true,
+          cwd: tmpdir(),
+          timeout: 10000,
+        });
+        if (launched.error || launched.status !== 0) warnWatchdog();
+      } else {
+        const watchdog = spawn(process.execPath, watchdogArgs, {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          cwd: tmpdir(),
+        });
+        watchdog.on("error", warnWatchdog);
+        watchdog.unref();
+      }
+    } catch {
+      warnWatchdog();
+    }
     await seedDemoWorkspace(demoRoot, { repoRoot });
     assertDemoWorkspaceSafe(demoRoot, real);
   } catch (error) {
@@ -193,26 +234,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  writeFileSync(join(demoRoot, DEMO_SERVER_FILE), "starting\n");
   const server = spawn(process.execPath, [resolve(repoRoot, "arsenal", "scripts", "serve.ts")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     env: demoServerEnv(process.env, demoRoot, port),
   });
   state.child = server;
-  // Windows ends the server together with a force-killed launcher, so neither
-  // can clean up. A detached watchdog deletes the throwaway folder once both are gone.
-  if (server.pid) {
-    const watchdog = spawn(
-      process.execPath,
-      [
-        resolve(repoRoot, "arsenal", "scripts", "demo-watchdog.ts"),
-        demoRoot,
-        String(process.pid),
-        String(server.pid),
-      ],
-      { detached: true, stdio: "ignore", windowsHide: true },
-    );
-    watchdog.unref();
-  }
+  if (server.pid) writeFileSync(join(demoRoot, DEMO_SERVER_FILE), String(server.pid) + "\n");
 
   server.on("exit", (code) => {
     const gone = cleanup();
@@ -250,9 +278,10 @@ async function main(): Promise<void> {
     (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
   if (!skipOpen) {
     try {
-      profileDir = mkdtempSync(join(tmpdir(), DEMO_TEMP_PREFIX + "browser-"));
-      writeFileSync(join(profileDir, DEMO_WORKSPACE_MARKER), "demo browser profile\n");
-      writeFileSync(profileNote, profileDir + "\n");
+      assertDemoWorkspaceSafe(profileDir, real);
+      mkdirSync(profileDir, { mode: 0o700 });
+      ownsProfile = true;
+      writeFileSync(join(profileDir, DEMO_WORKSPACE_MARKER), DEMO_BROWSER_MARKER);
       const browserPath = findAppBrowser(process.platform, process.env);
       const spec = buildBrowserLaunchCommand({
         url: url + "/",

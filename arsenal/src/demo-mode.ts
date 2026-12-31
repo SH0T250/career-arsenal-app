@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, posix, win32 } from "node:path";
 import { actionQueueCreateSchema } from "./action-queue/schema.ts";
 import { createActionQueueItem } from "./action-queue/store.ts";
 import { applyAnswerAction } from "./answers/bank.ts";
@@ -90,10 +90,20 @@ export function realish(path: string): string {
   return resolve(path);
 }
 
-function sameOrInside(child: string, parent: string): boolean {
-  const rel = relative(fold(parent), fold(child));
+export function pathIsSameOrInside(
+  child: string,
+  parent: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const paths = platform === "win32" ? win32 : posix;
+  const rel = paths.relative(parent, child);
   if (rel === "") return true;
-  return rel !== ".." && !rel.startsWith(`..${sep}`);
+  // On Windows, two different drives have an absolute relative path. Neither contains the other.
+  return !paths.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + paths.sep);
+}
+
+function sameOrInside(child: string, parent: string): boolean {
+  return pathIsSameOrInside(fold(child), fold(parent));
 }
 
 function overlaps(a: string, b: string): boolean {
@@ -204,6 +214,37 @@ export function isDemoWorkspace(env: NodeJS.ProcessEnv, dataRoot: string): boole
   return isDemoWorkspaceRoot(dataRoot);
 }
 
+/** The browser profile belongs to exactly one demo run and has a name derived from its workspace. */
+export function demoBrowserProfile(demoRoot: string): string {
+  const dir = resolve(demoRoot);
+  return join(dirname(dir), basename(dir) + ".browser");
+}
+
+export const DEMO_BROWSER_MARKER = "demo browser profile\n";
+/** Records the demo server process so the cleanup helper can start before the server does. */
+export const DEMO_SERVER_FILE = ".career-arsenal-demo-server";
+
+export function removeDemoBrowserProfile(demoRoot: string): boolean {
+  const profile = demoBrowserProfile(demoRoot);
+  try {
+    if (!existsSync(profile)) return !linkExists(profile);
+    if (readFileSync(join(profile, DEMO_WORKSPACE_MARKER), "utf8") !== DEMO_BROWSER_MARKER)
+      return false;
+  } catch {
+    return false;
+  }
+  return removeDemoWorkspace(profile);
+}
+
+function linkExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Deletes a demo workspace, but only when it is a marked demo folder in the temp
  * folder. Used by the launcher on exit and by the demo server when its launcher
@@ -213,6 +254,23 @@ export function removeDemoWorkspace(dataRoot: string): boolean {
   if (!isDemoWorkspaceRoot(dataRoot)) return !existsSync(dataRoot);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
+      // Keep the ownership marker until every other entry is gone, so a locked
+      // browser file on Windows does not prevent a later cleanup attempt.
+      const children = readdirSync(dataRoot).filter((name) => name !== DEMO_WORKSPACE_MARKER);
+      let remaining = false;
+      for (const name of children) {
+        try {
+          rmSync(join(dataRoot, name), {
+            recursive: true,
+            force: true,
+            maxRetries: 2,
+            retryDelay: 100,
+          });
+        } catch {
+          remaining = true;
+        }
+      }
+      if (remaining) continue;
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch {
       // Retry below.

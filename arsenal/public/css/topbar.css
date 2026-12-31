@@ -843,68 +843,198 @@
     flex-basis: 190px;
     min-width: 150px;
   }
-}
 
-/* Single-row desktop widths with extra profiles or the Demo Mode chip: keep the
-   wordmark and every profile label whole. The wordmark never shrinks, profile
-   segments keep their full label width (the switcher scrolls sideways instead
-   of clipping a word), and the last-scan text steps aside before anything clips. */
-@media (min-width: 1201px) {
-  .topbar .brand {
-    flex: 0 0 auto;
-  }
-
-  .topbar .brand-name {
-    overflow-wrap: normal;
-  }
-
-  .topbar-left {
-    flex: 1 0 auto;
-  }
-
-  .topbar-ready-pill {
-    flex: 0 0 auto;
-    margin-left: 6px;
-  }
-
-  .profile-switcher {
-    flex: 0 1 auto;
-    min-width: 0;
-    margin-left: 4px;
-    max-width: calc(100vw - 940px);
-  }
-
+  .topbar .brand,
+  .topbar-ready-pill,
+  .topbar .status-chip,
+  .demo-mode-chip,
+  .topbar-meta-link,
   .profile-segment {
     flex: 0 0 auto;
   }
-}
 
-@media (min-width: 1201px) and (max-width: 1399px) {
-  #last-scan-link {
-    display: none;
+  .topbar .brand-name,
+  .topbar .status-chip {
+    overflow-wrap: normal;
+    white-space: nowrap;
   }
-}
 
-@media (min-width: 1280px) and (max-width: 1399px) {
-  .profile-switcher {
-    max-width: calc(100vw - 1020px);
+  .topbar-left {
+    flex: 0 1 auto;
+    min-width: 0;
   }
-}
 
-@media (min-width: 1400px) {
+  .topbar-right {
+    flex: 1 100 auto;
+    min-width: min-content;
+  }
+
+  .topbar-meta {
+    flex: 0 0 auto;
+    min-width: max-content;
+  }
+
+  .topbar-ready-pill {
+    margin-left: 6px;
+  }
+
+  /* The switcher uses whatever space remains. With many profiles it can scroll
+     sideways without covering the wordmark or the status controls. */
   .profile-switcher {
-    max-width: calc(100vw - 1120px);
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: 4px;
   }
 }
 
 @media (min-width: 1201px) {
-  .topbar .status-chip {
-    flex: 0 0 auto;
-    white-space: nowrap;
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar {
+    gap: 8px 12px;
   }
 
-  .demo-mode-chip,
-  .topbar-meta-link {
-    flex: 0 0 auto;
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar
+    .brand {
+    gap: 8px;
+    margin-right: 0;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar
+    .brand-name {
+    font-size: 16.5px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar-left {
+    gap: 6px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar-right {
+    gap: 6px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar-ready-pill {
+    padding: 0 10px;
+    margin-left: 2px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .profile-segment {
+    padding: 0 8px;
+    font-size: 0.77rem;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar-meta {
+    gap: 4px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar-meta-link {
+    padding: 0 6px;
+  }
+
+  .shell[data-topbar-fit="compact"] .topbar .status-chip,
+  .shell[data-topbar-fit="hide-date"] .topbar .status-chip,
+  .shell[data-topbar-fit="hide-scan"] .topbar .status-chip,
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .demo-mode-chip {
+    padding: 4px 8px;
+  }
+
+  .shell:is(
+      [data-topbar-fit="compact"],
+      [data-topbar-fit="hide-date"],
+      [data-topbar-fit="hide-scan"]
+    )
+    .topbar
+    .global-search {
+    flex-basis: 150px;
+    min-width: 112px;
+  }
+
+  .shell[data-topbar-fit="hide-date"] #topbar-date,
+  .shell[data-topbar-fit="hide-scan"] #topbar-date,
+  .shell[data-topbar-fit="hide-scan"] #last-scan-link {
+    display: none;
+  }
+
+  /* Last resort: the same two-row layout used on tablets. */
+  .shell[data-topbar-fit="wrapped"] {
+    --topbar-height: 132px;
+  }
+
+  .shell[data-topbar-fit="wrapped"] .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--topbar-height);
+    gap: 10px 12px;
+    padding: 10px 20px 12px 19px;
+  }
+
+  .shell[data-topbar-fit="wrapped"] .topbar-left {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .shell[data-topbar-fit="wrapped"] .topbar-right {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px solid rgb(255 255 255 / 6%);
+  }
+
+  .shell[data-topbar-fit="wrapped"] .topbar-meta-text {
+    display: inline;
+  }
+
+  .shell[data-topbar-fit="wrapped"] .topbar .global-search {
+    flex: 1 1 260px;
+    max-width: 340px;
   }
 }

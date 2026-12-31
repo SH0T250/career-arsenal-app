@@ -800,6 +800,75 @@ export function mountTopbar(doc, options) {
   doc.addEventListener("click", onDocumentClick);
   window.addEventListener("storage", onStorage);
 
+  // Fit the desktop header to its actual content and the available width.
+  // Tighten spacing first, then hide secondary status text, then use two rows.
+  const header = profileSwitcher.closest("header.topbar");
+  const shell = header?.closest(".shell") ?? null;
+  const desktop = window.matchMedia("(min-width: 1201px)");
+  let layoutFrame = 0;
+
+  function headerFits() {
+    if (!header) return true;
+    const left = header.querySelector(".topbar-left");
+    const right = header.querySelector(".topbar-right");
+    const meta = header.querySelector(".topbar-meta");
+    if (!left || !right || !meta) return true;
+    if (profileSwitcher.scrollWidth > profileSwitcher.clientWidth + 1) return false;
+    const items = [
+      ...Array.from(left.children),
+      ...Array.from(meta.children),
+      ...Array.from(right.children).filter((item) => item !== meta),
+    ].filter((item) => item.getBoundingClientRect().width > 0);
+    const outer = header.getBoundingClientRect();
+    const paddingRight = Number.parseFloat(window.getComputedStyle(header).paddingRight) || 0;
+    let previousRight = outer.left;
+    for (const item of items) {
+      const rect = item.getBoundingClientRect();
+      if (rect.left < previousRight - 1) return false;
+      if (rect.right > outer.right - paddingRight + 1) return false;
+      if (item !== profileSwitcher && item.scrollWidth > item.clientWidth + 2) return false;
+      previousRight = rect.right;
+    }
+    const leftRect = left.getBoundingClientRect();
+    const rightRect = right.getBoundingClientRect();
+    return leftRect.right <= rightRect.left + 1;
+  }
+
+  function fitHeader() {
+    layoutFrame = 0;
+    if (destroyed || !header || !shell) return;
+    shell.removeAttribute("data-topbar-fit");
+    if (!desktop.matches || header.getBoundingClientRect().width === 0) return;
+    if (headerFits()) return;
+    for (const mode of ["compact", "hide-date", "hide-scan"]) {
+      shell.setAttribute("data-topbar-fit", mode);
+      if (headerFits()) return;
+    }
+    shell.setAttribute("data-topbar-fit", "wrapped");
+  }
+
+  function scheduleHeaderFit() {
+    if (destroyed || layoutFrame !== 0) return;
+    layoutFrame = window.requestAnimationFrame(fitHeader);
+  }
+
+  const headerMutations = new MutationObserver(scheduleHeaderFit);
+  const headerResize =
+    typeof ResizeObserver === "function" ? new ResizeObserver(scheduleHeaderFit) : null;
+  if (header && shell) {
+    headerMutations.observe(header, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+    headerResize?.observe(header);
+    window.addEventListener("resize", scheduleHeaderFit);
+    void doc.fonts?.ready.then(scheduleHeaderFit);
+    scheduleHeaderFit();
+  }
+
   renderDate(new Date());
   renderProfileButtons();
   buildAccentPopover();
@@ -819,6 +888,10 @@ export function mountTopbar(doc, options) {
     getActiveProfile: () => activeProfile,
     destroy: () => {
       destroyed = true;
+      headerMutations.disconnect();
+      headerResize?.disconnect();
+      window.removeEventListener("resize", scheduleHeaderFit);
+      if (layoutFrame !== 0) window.cancelAnimationFrame(layoutFrame);
       cancelPendingSearch();
       accentObserver.disconnect();
       doc.removeEventListener("keydown", onGlobalKeyDown);

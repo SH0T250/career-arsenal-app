@@ -99,17 +99,49 @@ const workspaceLocks = new Map<string, Promise<void>>();
 
 const DEFAULT_ENGINE_DIR = resolve(repoRootFromImport(import.meta.url), "engine");
 
+async function demoCrossProcessLockDir(dataRoot: string, override: string): Promise<string> {
+  const normalize = (path: string): string =>
+    process.platform === "win32" ? path.toLowerCase() : path;
+  const expected = join(resolve(dataRoot), ".arsenal-locks");
+  if (!isAbsolute(override) || normalize(resolve(override)) !== normalize(expected)) {
+    throw new TargetingError(
+      503,
+      "workspace_busy",
+      "The demo lock folder must be inside the demo workspace.",
+    );
+  }
+  const canonicalRoot = await realpath(dataRoot);
+  const dir = join(canonicalRoot, ".arsenal-locks");
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const stat = await lstat(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new TargetingError(
+      503,
+      "workspace_busy",
+      "The demo lock folder must not be a linked folder.",
+    );
+  }
+  const canonical = await realpath(dir);
+  if (normalize(dirname(canonical)) !== normalize(canonicalRoot)) {
+    throw new TargetingError(
+      503,
+      "workspace_busy",
+      "The demo lock folder must be inside the demo workspace.",
+    );
+  }
+  return canonical;
+}
+
 /**
  * Cross-process lock directory under the user's home folder, keyed by the real
  * workspace path, so two server processes sharing one workspace serialize preset
  * changes even when they use different TEMP or TMP folders, without writing lock
  * files into the workspace (or the protected engine/).
  */
-function isInsideDemoRoot(child: string, parent: string): boolean {
-  const rel = relative(parent, child);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
 async function crossProcessLockDir(dataRoot: string): Promise<string> {
   let keyPath = resolve(dataRoot);
   try {
@@ -121,12 +153,11 @@ async function crossProcessLockDir(dataRoot: string): Promise<string> {
   const key = createHash("sha256").update(keyPath).digest("hex").slice(0, 16);
   // Demo mode keeps its lock files inside the throwaway demo workspace.
   const override = process.env.CAREER_ARSENAL_LOCK_DIR?.trim();
-  const demoLock =
-    process.env.CAREER_ARSENAL_DEMO?.trim() === "1" &&
-    override &&
-    isAbsolute(override) &&
-    isInsideDemoRoot(resolve(override), resolve(dataRoot));
-  const base = demoLock && override ? override : join(homedir(), ".arsenal-locks");
+  if (process.env.CAREER_ARSENAL_DEMO?.trim() === "1" && override) {
+    const demoBase = await demoCrossProcessLockDir(dataRoot, override);
+    return join(demoBase, "arsenal-targeting-" + key + ".lock");
+  }
+  const base = join(homedir(), ".arsenal-locks");
   await mkdir(base, { recursive: true });
   return join(base, "arsenal-targeting-" + key + ".lock");
 }
