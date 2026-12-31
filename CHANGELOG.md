@@ -36,7 +36,7 @@ Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Security
 
-- **Development dependencies.** Updated the transitive linting packages `minimatch` (11.0.13 to 11.0.31) and `@isaacs/nonrecursive-glob-match` (1.1.0 to 1.1.14) to fix three moderate denial of service advisories ([GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr), [GHSA-69rp-mmxg-f33g](https://github.com/advisories/GHSA-69rp-mmxg-f33g), and [GHSA-x3pc-7mcg-p4r2](https://github.com/advisories/GHSA-x3pc-7mcg-p4r2)). `npm audit` now reports no known vulnerabilities.
+- **Development dependencies.** Updated the transitive linting packages `minimatch` (11.0.13 to 11.0.31) and `@isaacs/nonrecursive-glob-match` (1.1.0 to 1.1.14) to fix three moderate denial of service advisories ([GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr), [GHSA-69rp-mmxg-f33g](https://github.com/advisories/GHSA-69rp-mmxg-f33g), and [GHSA-x3pc-7mcg-p4r2](https://github.com/advisories/GHSA-x3pc-7mcg-p4r2)). Also updated `brace-expansion` (5.1.4 to 5.1.6), as required by the new `minimatch`. `npm audit` now reports no known vulnerabilities.
 
 ## [0.1.0] - 2026-12-19
 
