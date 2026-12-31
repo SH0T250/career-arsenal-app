@@ -66,3 +66,7 @@ arsenal/guard.local.json
 /playwright-report/
 /blob-report/
 /playwright/.cache/
+
+# Packet mirror sync state (SHA-256 hashes), written beside the data root.
+.packet-mirror-state.json
+.packet-mirror-state.json.tmp.*

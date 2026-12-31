@@ -10,10 +10,38 @@ import { loadConfig, UnsafeDataRootError } from "../src/server/config.ts";
 import { createLiveHub } from "../src/server/events.ts";
 import { appRoutes } from "../src/server/routes.ts";
 import { createWorkspaceWatcher } from "../src/server/watcher.ts";
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import { computeWorkspaceId } from "../src/desktop/paths.ts";
+import {
+  DEFAULT_APP_VERSION,
+  instanceIdSchema,
+  shutdownTokenSchema,
+} from "../src/desktop/schema.ts";
 import { basename, dirname, resolve } from "node:path";
 
 const repoRoot = repoRootFromImport(import.meta.url);
+
+function readAppVersion(root: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" && pkg.version.trim()
+      ? pkg.version.trim()
+      : DEFAULT_APP_VERSION;
+  } catch {
+    return DEFAULT_APP_VERSION;
+  }
+}
+
+const appVersion = readAppVersion(repoRoot);
+const envInstanceId = instanceIdSchema.safeParse(process.env.CAREER_ARSENAL_INSTANCE_ID);
+const instanceId = envInstanceId.success ? envInstanceId.data : randomUUID();
+const envShutdownToken = shutdownTokenSchema.safeParse(process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN);
+const shutdownToken = envShutdownToken.success ? envShutdownToken.data : undefined;
+delete process.env.CAREER_ARSENAL_SHUTDOWN_TOKEN;
+delete process.env.CAREER_ARSENAL_INSTANCE_ID;
 
 let config;
 try {
@@ -351,6 +379,21 @@ const server = await startServer({
   staticDir: config.staticDir,
   routes: appRoutes(repoRoot, {
     liveHub,
+    desktop: {
+      instanceId,
+      version: appVersion,
+      workspaceId: computeWorkspaceId(config.dataRoot),
+      ...(shutdownToken
+        ? {
+            shutdownToken,
+            onShutdown: () => stop("DESKTOP_SHUTDOWN"),
+          }
+        : {}),
+    },
+    actionQueue: {
+      db: workspaceDb.db,
+      liveHub,
+    },
     applications: {
       db: workspaceDb.db,
       workspace: {
@@ -358,6 +401,82 @@ const server = await startServer({
         engineDir: config.engineDir,
         liveHub,
       },
+    },
+    interviews: {
+      db: workspaceDb.db,
+      liveHub,
+    },
+    leads: {
+      db: workspaceDb.db,
+      liveHub,
+    },
+    mail: {
+      db: workspaceDb.db,
+      liveHub,
+    },
+    profile: {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+    },
+    documents: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    answers: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    learn: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    platforms: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    websites: {
+      dataRoot: config.dataRoot,
+    },
+    targeting: {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+      liveHub,
+    },
+    scans: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+    },
+    tools: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      repoRoot,
+      engineDir: config.engineDir,
+      liveHub,
+    },
+    edit: {
+      dataRoot: config.dataRoot,
+      engineDir: config.engineDir,
+      liveHub,
+    },
+    prep: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      repoRoot,
+      engineDir: config.engineDir,
+      liveHub,
+    },
+    ready: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
+      liveHub,
+    },
+    topbar: {
+      db: workspaceDb.db,
+      dataRoot: config.dataRoot,
     },
     getStatus: () => ({
       ok: true,

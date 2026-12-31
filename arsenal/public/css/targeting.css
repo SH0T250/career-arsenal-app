@@ -1,0 +1,609 @@
+/* Targeting page: matches the live War Room Targeting layout, sizing, and spacing. */
+
+.tg-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tg-page-h h1 {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.tg-page-sub {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.45;
+  max-width: 760px;
+}
+
+.tg-toast {
+  margin: 0;
+  padding: 10px 14px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+}
+
+.tg-toast-ok {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+}
+
+.tg-toast-err {
+  border-color: color-mix(in srgb, #ff8a8a 55%, var(--line));
+  color: #ff8a8a;
+}
+
+.tg-summary-host,
+.tg-rules-host {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tg-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.tg-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.tg-pad {
+  padding: 16px;
+}
+
+.tg-panel-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tg-panel-h h2 {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.tg-panel-h p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Live .sel-sub: small uppercase sans label. */
+.tg-sel-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tg-mt {
+  margin-top: 14px;
+}
+
+.tg-mt-sm {
+  margin-top: 8px;
+}
+
+.tg-big {
+  margin: 2px 0 12px;
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.tg-kv[hidden] {
+  display: none;
+}
+
+.tg-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px 14px;
+  margin: 0 0 14px;
+  font-size: 13px;
+}
+
+.tg-kv dt {
+  color: var(--muted);
+}
+
+.tg-kv dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* Live .chip: 11.5px, 3px 8px padding, 6px radius. */
+.tg-chip {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tg-chip-ghost {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+
+.tg-chip-acc {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+.tg-chip-warn {
+  background: rgba(255, 224, 138, 0.12);
+  border-color: rgba(255, 224, 138, 0.38);
+  color: #ffe08a;
+}
+
+.tg-chip-danger,
+.tg-chip-no {
+  background: rgba(255, 138, 138, 0.1);
+  border-color: rgba(255, 138, 138, 0.35);
+  color: #ff8a8a;
+}
+
+.tg-chip-muted {
+  color: var(--muted);
+}
+
+.tg-presets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tg-presets li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.tg-presets li:first-child {
+  border-top: 0;
+}
+
+.tg-preset-info {
+  min-width: 0;
+}
+
+.tg-preset-info b {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.tg-preset-info small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tg-inline-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.tg-input {
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.tg-input::placeholder {
+  color: var(--faint);
+}
+
+.tg-input:focus-visible,
+.tg-editor-textarea:focus-visible,
+.tg-btn:focus-visible,
+.tg-pill-tab:focus-visible,
+.tg-linkish:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tg-btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.tg-inline-form .tg-btn {
+  height: 34px;
+  padding: 0 12px;
+}
+
+.tg-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tg-btn:disabled,
+.tg-linkish:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Live .linkish: accent text link, underlined on hover. */
+.tg-linkish {
+  display: block;
+  margin: 0;
+  padding: 6px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tg-linkish:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.tg-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.tg-history li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.tg-history li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tg-history small {
+  flex: none;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.tg-hint {
+  margin: 12px 0 0;
+  color: var(--faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.tg-hint-err {
+  color: #ff8a8a;
+}
+
+.tg-loading,
+.tg-empty-inline {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Parameter editor */
+.tg-editor-body,
+.tg-editor-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tg-editor-body {
+  padding: 16px;
+}
+
+/* File tabs: inactive tabs sit flat and borderless inside one outer pill bar. */
+.tg-pill-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+
+.tg-pill-tab {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tg-pill-tab:hover:not([aria-selected="true"]) {
+  color: var(--ink);
+}
+
+.tg-pill-tab[aria-selected="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tg-editor-hint {
+  margin: 0;
+}
+
+.tg-editor-textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  box-sizing: border-box;
+}
+
+.tg-editor-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.tg-editor-meta {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tg-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* How postings are graded */
+.tg-rules-h {
+  margin: 6px 0 -6px;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.tg-lanes-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.tg-lanes-list li {
+  display: grid;
+  gap: 2px;
+}
+
+.tg-lanes-list b {
+  font-weight: 600;
+}
+
+.tg-lanes-list span {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.tg-rule-sec {
+  margin-top: 12px;
+}
+
+.tg-rule-sec h3 {
+  overflow-wrap: anywhere;
+  margin: 0 0 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.tg-rule-sec p {
+  overflow-wrap: anywhere;
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.tg-rule-sec ul {
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.tg-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 6px 22px;
+}
+
+@media (max-width: 1100px) {
+  .tg-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .tg-page-h h1 {
+    font-size: 26px;
+  }
+}
+
+@media (max-width: 420px) {
+  .tg-inline-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .tg-panel-h {
+    flex-direction: column;
+  }
+  .tg-pill-tab {
+    padding: 7px 10px;
+    font-size: 12.5px;
+  }
+  .tg-rules-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Locked editor tabs look inactive while a load or save is pending. */
+.tg-pill-tab[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tg-pill-tab[aria-disabled="true"]:hover:not([aria-selected="true"]) {
+  color: var(--muted);
+}
+
+/* Status badges never shrink or break mid-word. */
+.tg-panel-h > .tg-chip,
+.tg-presets li > .tg-chip {
+  flex: none;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.tg-editor-error {
+  margin: 0;
+}
+
+.tg-preset-error {
+  margin: 8px 0 0;
+}
+
+.tg-show-more {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 6px 4px;
+  min-height: 32px;
+  font-size: 12.5px;
+}
+
+.tg-editor-error,
+.tg-preset-error,
+.tg-loading,
+.tg-hint-err {
+  overflow-wrap: anywhere;
+}
+
+.tg-workspace-note {
+  margin: -6px 0 14px;
+}

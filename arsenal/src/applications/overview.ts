@@ -1,4 +1,28 @@
 import { z } from "zod";
+import {
+  buildOverviewPulse,
+  overviewPulseSchema,
+  type OverviewPulseOptions,
+} from "../overview/pulse.ts";
+import {
+  buildOverviewBoard,
+  buildOverviewFlow,
+  buildOverviewInsights,
+  buildOverviewNextActions,
+  buildOverviewWeekly,
+  overviewBoardSchema,
+  overviewFlowSchema,
+  overviewInsightSchema,
+  overviewNextActionSchema,
+  overviewWeeklySchema,
+  type AnalyticsAppInput,
+  type AnalyticsEventInput,
+  type OverviewBoard,
+  type OverviewFlow,
+  type OverviewInsight,
+  type OverviewNextAction,
+  type OverviewWeekly,
+} from "../overview/analytics.ts";
 import type { Database } from "../db/database.ts";
 import { withReadSnapshot } from "./query.ts";
 import {
@@ -15,24 +39,28 @@ const MAX_ACTIVITY_ITEMS = 10;
 const FOLLOWUP_DAYS = 14;
 const RECENT_DAYS = 7;
 
-export const overviewKpisSchema = z.object({
-  total: z.number().int().nonnegative(),
-  active: z.number().int().nonnegative(),
-  interviewing: z.number().int().nonnegative(),
-  offers: z.number().int().nonnegative(),
-  recent7d: z.number().int().nonnegative(),
-  scoredCount: z.number().int().nonnegative(),
-  averageScore: z.number().nullable(),
-  topScore: z.number().nullable(),
-});
+export const overviewKpisSchema = z
+  .object({
+    total: z.number().int().nonnegative(),
+    active: z.number().int().nonnegative(),
+    interviewing: z.number().int().nonnegative(),
+    offers: z.number().int().nonnegative(),
+    recent7d: z.number().int().nonnegative(),
+    scoredCount: z.number().int().nonnegative(),
+    averageScore: z.number().nullable(),
+    topScore: z.number().nullable(),
+  })
+  .strict();
 
-export const overviewStatusBucketSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  terminal: z.boolean(),
-  count: z.number().int().nonnegative(),
-  share: z.number().int().min(0).max(100),
-});
+export const overviewStatusBucketSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    terminal: z.boolean(),
+    count: z.number().int().nonnegative(),
+    share: z.number().int().min(0).max(100),
+  })
+  .strict();
 
 export const overviewAttentionReasonSchema = z.enum([
   "offer",
@@ -44,51 +72,65 @@ export const overviewAttentionReasonSchema = z.enum([
   "active",
 ]);
 
-export const overviewAttentionItemSchema = z.object({
-  id: z.string().min(1),
-  num: z.number().int().positive(),
-  company: z.string(),
-  role: z.string(),
-  date: z.string(),
-  appliedDate: z.string().nullable(),
-  appliedDateApprox: z.boolean(),
-  score: z.number().nullable(),
-  scoreText: z.string(),
-  statusId: z.string().nullable(),
-  statusLabel: z.string(),
-  terminal: z.boolean(),
-  reasonCode: overviewAttentionReasonSchema,
-  reasonLabel: z.string(),
-});
+export const overviewAttentionItemSchema = z
+  .object({
+    id: z.string().min(1),
+    num: z.number().int().positive(),
+    company: z.string(),
+    role: z.string(),
+    date: z.string(),
+    appliedDate: z.string().nullable(),
+    appliedDateApprox: z.boolean(),
+    score: z.number().nullable(),
+    scoreText: z.string(),
+    statusId: z.string().nullable(),
+    statusLabel: z.string(),
+    terminal: z.boolean(),
+    reasonCode: overviewAttentionReasonSchema,
+    reasonLabel: z.string(),
+  })
+  .strict();
 
-export const overviewActivityItemSchema = z.object({
-  key: z.string().min(1),
-  kind: z.enum(["status_event", "application"]),
-  applicationId: z.string().nullable(),
-  num: z.number().int().nonnegative(),
-  company: z.string().nullable(),
-  role: z.string().nullable(),
-  date: z.string(),
-  from: z.string().nullable(),
-  to: z.string(),
-  statusId: z.string().nullable(),
-  terminal: z.boolean(),
-  source: z.string(),
-  note: z.string(),
-  ambiguous: z.boolean(),
-});
+export const overviewActivityItemSchema = z
+  .object({
+    key: z.string().min(1),
+    kind: z.enum(["status_event", "application"]),
+    applicationId: z.string().nullable(),
+    num: z.number().int().nonnegative(),
+    company: z.string().nullable(),
+    role: z.string().nullable(),
+    date: z.string(),
+    from: z.string().nullable(),
+    to: z.string(),
+    statusId: z.string().nullable(),
+    terminal: z.boolean(),
+    source: z.string(),
+    note: z.string(),
+    ambiguous: z.boolean(),
+  })
+  .strict();
 
-export const overviewResponseSchema = z.object({
-  ok: z.literal(true),
-  trackerFound: z.boolean(),
-  syncedAt: z.string().nullable(),
-  issues: z.number().int().nonnegative(),
-  total: z.number().int().nonnegative(),
-  kpis: overviewKpisSchema,
-  breakdown: z.array(overviewStatusBucketSchema),
-  attention: z.array(overviewAttentionItemSchema),
-  activity: z.array(overviewActivityItemSchema),
-});
+export const overviewResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    trackerFound: z.boolean(),
+    syncedAt: z.string().nullable(),
+    issues: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    kpis: overviewKpisSchema,
+    breakdown: z.array(overviewStatusBucketSchema),
+    attention: z.array(overviewAttentionItemSchema),
+    activity: z.array(overviewActivityItemSchema),
+    pulse: overviewPulseSchema,
+    flow: overviewFlowSchema,
+    weekly: overviewWeeklySchema,
+    insights: z.array(overviewInsightSchema),
+    board: overviewBoardSchema,
+    nextActions: z.array(overviewNextActionSchema),
+  })
+  .strict();
+
+export type { OverviewBoard, OverviewFlow, OverviewInsight, OverviewNextAction, OverviewWeekly };
 
 export type OverviewKpis = z.infer<typeof overviewKpisSchema>;
 export type OverviewStatusBucket = z.infer<typeof overviewStatusBucketSchema>;
@@ -252,7 +294,7 @@ function compareIsoDesc(a: string | null, b: string | null): number {
  * snapshot, so KPIs, status breakdown, next-action queue, and recent activity
  * never mix two workspace syncs.
  */
-export function queryOverview(db: Database, options: { now?: () => Date } = {}): OverviewResponse {
+export function queryOverview(db: Database, options: OverviewPulseOptions = {}): OverviewResponse {
   return withReadSnapshot(db, () => {
     const now = options.now ? options.now() : new Date();
     const todayIso = cutoffIsoDate(now, 0);
@@ -265,6 +307,7 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
     for (const s of states) {
       stateIdByLower.set(s.id.toLowerCase(), s.id);
       stateIdByLower.set(s.label.toLowerCase(), s.id);
+      for (const alias of s.aliases) stateIdByLower.set(alias.toLowerCase(), s.id);
     }
     const terminalIds = new Set(states.filter((s) => s.terminal).map((s) => s.id));
 
@@ -488,6 +531,64 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       });
     }
 
+    const pulse = buildOverviewPulse(
+      db,
+      apps.map((app) => ({
+        id: app.id,
+        num: app.num,
+        effectiveDate: effectiveIsoDate(app),
+        active: app.status_id !== null && !terminalIds.has(app.status_id),
+        scored: app.score !== null && Number.isFinite(app.score),
+      })),
+      { ...options, now: () => now },
+    );
+
+    const analyticsApps: AnalyticsAppInput[] = apps.map((app) => ({
+      id: app.id,
+      num: app.num,
+      company: app.company,
+      role: app.role,
+      date: app.date,
+      effectiveDate: effectiveIsoDate(app),
+      score: app.score,
+      scoreText: app.score_text,
+      statusId: app.status_id,
+      terminal: app.status_id !== null && terminalIds.has(app.status_id),
+      duplicateNum: app.duplicate_num === 1,
+    }));
+
+    const chronologicalEvents: AnalyticsEventInput[] = [...events]
+      .sort((a, b) => {
+        const aDate = isValidCalendarIsoDate(a.date) ? a.date.trim() : "";
+        const bDate = isValidCalendarIsoDate(b.date) ? b.date.trim() : "";
+        if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+        if (a.line_no !== b.line_no) return a.line_no - b.line_no;
+        return a.id - b.id;
+      })
+      .map((ev) => ({
+        num: ev.num,
+        date: ev.date,
+        // Resolve configured labels and aliases to canonical ids before counting milestones.
+        toState: stateIdByLower.get(ev.to_state.trim().toLowerCase()) ?? ev.to_state,
+      }));
+
+    const flow = buildOverviewFlow(analyticsApps);
+    const weekly = buildOverviewWeekly(analyticsApps, chronologicalEvents, todayIso);
+    const insights = buildOverviewInsights(
+      analyticsApps,
+      weekly,
+      pulse,
+      todayIso,
+      chronologicalEvents,
+    );
+    const board = buildOverviewBoard(analyticsApps);
+    const nextActions = buildOverviewNextActions(
+      analyticsApps,
+      pulse,
+      todayIso,
+      chronologicalEvents,
+    );
+
     return overviewResponseSchema.parse({
       ok: true,
       trackerFound,
@@ -507,6 +608,12 @@ export function queryOverview(db: Database, options: { now?: () => Date } = {}):
       breakdown,
       attention,
       activity,
+      pulse,
+      flow,
+      weekly,
+      insights,
+      board,
+      nextActions,
     });
   });
 }

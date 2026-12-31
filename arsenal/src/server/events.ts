@@ -26,6 +26,9 @@ export const statusResponseSchema = z.object({
   dbReady: z.boolean(),
   watchedCount: z.number().int().min(0),
   lastChangeAt: z.string().datetime().nullable(),
+  answersOpenCount: z.number().int().min(0).optional(),
+  editReady: z.boolean().optional(),
+  prepReady: z.boolean().optional(),
 });
 
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

@@ -57,8 +57,8 @@
 
   /* Layout. */
   --rail-width: 84px;
-  --dock-height: 64px;
-  --topbar-height: 64px;
+  --dock-height: 71px;
+  --topbar-height: 72px;
   --shadow-raised: 0 12px 32px rgb(0 0 0 / 35%);
 }
 

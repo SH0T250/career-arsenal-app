@@ -19,12 +19,15 @@ export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  /** Optional machine-readable detail, such as the snapshot revision of a colliding preset. */
+  readonly snapshotRevision?: string;
+  constructor(status: number, code: string, message: string, snapshotRevision?: string) {
     super(message);
     this.name = "HttpError";
     // writeHead throws on a bad status, so anything that is not a 4xx or 5xx becomes 500.
     this.status = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
     this.code = code;
+    if (snapshotRevision !== undefined) this.snapshotRevision = snapshotRevision;
   }
 }
 
@@ -40,6 +43,7 @@ export const MAX_HEADER_BYTES = 16 * 1024;
 export interface Route {
   method: string;
   path: string;
+  prefix?: boolean;
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void;
 }
 
@@ -66,7 +70,14 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
 
 /** Every error leaves the server in this one shape. */
 export function sendError(res: ServerResponse, error: HttpError): void {
-  sendJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } });
+  sendJson(res, error.status, {
+    ok: false,
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(error.snapshotRevision !== undefined ? { snapshotRevision: error.snapshotRevision } : {}),
+    },
+  });
 }
 
 /** Reads a JSON body, counting bytes, and stops at maxBytes. */
@@ -124,7 +135,9 @@ export function checkRequest(req: IncomingMessage, port: number): void {
 
 function findRoute(req: IncomingMessage, options: ServerOptions): Route | undefined {
   const rawPath = (req.url ?? "").split(/[?#]/, 1)[0] ?? "";
-  return options.routes?.find((r) => r.method === req.method && r.path === rawPath);
+  return options.routes?.find(
+    (r) => r.method === req.method && (r.prefix ? rawPath.startsWith(r.path) : r.path === rawPath),
+  );
 }
 
 async function handle(

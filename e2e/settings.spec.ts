@@ -174,6 +174,11 @@ test("keeps a session-only accent across routes when storage writes throw", asyn
   await expect(page.locator('input[type="radio"][value="red"]')).toBeChecked();
 
   // Reset must also stay Mint across routes when removeItem throws.
+  // The pointer is still on the Settings rail link after the last nav click, so
+  // the icon rail opens to 232 px and covers the left part of Reset to default.
+  // Move the pointer off the rail first, as a user would, so the rail closes.
+  await page.mouse.move(1000, 650);
+  await expect(page.locator("#rail")).toHaveCSS("width", "84px");
   await page.getByTestId("reset-accent").click();
   await expect(page.locator("html")).toHaveAttribute("data-accent", "mint");
   await expect(page.getByTestId("settings-status")).toContainText("for this session");
@@ -247,7 +252,7 @@ test("enters the accent radio group via Tab, switches with ArrowRight, and shows
 }) => {
   await page.goto("/#settings");
   let reachedRadio = false;
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < 34; i++) {
     await page.keyboard.press("Tab");
     reachedRadio = await page.evaluate(
       () => document.activeElement?.matches('input.accent-radio[name="accent"]') ?? false,
@@ -291,7 +296,7 @@ test.describe("Settings layout and touch on mobile", () => {
     await page.goto("/#settings");
     const rail = await page.locator("nav.rail").boundingBox();
     expect(rail?.width).toBe(390);
-    expect(rail?.height).toBe(64);
+    expect(rail?.height).toBe(71);
     const mintBox = await page.getByTestId("accent-option-mint").boundingBox();
     const iceBox = await page.getByTestId("accent-option-ice").boundingBox();
     expect((iceBox?.y ?? 0) > (mintBox?.y ?? 0)).toBe(true);

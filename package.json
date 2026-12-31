@@ -9,6 +9,12 @@
   },
   "scripts": {
     "start": "node arsenal/scripts/serve.ts",
+    "app": "node arsenal/scripts/launch.ts open",
+    "app:start": "node arsenal/scripts/launch.ts start",
+    "app:stop": "node arsenal/scripts/launch.ts stop",
+    "app:toggle": "node arsenal/scripts/launch.ts toggle",
+    "app:status": "node arsenal/scripts/launch.ts status",
+    "app:shortcut": "node arsenal/scripts/launch.ts shortcut",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.dom-tests.json",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -17,6 +23,9 @@
     "test:e2e": "playwright test",
     "guard": "node arsenal/scripts/guard.ts",
     "seed": "node arsenal/scripts/seed-demo.ts",
+    "answers": "node arsenal/scripts/answers.ts",
+    "learn": "node arsenal/scripts/learn.ts",
+    "websites:import": "node arsenal/scripts/websites-import.ts",
     "sync": "node arsenal/scripts/upstream-sync.ts",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run guard"
   },

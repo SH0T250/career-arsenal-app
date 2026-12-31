@@ -7,14 +7,30 @@
  * Content-Security-Policy holds.
  */
 
+import { mountActionQueue } from "./action-queue.js";
+import { mountEditMode } from "./edit-mode.js";
 import { createIcon } from "./icons.js";
 import { LIVE_REFRESH_EVENT, startLiveUpdates } from "./live.js";
 import { DEFAULT_PAGE, NAV_ITEMS, pageIds } from "./nav.js";
 import { mountApplications } from "./pages/applications.js";
+import { mountInterviews } from "./pages/interviews.js";
+import { mountLeads } from "./pages/leads.js";
+import { mountMail } from "./pages/mail.js";
 import { mountOverview } from "./pages/overview.js";
+import { mountProfile } from "./pages/profile.js";
+import { mountAnswers } from "./pages/answers.js";
+import { mountLearn } from "./pages/learn.js";
+import { mountPlatforms } from "./pages/platforms.js";
+import { mountWebsites } from "./pages/websites.js";
+import { mountTargeting } from "./pages/targeting.js";
+import { mountScans } from "./pages/scans.js";
+import { mountTools } from "./pages/tools.js";
+import { mountDocuments } from "./pages/documents.js";
+import { mountReady } from "./pages/ready.js";
 import { renderSettings, syncSettingsRadios } from "./pages/settings.js";
 import { hashFor, navState, parseRoute } from "./router.js";
 import { STORAGE_KEY, loadSettings } from "./settings-model.js";
+import { mountTopbar } from "./topbar.js";
 
 /** @typedef {import("./nav.js").PageId} PageId */
 /** @typedef {import("./router.js").ParsedRoute<PageId>} ParsedPageRoute */
@@ -40,9 +56,9 @@ function requireElement(id) {
 }
 
 const navList = requireElement("nav-list");
+const actionQueueHost = requireElement("action-queue-host");
 const view = requireElement("view");
 const main = requireElement("main");
-const pageTitle = requireElement("page-title");
 const skipLink = requireElement("skip-link");
 const liveStatus = requireElement("live-status");
 const liveStatusLabel = requireElement("live-status-label");
@@ -165,6 +181,35 @@ function syncAccentFromStorage() {
   return accent;
 }
 
+/** @param {number} count */
+function setAnswersBadge(count) {
+  const badge = document.getElementById("nbAnswers");
+  if (!badge) return;
+  if (count > 0) {
+    badge.textContent = String(count);
+    badge.hidden = false;
+  } else {
+    badge.textContent = "";
+    badge.hidden = true;
+  }
+}
+
+async function refreshAnswersBadge() {
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data?.answersOpenCount === "number") {
+      setAnswersBadge(data.answersOpenCount);
+    }
+    if (data?.editReady === true) {
+      editMode.enableLayoutSync();
+    }
+  } catch {
+    // Ignore transient errors on background badge refresh.
+  }
+}
+
 function buildNav() {
   for (const item of NAV_ITEMS) {
     const li = document.createElement("li");
@@ -176,6 +221,13 @@ function buildNav() {
     label.className = "rail-label";
     label.textContent = item.label;
     link.append(createIcon(document, item.icon), label);
+    if (item.id === "answers") {
+      const badge = document.createElement("span");
+      badge.className = "rail-badge";
+      badge.id = "nbAnswers";
+      badge.hidden = true;
+      link.append(badge);
+    }
     li.append(link);
     navList.append(li);
   }
@@ -205,6 +257,144 @@ function mountPage(parsed) {
       onRefresh: () => controller.onRefresh(),
       destroy: () => controller.destroy(),
       canLeave: () => (controller.canLeave ? controller.canLeave() : true),
+    };
+  }
+  if (parsed.page === "interviews") {
+    const controller = mountInterviews(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "interviews",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "mail") {
+    const controller = mountMail(document, {
+      initialTab: parsed.mailTab ?? "action",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "mail",
+      onRoute: (next) => controller.onRoute(next.mailTab),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "leads") {
+    const controller = mountLeads(document, {
+      initialTab: parsed.leadsTab ?? "postings",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "leads",
+      onRoute: (next) => controller.onRoute(next.leadsTab),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "ready") {
+    const controller = mountReady(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "ready",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "documents") {
+    const controller = mountDocuments(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "documents",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "answers") {
+    const controller = mountAnswers(document, {
+      onOpenCountChange: (count) => setAnswersBadge(count),
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "answers",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "learn") {
+    const controller = mountLearn(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "learn",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "scans") {
+    const controller = mountScans(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "scans",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "tools") {
+    const controller = mountTools(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "tools",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "platforms") {
+    const controller = mountPlatforms(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "platforms",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "websites") {
+    const controller = mountWebsites(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "websites",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+    };
+  }
+  if (parsed.page === "targeting") {
+    const controller = mountTargeting(document);
+    view.replaceChildren(controller.element);
+    return {
+      id: "targeting",
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
+      canLeave: () => controller.canLeave(),
+    };
+  }
+  if (parsed.page === "profile") {
+    const controller = mountProfile(document, {
+      initialTab: parsed.profileTab ?? "summary",
+      onNavigateHash: (hash) => {
+        window.location.hash = hash;
+      },
+    });
+    view.replaceChildren(controller.element);
+    return {
+      id: "profile",
+      onRoute: (next) => controller.onRoute(next.profileTab),
+      onRefresh: () => controller.onRefresh(),
+      destroy: () => controller.destroy(),
     };
   }
   if (parsed.page === "settings") {
@@ -240,7 +430,8 @@ function route() {
     landedSessionIndex !== null && acceptedSessionIndex !== null
       ? landedSessionIndex === acceptedSessionIndex + 1
       : !wasTraversal;
-  const parsed = parseRoute(window.location.hash, pageIds(), DEFAULT_PAGE);
+  const defaultPage = window.location.pathname === "/ready" ? "ready" : DEFAULT_PAGE;
+  const parsed = parseRoute(window.location.hash, pageIds(), defaultPage);
   // Stamping and canonicalizing rewrite the landed entry, so both wait until
   // the navigation is accepted. A refused Back or Forward then leaves an older
   // entry's stored index and address exactly as they were.
@@ -285,6 +476,7 @@ function route() {
     if (activePage?.destroy) activePage.destroy();
     activePage = mountPage(parsed);
   }
+  const prevAcceptedHash = acceptedHash;
   stampIfFreshPush();
   canonicalizeHash();
   acceptedHash = window.location.hash;
@@ -303,8 +495,32 @@ function route() {
       link.removeAttribute("aria-current");
     }
   }
-  pageTitle.textContent = label;
+  const hashChanged = acceptedHash !== prevAcceptedHash;
   document.title = `${label} | Career Arsenal`;
+  // A late hashchange from opening a search result must not cancel a new search
+  // the user already started typing in the focused search box.
+  if (hashChanged) topbar.closePopovers({ keepFocusedSearch: true });
+  actionQueue.onPageChange(parsed.page);
+  revealCurrentDockLink();
+}
+
+/**
+ * On the phone bottom dock the nav scrolls sideways. Keep the current page's
+ * link in view, the way the live dashboard dock does.
+ */
+function revealCurrentDockLink() {
+  const currentLink = navList.querySelector('a[aria-current="page"]');
+  const rail = navList.parentElement;
+  if (!(currentLink instanceof HTMLElement) || !rail) return;
+  if (rail.scrollWidth <= rail.clientWidth) return;
+  // Never scroll a link the keyboard user is on out of view during a refresh.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && rail.contains(focused) && focused !== currentLink) return;
+  const linkBox = currentLink.getBoundingClientRect();
+  const railBox = rail.getBoundingClientRect();
+  if (linkBox.left < railBox.left || linkBox.right > railBox.right) {
+    rail.scrollLeft += linkBox.left - railBox.left - (railBox.width - linkBox.width) / 2;
+  }
 }
 
 // Guard app-owned sidebar/dock link clicks BEFORE the hash changes so a
@@ -355,12 +571,17 @@ window.addEventListener("storage", (event) => {
   if (event.key !== null && event.key !== STORAGE_KEY) return;
   const previous = document.documentElement.getAttribute("data-accent");
   const accent = syncAccentFromStorage();
+  topbar.syncAccent(accent);
   syncSettingsRadios(view, accent, previous !== accent);
 });
 
 let pendingRefresh = false;
 
 window.addEventListener(LIVE_REFRESH_EVENT, () => {
+  void topbar.refreshSummary();
+  actionQueue.onRefresh();
+  editMode.onRefresh();
+  if (activePage?.id !== "answers") void refreshAnswersBadge();
   // Pages that opt into in-place refresh update their data without tearing down
   // inputs, scroll position, or keyboard focus.
   if (activePage?.onRefresh) {
@@ -387,7 +608,23 @@ view.addEventListener("focusout", (event) => {
 });
 
 syncAccentFromStorage();
+const topbar = mountTopbar(document, {
+  getStorage: safeLocalStorage,
+  onAccentChange: (accent) => {
+    syncSettingsRadios(view, accent, false);
+  },
+  onNavigateHash: (hash) => {
+    window.location.hash = hash;
+  },
+});
 buildNav();
+const actionQueue = mountActionQueue(document, { initialPage: DEFAULT_PAGE });
+actionQueueHost.replaceChildren(actionQueue.element);
+const editMode = mountEditMode(document, {
+  onMutate: () => {
+    window.dispatchEvent(new Event(LIVE_REFRESH_EVENT));
+  },
+});
 startLiveUpdates({
   statusEl: liveStatus,
   labelEl: liveStatusLabel,
@@ -407,3 +644,4 @@ window.addEventListener("popstate", () => {
 });
 window.addEventListener("hashchange", route);
 route();
+void refreshAnswersBadge();

@@ -27,10 +27,23 @@ const MAX_WATCH_DEPTH = 10;
 const MAX_WATCHERS = 256;
 
 /** Workspace subdirectories watched for live updates when they exist. */
-export const WATCHED_DIRS = ["data", "reports", "output", "modes"] as const;
+export const WATCHED_DIRS = [
+  "data",
+  "reports",
+  "output",
+  "modes",
+  "config",
+  "interview-prep",
+] as const;
 
 /** Root-level workspace files watched when present. */
-export const WATCHED_FILES = ["cv.md", "CLAUDE.md", "applications.md", "status-log.tsv"] as const;
+export const WATCHED_FILES = [
+  "cv.md",
+  "CLAUDE.md",
+  "applications.md",
+  "status-log.tsv",
+  "portals.yml",
+] as const;
 
 const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
 

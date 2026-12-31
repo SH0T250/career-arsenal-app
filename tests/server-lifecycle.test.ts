@@ -378,7 +378,7 @@ describe("the server script", () => {
         client.write(
           `GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 10\r\n\r\n`,
         );
-        await client.waitFor(/\{"ok":true\}$/);
+        await client.waitFor(/\{"ok":true,"app":"career-arsenal"/);
         expect(run.signal("SIGTERM")).toBe(true);
         await run.waitFor(/finishing open requests/, 3000);
         expect(client.isClosed()).toBe(false);
@@ -404,7 +404,7 @@ describe.skipIf(!npmCli)("npm start", () => {
       try {
         const health = await rawRequest(port, { path: "/api/health" });
         expect(health.status).toBe(200);
-        expect(JSON.parse(health.body)).toEqual({ ok: true });
+        expect(JSON.parse(health.body)).toMatchObject({ ok: true, app: "career-arsenal" });
       } finally {
         await run.reap();
       }

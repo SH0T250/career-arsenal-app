@@ -7,7 +7,7 @@
  */
 
 /** @typedef {import("./icons.js").IconName} IconName */
-/** @typedef {"overview" | "applications" | "settings"} PageId */
+/** @typedef {"overview" | "applications" | "interviews" | "mail" | "leads" | "ready" | "documents" | "answers" | "learn" | "platforms" | "websites" | "targeting" | "scans" | "tools" | "profile" | "settings"} PageId */
 /**
  * @typedef {object} NavItem
  * @property {PageId} id Also the hash: #overview.
@@ -17,8 +17,21 @@
 
 /** @type {readonly Readonly<NavItem>[]} */
 export const NAV_ITEMS = Object.freeze([
-  Object.freeze({ id: "overview", label: "Overview", icon: "overview" }),
+  Object.freeze({ id: "overview", label: "War Room", icon: "overview" }),
   Object.freeze({ id: "applications", label: "Applications", icon: "applications" }),
+  Object.freeze({ id: "interviews", label: "Interviews", icon: "interviews" }),
+  Object.freeze({ id: "mail", label: "Email Sweep", icon: "mail" }),
+  Object.freeze({ id: "leads", label: "Job Leads", icon: "leads" }),
+  Object.freeze({ id: "ready", label: "Ready to Send", icon: "ready" }),
+  Object.freeze({ id: "documents", label: "Documents", icon: "documents" }),
+  Object.freeze({ id: "answers", label: "Answers", icon: "answers" }),
+  Object.freeze({ id: "learn", label: "Learn", icon: "learn" }),
+  Object.freeze({ id: "platforms", label: "Platforms", icon: "platforms" }),
+  Object.freeze({ id: "websites", label: "Websites", icon: "websites" }),
+  Object.freeze({ id: "targeting", label: "Targeting", icon: "targeting" }),
+  Object.freeze({ id: "scans", label: "Scans", icon: "scans" }),
+  Object.freeze({ id: "tools", label: "Tools", icon: "tools" }),
+  Object.freeze({ id: "profile", label: "Profile", icon: "profile" }),
   Object.freeze({ id: "settings", label: "Settings", icon: "settings" }),
 ]);
 
