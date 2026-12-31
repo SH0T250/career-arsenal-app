@@ -33,7 +33,7 @@ Changes merged on `main` since the `v0.1.0` early preview.
 
 ### Changed
 
-- **Top bar spacing.** On single-row desktop widths the "Career Arsenal" name and search profile labels keep their full width, so labels such as "Analysis Track" are no longer clipped mid-word. If the profiles do not fit, the switcher scrolls sideways, and between 1201 px and 1399 px the last-scan text is hidden first.
+- **Top bar spacing.** On single-row desktop widths the "Career Arsenal" name and search profile labels keep their full width, so labels such as "Analysis Track" are no longer clipped mid-word. If the profiles do not fit, the switcher is capped to the remaining space and scrolls sideways, and between 1201 px and 1399 px the last-scan text is hidden first.
 - **KPI sparklines.** The four Overview KPI cards now draw line sparklines with a soft area and an end dot instead of dense bar stripes.
 - **README.** Refreshed to describe the current War Room, with a feature table of all 16 pages, an architecture and security section, a command reference, a corrected roadmap, and current screenshots from the fictional `demo/` workspace.
 
