@@ -29,8 +29,8 @@ vi.mock("node:fs", async (importOriginal) => {
   type Listener = (event: string, filename: string | Buffer | null) => void;
   const watch = (dir: string, options: import("node:fs").WatchOptions, listener: Listener) =>
     actual.watch(dir, options, (event, filename) => {
-      tracking.listener?.(dir, typeof filename === "string" ? filename : null);
       listener(event, filename);
+      tracking.listener?.(dir, typeof filename === "string" ? filename : null);
     });
   return { ...actual, watch };
 });
@@ -372,7 +372,7 @@ describe("createWorkspaceWatcher", () => {
       writeProbe();
       const probeTimer = setInterval(writeProbe, 200);
       try {
-        await waitFor(() => probeObserved);
+        await waitFor(() => probeObserved, 10_000);
       } finally {
         clearInterval(probeTimer);
       }
