@@ -288,11 +288,11 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     expect(bulk.count).toBe(2);
     expect(bulk.canUndo).toBe(true);
 
-    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 2 });
+    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 2, at: bulk.at });
 
     // Manually change 101 to skip after Approve All
     decide(db, 101, "skip", { now });
-    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 1 });
+    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 1, at: bulk.at });
 
     // Undo restores 102 (untouched) and keeps 101 (manually changed)
     const undone = undoApproveAll(db);

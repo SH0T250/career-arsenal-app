@@ -246,7 +246,11 @@ describe("Ready to Send HTTP routes", () => {
 
     const stateRes = await rawRequest(port, { path: "/api/ready/approve-all/state" });
     expect(stateRes.status).toBe(200);
-    expect(JSON.parse(stateRes.body)).toEqual({ canUndo: true, count: 2 });
+    expect(JSON.parse(stateRes.body)).toEqual({
+      canUndo: true,
+      count: 2,
+      at: (JSON.parse(approveAll.body) as { at: string }).at,
+    });
 
     const undoRes = await rawRequest(port, {
       method: "POST",
