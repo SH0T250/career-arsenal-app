@@ -617,7 +617,7 @@ export function mountReady(doc) {
       setApproveNote(undoNote(lastPayload.undoState), true);
     } else {
       displayedUndoBatch = undefined;
-      setApproveNote("");
+      setApproveNote("", false);
     }
     syncApproveAll();
   }
@@ -830,18 +830,29 @@ export function mountReady(doc) {
   }
 
   async function handleUndoApproveAll() {
+    if (displayedUndoBatch === undefined) {
+      undoBtn.hidden = true;
+      await loadCurrent();
+      if (!destroyed) syncUndoBanner();
+      return;
+    }
+    if (approvingAll) return;
     try {
-      const res = await apiWrite(
-        "/api/ready/approve-all/undo",
-        "POST",
-        displayedUndoBatch !== undefined ? { batchId: displayedUndoBatch } : {},
-      );
+      const res = await apiWrite("/api/ready/approve-all/undo", "POST", {
+        batchId: displayedUndoBatch,
+      });
       const out =
         /** @type {{ ok?: boolean; restored?: number[]; kept?: number[]; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
       await loadCurrent();
       if (destroyed) return;
+      if (confirmingApproveAll) {
+        // Preserve the confirmation message; canceling shows the current Undo state.
+        displayedUndoBatch = undefined;
+        undoBtn.hidden = true;
+        return;
+      }
       if (!res.ok || !out.ok) {
         setApproveNote(extractErrorMessage(out, "Nothing to undo."));
         return;
@@ -860,6 +871,7 @@ export function mountReady(doc) {
       noteTimer = window.setTimeout(() => {
         noteTimer = null;
         if (destroyed) return;
+        if (confirmingApproveAll) return;
         if (lastPayload?.undoState.canUndo) showUndoState(lastPayload.undoState);
         else setApproveNote("", false);
       }, 6000);

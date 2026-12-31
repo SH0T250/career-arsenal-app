@@ -295,8 +295,6 @@ const safeFileField = z
     "File name must be a plain PDF or DOCX file name with no folders.",
   );
 
-export const readyEmptyBodySchema = z.object({}).strict();
-
 export const readyUndoBodySchema = z
   .object({
     batchId: z.string().min(1).max(200).optional(),

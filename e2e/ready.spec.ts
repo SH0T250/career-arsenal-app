@@ -647,4 +647,74 @@ test.describe("Ready to Send page", () => {
       await harness.close();
     }
   });
+  test("does not reopen Undo when a late Undo response arrives during confirmation", async ({
+    page,
+  }) => {
+    const harness = await startIsolatedReadyServer();
+    try {
+      for (const row of [1, 2]) {
+        createReadyPacket(
+          harness.wsDb.db,
+          readyPacketCreateSchema.parse({
+            row,
+            company: "Northwind Labs",
+            role: "Platform Engineer",
+            cover: "northwind-cover.pdf",
+          }),
+        );
+      }
+      approveAllReady(harness.wsDb.db, { rows: [1] });
+      const connected = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/events");
+      await page.goto(harness.baseUrl + "/#ready");
+      await connected;
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let completed: () => void = () => {};
+      const serverDone = new Promise<void>((resolve) => {
+        completed = resolve;
+      });
+      await page.route("**/api/ready/approve-all/undo", async (route) => {
+        const response = await route.fetch();
+        approveAllReady(harness.wsDb.db, { rows: [1] });
+        completed();
+        await held;
+        await route.fulfill({ response });
+      });
+
+      await page.locator(".ready-undo-link").click();
+      await serverDone;
+      const approveAll = page.locator("#ready-approve-all");
+      await approveAll.click();
+      await expect(approveAll).toHaveText("Click again to approve 1");
+
+      const queueRefresh = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/ready" && r.request().method() === "GET",
+      );
+      release();
+      await (await queueRefresh).finished();
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      const note = page.locator("#ready-approve-note");
+      await expect(note).toHaveText("Skip and Hold stay as they are.");
+      await expect(page.locator(".ready-undo-link")).toBeHidden();
+
+      undoApproveAll(harness.wsDb.db);
+      harness.liveHub.broadcastRefresh();
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
+      await page.keyboard.press("Escape");
+      await expect(note).toHaveText("");
+      await expect(page.locator(".ready-undo-link")).toBeHidden();
+      await expect(approveAll).toHaveText("Approve All (2)");
+    } finally {
+      await harness.close();
+    }
+  });
 });
