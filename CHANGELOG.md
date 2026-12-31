@@ -4,6 +4,14 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+### Fixed
+
+- **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically.
+
+### Changed
+
+- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures to confirm they do not depend on the current date.
+
 ## [0.2.0] - 2026-12-31
 
 The second early preview release of Career Arsenal, prepared as a GitHub pre-release.

@@ -541,16 +541,31 @@ export function mountReady(doc) {
     }
   }
 
+  // Keep the detailed Approve All result across live refreshes while the same
+  // number of approved packets can still be undone. A fresh page shows the generic note.
+  /** @type {{ text: string; count: number } | null} */
+  let approveAllResult = null;
+
+  /** @param {number} count */
+  function undoNote(count) {
+    if (approveAllResult && approveAllResult.count === count) return approveAllResult.text;
+    approveAllResult = null;
+    return `Approve All changed ${count}.`;
+  }
+
   function syncUndoBanner() {
     if (!lastPayload || confirmingApproveAll) return;
     if (lastPayload.undoState.canUndo) {
       if (!approveNote.textContent || undoBtn.hidden === false) {
-        approveNote.textContent = `Approve All changed ${lastPayload.undoState.count}.`;
+        approveNote.textContent = undoNote(lastPayload.undoState.count);
       }
       undoBtn.hidden = false;
-    } else if (!undoBtn.hidden) {
-      undoBtn.hidden = true;
-      approveNote.textContent = "";
+    } else {
+      approveAllResult = null;
+      if (!undoBtn.hidden) {
+        undoBtn.hidden = true;
+        approveNote.textContent = "";
+      }
     }
   }
 
@@ -575,7 +590,7 @@ export function mountReady(doc) {
       confirmTimer = null;
     }
     if (lastPayload?.undoState.canUndo) {
-      setApproveNote(`Approve All changed ${lastPayload.undoState.count}.`, true);
+      setApproveNote(undoNote(lastPayload.undoState.count), true);
     } else {
       setApproveNote("");
     }
@@ -731,7 +746,9 @@ export function mountReady(doc) {
       await load();
       const count = Number(out.count ?? 0);
       const skipped = Number(out.skippedCount ?? 0);
-      setApproveNote(formatApproveAllResult(count, skipped), Boolean(out.canUndo));
+      const result = formatApproveAllResult(count, skipped);
+      approveAllResult = out.canUndo ? { text: result, count } : null;
+      setApproveNote(result, Boolean(out.canUndo));
     } catch {
       setApproveNote("Could not approve. Is the local server running?");
       await load();

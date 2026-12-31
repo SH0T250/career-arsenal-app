@@ -68,6 +68,7 @@ async function startIsolatedReadyServer() {
 
   return {
     wsDb,
+    liveHub,
     baseUrl: `http://127.0.0.1:${server.port}`,
     close: async () => {
       await server.close();
@@ -236,6 +237,87 @@ test.describe("Ready to Send page", () => {
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
       expect(overflow).toBeLessThanOrEqual(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("keeps the Approve All result and skipped count after a live refresh", async ({ page }) => {
+    const harness = await startIsolatedReadyServer();
+    try {
+      const packets = [
+        {
+          row: 1,
+          company: "Northwind Labs",
+          role: "Platform Engineer",
+          cover: "northwind-cover.pdf",
+        },
+        {
+          row: 2,
+          company: "Paper Lantern Studio",
+          role: "Product Analyst",
+          noCoverNote: "Recruiter outreach",
+        },
+        {
+          row: 3,
+          company: "Harbor Point Analytics",
+          role: "Implementation Specialist",
+          cover: "harbor-cover.pdf",
+        },
+      ];
+      for (const packet of packets) {
+        createReadyPacket(harness.wsDb.db, readyPacketCreateSchema.parse(packet));
+      }
+
+      const liveConnected = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/events",
+      );
+      await page.goto(harness.baseUrl + "/#ready");
+      await liveConnected;
+
+      const refresh = async (): Promise<void> => {
+        const response = page.waitForResponse(
+          (r) => new URL(r.url()).pathname === "/api/ready" && r.request().method() === "GET",
+        );
+        harness.liveHub.broadcastRefresh();
+        await (await response).finished();
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
+      };
+
+      const approveAll = page.locator("#ready-approve-all");
+      await expect(approveAll).toHaveText("Approve All (2)");
+      await refresh();
+      await approveAll.click();
+      await expect(approveAll).toHaveText("Click again to approve 2");
+      await approveAll.click();
+
+      const note = page.locator("#ready-approve-note");
+      const expected = "Approved 2. Skipped 1 that still needs a cover letter.";
+      await expect(page.locator("#ready-kpi-approved")).toHaveText("2");
+      await expect(note).toHaveText(expected);
+      await refresh();
+      await expect(note).toHaveText(expected);
+
+      // Holding the skipped packet leaves the approved batch unchanged.
+      await page.locator('.ready-card[data-row="2"] button[data-decision="hold"]').click();
+      await expect(page.locator("#ready-held-box")).toBeVisible();
+      await refresh();
+      await expect(note).toHaveText(expected);
+
+      // Changing one approved packet updates the remaining Undo count.
+      await page.locator('.ready-card[data-row="1"] button[data-decision="hold"]').click();
+      await expect(note).toHaveText("Approve All changed 1.");
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+
+      // A fresh page load shows the saved Undo state.
+      await page.reload();
+      await expect(page.locator(".ready-undo-link")).toBeVisible();
+      await expect(note).toHaveText("Approve All changed 1.");
     } finally {
       await harness.close();
     }

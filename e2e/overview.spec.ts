@@ -533,7 +533,9 @@ test.describe("Overview parity Part 1", () => {
           if (vp.width === 320) {
             await page.addInitScript(() => {
               document.addEventListener("DOMContentLoaded", () => {
-                document.documentElement.style.fontSize = "200%";
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync("html { font-size: 200%; }");
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
               });
             });
           }
@@ -849,7 +851,9 @@ test.describe("Overview parity Part 2 (OV5-OV12)", () => {
         if (vp.textScale > 1) {
           await page.addInitScript(() => {
             document.addEventListener("DOMContentLoaded", () => {
-              document.documentElement.style.fontSize = "200%";
+              const sheet = new CSSStyleSheet();
+              sheet.replaceSync("html { font-size: 200%; }");
+              document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
             });
           });
         }
