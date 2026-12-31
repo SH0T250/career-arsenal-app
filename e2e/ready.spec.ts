@@ -685,17 +685,28 @@ test.describe("Ready to Send page", () => {
         await route.fulfill({ response });
       });
 
+      // Suppress live updates so the held response's own refresh is the one observed.
+      const broadcast = harness.liveHub.broadcastRefresh.bind(harness.liveHub);
+      harness.liveHub.broadcastRefresh = () => {};
+
       await page.locator(".ready-undo-link").click();
       await serverDone;
       const approveAll = page.locator("#ready-approve-all");
       await approveAll.click();
       await expect(approveAll).toHaveText("Click again to approve 1");
 
-      const queueRefresh = page.waitForResponse(
-        (r) => new URL(r.url()).pathname === "/api/ready" && r.request().method() === "GET",
+      createReadyPacket(
+        harness.wsDb.db,
+        readyPacketCreateSchema.parse({
+          row: 3,
+          company: "Harbor Point Analytics",
+          role: "Implementation Specialist",
+          noCoverNote: "Recruiter outreach",
+        }),
       );
+      await expect(page.locator('.ready-card[data-row="3"]')).toHaveCount(0);
       release();
-      await (await queueRefresh).finished();
+      await expect(page.locator('.ready-card[data-row="3"]')).toBeVisible();
       await page.evaluate(
         () =>
           new Promise<void>((resolve) => {
@@ -706,6 +717,7 @@ test.describe("Ready to Send page", () => {
       await expect(note).toHaveText("Skip and Hold stay as they are.");
       await expect(page.locator(".ready-undo-link")).toBeHidden();
 
+      harness.liveHub.broadcastRefresh = broadcast;
       undoApproveAll(harness.wsDb.db);
       harness.liveHub.broadcastRefresh();
       await expect(page.locator("#ready-kpi-approved")).toHaveText("0");
