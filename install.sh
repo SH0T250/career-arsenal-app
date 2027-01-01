@@ -1218,24 +1218,51 @@ main() {
         process.exit(1);
       }
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const sumAsset = assets.find((a) => a && typeof a.name === "string" && /^(SHA256SUMS(\.txt)?|checksums\.txt)$/i.test(a.name)) || null;
+      const sumAssets = assets.filter((a) => a && typeof a.name === "string" && /^(SHA256SUMS(\.txt)?|checksums\.txt)$/i.test(a.name));
+      const sumAsset = sumAssets.find((a) => a.name === "SHA256SUMS") || sumAssets[0] || null;
+      const uploadedName = "career-arsenal-" + rel.tag_name + ".tar.gz";
+      const uploaded = assets.find((a) => a && a.name === uploadedName) || null;
       const out = {
         tag: rel.tag_name,
         prerelease: Boolean(rel.prerelease),
         tarball: typeof rel.tarball_url === "string" ? rel.tarball_url : "",
         sumUrl: sumAsset && typeof sumAsset.browser_download_url === "string" ? sumAsset.browser_download_url : "",
         sumName: sumAsset ? sumAsset.name : "",
+        uploaded: uploaded ? "1" : "0",
+        uploadedUrl: uploaded && typeof uploaded.browser_download_url === "string" ? uploaded.browser_download_url : "",
+        uploadedState: uploaded && typeof uploaded.state === "string" ? uploaded.state : "",
       };
       fs.writeFileSync(process.argv[3], JSON.stringify(out));
     ' "$meta_file" "$version" "$parsed_file"
 
-    local rel_tag rel_pre rel_tarball rel_sum_url rel_sum_name
+    local rel_tag rel_pre rel_tarball rel_sum_url rel_sum_name rel_uploaded rel_uploaded_url rel_uploaded_state
     rel_tag="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).tag)' "$parsed_file")"
     rel_pre="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).prerelease ? "1" : "0")' "$parsed_file")"
     rel_tarball="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).tarball)' "$parsed_file")"
     rel_sum_url="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).sumUrl)' "$parsed_file")"
     rel_sum_name="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).sumName)' "$parsed_file")"
-    [[ -n "$rel_tarball" && "$rel_tarball" == https://* ]] || fail "Release ${rel_tag} has no valid HTTPS source tarball URL."
+    rel_uploaded="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).uploaded)' "$parsed_file")"
+    rel_uploaded_url="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).uploadedUrl)' "$parsed_file")"
+    rel_uploaded_state="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).uploadedState)' "$parsed_file")"
+
+    local archive_url="$rel_tarball"
+    local archive_kind="source"
+    if [[ "$rel_uploaded" == "1" ]]; then
+      if [[ "$rel_uploaded_state" != "uploaded" ]]; then
+        fail "Release ${rel_tag} has career-arsenal-${rel_tag}.tar.gz, but that file is not fully uploaded. Aborting."
+      fi
+      if [[ -z "$rel_uploaded_url" || "$rel_uploaded_url" != https://* ]]; then
+        fail "Release ${rel_tag} has career-arsenal-${rel_tag}.tar.gz without a valid HTTPS download URL. Aborting."
+      fi
+      if [[ -z "$rel_sum_name" ]]; then
+        fail "Release ${rel_tag} publishes career-arsenal-${rel_tag}.tar.gz but no SHA256SUMS checksum asset. Aborting."
+      fi
+      archive_url="$rel_uploaded_url"
+      archive_kind="uploaded"
+    fi
+    if [[ "$archive_kind" == "source" ]]; then
+      [[ -n "$rel_tarball" && "$rel_tarball" == https://* ]] || fail "Release ${rel_tag} has no valid HTTPS source tarball URL."
+    fi
 
     if [[ "$rel_pre" == "1" ]]; then
       info "Resolved release ${rel_tag} (early preview pre-release)."
@@ -1244,8 +1271,12 @@ main() {
     fi
 
     local archive_file="${work_dir}/career-arsenal-${rel_tag}.tar.gz"
-    info "Downloading ${rel_tag} source archive..."
-    curl_https "$rel_tarball" "$archive_file" 0 || fail "Failed to download archive for ${rel_tag}."
+    if [[ "$archive_kind" == "uploaded" ]]; then
+      info "Downloading ${rel_tag} release archive..."
+    else
+      info "Downloading ${rel_tag} source archive..."
+    fi
+    curl_https "$archive_url" "$archive_file" 0 || fail "Failed to download archive for ${rel_tag}."
     verify_sha256_if_available "$archive_file" "$rel_sum_url" "$rel_sum_name" "$rel_tag" "$work_dir"
 
     mkdir -p "$stage_src"

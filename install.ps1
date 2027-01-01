@@ -1356,7 +1356,20 @@ function Invoke-CareerArsenalLocked {
             if ($tagName -notmatch "^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$") {
                 throw "Unexpected release tag format: $tagName"
             }
-            if ([string]::IsNullOrWhiteSpace([string]$rel.zipball_url)) {
+            $assetList = @()
+            if ($rel.assets) {
+                $assetList = if ($rel.assets -is [System.Array]) { $rel.assets } else { @($rel.assets) }
+            }
+            $uploadedName = "career-arsenal-$tagName.zip"
+            $uploadedAsset = $null
+            foreach ($a in $assetList) {
+                if ($null -ne $a -and ([string]$a.name -ceq $uploadedName)) {
+                    $uploadedAsset = $a
+                    break
+                }
+            }
+            $useUploaded = $null -ne $uploadedAsset
+            if (-not $useUploaded -and [string]::IsNullOrWhiteSpace([string]$rel.zipball_url)) {
                 throw "Release $tagName has no source zipball URL."
             }
 
@@ -1366,19 +1379,40 @@ function Invoke-CareerArsenalLocked {
                 Write-Info "Resolved release $tagName."
             }
 
-            $zipPath = Join-Path $workDir "career-arsenal-$tagName.zip"
-            Write-Info "Downloading $tagName source archive..."
-            Invoke-WebRequest -Uri ([string]$rel.zipball_url) -Headers (Get-GitHubHeader -IncludeAuth $false) -OutFile $zipPath -UseBasicParsing
-
             $checksumAsset = $null
-            if ($rel.assets) {
-                $assetList = if ($rel.assets -is [System.Array]) { $rel.assets } else { @($rel.assets) }
-                foreach ($a in $assetList) {
-                    if ($null -ne $a -and ([string]$a.name -match "^(SHA256SUMS(\.txt)?|checksums\.txt)$")) {
+            $checksumFallback = $null
+            foreach ($a in $assetList) {
+                if ($null -ne $a -and ([string]$a.name -match "^(SHA256SUMS(\.txt)?|checksums\.txt)$")) {
+                    if ([string]$a.name -ceq "SHA256SUMS") {
                         $checksumAsset = $a
                         break
                     }
+                    if ($null -eq $checksumFallback) { $checksumFallback = $a }
                 }
+            }
+            if ($null -eq $checksumAsset) { $checksumAsset = $checksumFallback }
+
+            $zipPath = Join-Path $workDir "career-arsenal-$tagName.zip"
+            if ($useUploaded) {
+                if ([string]$uploadedAsset.state -cne "uploaded") {
+                    throw "Release $tagName has $uploadedName, but that file is not fully uploaded. Aborting."
+                }
+                $uploadedUrl = [string]$uploadedAsset.browser_download_url
+                if ([string]::IsNullOrWhiteSpace($uploadedUrl) -or -not $uploadedUrl.StartsWith("https://")) {
+                    throw "Release $tagName has $uploadedName without a valid HTTPS download URL. Aborting."
+                }
+                if ($null -eq $checksumAsset) {
+                    throw "Release $tagName publishes $uploadedName but no SHA256SUMS checksum asset. Aborting."
+                }
+                $checksumUrl = [string]$checksumAsset.browser_download_url
+                if ([string]::IsNullOrWhiteSpace($checksumUrl) -or -not $checksumUrl.StartsWith("https://")) {
+                    throw "Release $tagName advertised checksum asset $($checksumAsset.name) without a valid HTTPS download URL. Aborting."
+                }
+                Write-Info "Downloading $tagName release archive..."
+                Invoke-WebRequest -Uri $uploadedUrl -Headers (Get-GitHubHeader -IncludeAuth $false) -OutFile $zipPath -UseBasicParsing
+            } else {
+                Write-Info "Downloading $tagName source archive..."
+                Invoke-WebRequest -Uri ([string]$rel.zipball_url) -Headers (Get-GitHubHeader -IncludeAuth $false) -OutFile $zipPath -UseBasicParsing
             }
             $sumUrl = if ($null -ne $checksumAsset) { [string]$checksumAsset.browser_download_url } else { "" }
             $sumName = if ($null -ne $checksumAsset) { [string]$checksumAsset.name } else { "" }

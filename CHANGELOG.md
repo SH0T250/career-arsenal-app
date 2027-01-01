@@ -6,7 +6,7 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ### Added
 
-- **One-Line Installers.** Added per-user installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`) that require no administrator or `sudo` privileges, verify Node.js prerequisites, install the latest GitHub release with production dependencies, separate app code from user data, create a `career-arsenal` command (plus a Start Menu shortcut on Windows), and support `--demo`, in-place upgrades, and `--uninstall` / `--purge`.
+- **One-Line Installers.** Added per-user installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`) that require no administrator or `sudo` privileges, verify Node.js prerequisites, install the latest GitHub release with production dependencies, separate app code from user data, create a `career-arsenal` command (plus a Start Menu shortcut on Windows), and support `--demo`, in-place upgrades, and `--uninstall` / `--purge`. When a release publishes `career-arsenal-<tag>.tar.gz` or `career-arsenal-<tag>.zip` together with a checksum file, the installers download those uploaded archives and require a matching SHA-256 entry. Releases without those uploaded archives still install from GitHub's automatic source archive.
 
 ### Fixed
 
