@@ -625,23 +625,48 @@ stop_managed_servers() {
   done
 }
 
+process_runs_app_server() {
+  local pid="$1"
+  local app_dir="$2"
+  local serve="${app_dir}/arsenal/scripts/serve.ts"
+  local -a argv=()
+  local arg exe="" cwd=""
+  if [[ -r "/proc/${pid}/cmdline" ]]; then
+    while IFS= read -r -d '' arg; do argv+=("$arg"); done < "/proc/${pid}/cmdline"
+    exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    cwd="$(readlink "/proc/${pid}/cwd" 2>/dev/null || true)"
+  else
+    command -v lsof >/dev/null 2>&1 || return 1
+    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+    while IFS= read -r -d '' arg; do argv+=("$arg"); done < <(ps -p "$pid" -o command= 2>/dev/null | tr ' ' '\0')
+  fi
+  (( ${#argv[@]} > 0 )) || return 1
+  local first="${argv[0]##*/}"
+  exe="${exe##*/}"
+  [[ "$first" == node* || "$exe" == node* ]] || return 1
+  local app_real
+  app_real="$(cd -P "$app_dir" 2>/dev/null && pwd -P || printf '%s' "$app_dir")"
+  for arg in "${argv[@]:1}"; do
+    [[ "$arg" == "$serve" ]] && return 0
+    if [[ "$arg" == "arsenal/scripts/serve.ts" || "$arg" == "./arsenal/scripts/serve.ts" ]]; then
+      [[ -n "$cwd" && ( "$cwd" == "$app_dir" || "$cwd" == "$app_real" ) ]] && return 0
+    fi
+  done
+  return 1
+}
+
 stop_servers_from_app() {
   local app_dir="$1"
   command -v ps >/dev/null 2>&1 || return 0
-  local serve="${app_dir}/arsenal/scripts/serve.ts"
-  local line pid args
+  local line pid
   local -a pids=()
   while IFS= read -r line; do
     pid="${line#"${line%%[![:space:]]*}"}"
     pid="${pid%%[[:space:]]*}"
-    args="${line#"${line%%[![:space:]]*}"}"
-    args="${args#"$pid"}"
     [[ "$pid" =~ ^[0-9]+$ ]] || continue
     [[ "$pid" != "$$" ]] || continue
-    case "$args" in
-      *"$serve"*) pids+=("$pid") ;;
-    esac
-  done < <(ps -eo pid=,args= 2>/dev/null || true)
+    if process_runs_app_server "$pid" "$app_dir"; then pids+=("$pid"); fi
+  done < <(ps -eo pid= 2>/dev/null || true)
   (( ${#pids[@]} > 0 )) || return 0
   local p
   for p in "${pids[@]}"; do
@@ -666,7 +691,7 @@ shim_owned_by_install() {
   [[ -f "$shim_path" && ! -L "$shim_path" ]] || return 1
   local q_install
   q_install="$(shell_quote "$install_dir")"
-  grep -q "^# CAREER_ARSENAL_SHIM_V1$" "$shim_path" 2>/dev/null     && grep -Fq "INSTALL_DIR=${q_install}" "$shim_path" 2>/dev/null
+  grep -q "^# CAREER_ARSENAL_SHIM_V1$" "$shim_path" 2>/dev/null     && grep -Fxq "INSTALL_DIR=${q_install}" "$shim_path" 2>/dev/null
 }
 
 write_launcher_shim() {
@@ -715,11 +740,23 @@ ensure_data_root() {
     if ! node -e '
       const path = require("node:path");
       const fs = require("node:fs");
-      const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+      const real = (p) => {
+        let cur = path.resolve(p);
+        const tail = [];
+        for (;;) {
+          try { cur = fs.realpathSync(cur); break; } catch {}
+          const parent = path.dirname(cur);
+          if (parent === cur) break;
+          tail.unshift(path.basename(cur));
+          cur = parent;
+        }
+        return path.join(cur, ...tail);
+      };
       const installDir = real(process.argv[1]);
       const target = real(path.resolve(installDir, "app", "engine", process.argv[2]));
       const rel = path.relative(installDir, target);
-      if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) process.exit(3);
+      const outside = rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
+      if (!outside) process.exit(3);
     ' "\$INSTALL_DIR" "\$override"; then
       printf 'Career Arsenal refused a data folder override inside the app install folder %s. Unset CAREER_OPS_ROOT and CAREER_OPS_DATA_DIR, or point them outside that folder.\n' "\$INSTALL_DIR" >&2
       exit 1
@@ -917,7 +954,7 @@ do_uninstall() {
   fi
 
   if [[ -d "${install_dir}/app" ]]; then
-    refuse_if_app_holds_data "${install_dir}/app"
+    refuse_if_app_holds_data "$install_dir"
     info "Stopping Career Arsenal if it is running..."
     stop_managed_servers "${install_dir}/app" "$data_dir"
     stop_servers_from_app "${install_dir}/app"
@@ -1285,7 +1322,7 @@ main() {
   local activate_ok=1
   if ! mv -- "$stage_src" "$app_dir"; then
     activate_ok=0
-  elif ! node -e '
+  elif ! { node -e '
     const fs = require("node:fs");
     const meta = {
       app: "career-arsenal",
@@ -1297,11 +1334,11 @@ main() {
       installedAt: new Date().toISOString(),
     };
     fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
-  ' "${install_dir}/install-meta.json" "$resolved_version" "$source_desc" "$install_dir" "$data_dir" "$bin_dir"; then
+  ' "${install_dir}/.install-meta.json.tmp.$$" "$resolved_version" "$source_desc" "$install_dir" "$data_dir" "$bin_dir" && mv -f -- "${install_dir}/.install-meta.json.tmp.$$" "${install_dir}/install-meta.json"; }; then
     activate_ok=0
-  elif ! printf '%s\n' "$data_dir" > "${install_dir}/data-dir.txt"; then
+  elif ! { printf '%s\n' "$data_dir" > "${install_dir}/.data-dir.txt.tmp.$$" && mv -f -- "${install_dir}/.data-dir.txt.tmp.$$" "${install_dir}/data-dir.txt"; }; then
     activate_ok=0
-  elif ! printf '%s\n' "$bin_dir" > "${install_dir}/bin-dir.txt"; then
+  elif ! { printf '%s\n' "$bin_dir" > "${install_dir}/.bin-dir.txt.tmp.$$" && mv -f -- "${install_dir}/.bin-dir.txt.tmp.$$" "${install_dir}/bin-dir.txt"; }; then
     activate_ok=0
   elif ! write_launcher_shim "$bin_dir" "$install_dir" "$data_dir"; then
     activate_ok=0
@@ -1322,7 +1359,10 @@ main() {
   if [[ -n "$prev_bin_dir" ]]; then
     local prev_shim
     prev_shim="$(normalize_path "$prev_bin_dir")/career-arsenal"
-    if [[ "$prev_shim" != "${bin_dir}/career-arsenal" ]] && shim_owned_by_install "$prev_shim" "$install_dir"; then
+    local prev_bin_real new_bin_real
+    prev_bin_real="$(cd -P "$prev_bin_dir" 2>/dev/null && pwd -P || printf '%s' "$prev_bin_dir")"
+    new_bin_real="$(cd -P "$bin_dir" 2>/dev/null && pwd -P || printf '%s' "$bin_dir")"
+    if [[ "$prev_bin_real" != "$new_bin_real" ]] && shim_owned_by_install "$prev_shim" "$install_dir"; then
       rm -f -- "$prev_shim"
       ok "Removed previous launcher command: ${prev_shim}"
     fi
