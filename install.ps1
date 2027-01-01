@@ -740,7 +740,7 @@ function overrideInsideInstall(value) {
     const tail = [];
     for (;;) {
       try {
-        cur = realpathSync(cur);
+        cur = realpathSync.native(cur);
         break;
       } catch {}
       const parent = dirname(cur);
@@ -759,7 +759,7 @@ function overrideInsideInstall(value) {
 
 function buildEnv() {
   const env = { ...process.env };
-  const override = env.CAREER_OPS_ROOT || env.CAREER_OPS_DATA_DIR || "";
+  const override = (env.CAREER_OPS_ROOT || "").trim() || (env.CAREER_OPS_DATA_DIR || "").trim();
   if (override && overrideInsideInstall(override)) {
     console.error("Career Arsenal refused a data folder override inside the app install folder " + installDir + ". Unset CAREER_OPS_ROOT and CAREER_OPS_DATA_DIR, or point them outside that folder.");
     process.exit(1);

@@ -638,7 +638,25 @@ process_runs_app_server() {
   else
     command -v lsof >/dev/null 2>&1 || return 1
     cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
-    while IFS= read -r -d '' arg; do argv+=("$arg"); done < <(ps -p "$pid" -o command= 2>/dev/null | tr ' ' '\0')
+    # macOS ps truncates to the terminal width without -ww, and its output is
+    # space separated, so match the command line as text instead.
+    local cmdline=""
+    cmdline="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
+    [[ -n "$cmdline" ]] || return 1
+    local first="${cmdline%% *}"
+    first="${first##*/}"
+    [[ "$first" == node* ]] || return 1
+    local app_real serve_real=""
+    app_real="$(cd -P "$app_dir" 2>/dev/null && pwd -P || printf '%s' "$app_dir")"
+    serve_real="${app_real}/arsenal/scripts/serve.ts"
+    local cand
+    for cand in "$serve" "$serve_real"; do
+      if [[ " $cmdline " == *" $cand "* || "$cmdline" == *" $cand" ]]; then return 0; fi
+    done
+    if [[ " $cmdline " == *" arsenal/scripts/serve.ts "* || "$cmdline" == *" arsenal/scripts/serve.ts" ]]; then
+      [[ -n "$cwd" && ( "$cwd" == "$app_dir" || "$cwd" == "$app_real" ) ]] && return 0
+    fi
+    return 1
   fi
   (( ${#argv[@]} > 0 )) || return 1
   local first="${argv[0]##*/}"
@@ -647,7 +665,7 @@ process_runs_app_server() {
   local app_real
   app_real="$(cd -P "$app_dir" 2>/dev/null && pwd -P || printf '%s' "$app_dir")"
   for arg in "${argv[@]:1}"; do
-    [[ "$arg" == "$serve" ]] && return 0
+    [[ "$arg" == "$serve" || "$arg" == "${app_real}/arsenal/scripts/serve.ts" ]] && return 0
     if [[ "$arg" == "arsenal/scripts/serve.ts" || "$arg" == "./arsenal/scripts/serve.ts" ]]; then
       [[ -n "$cwd" && ( "$cwd" == "$app_dir" || "$cwd" == "$app_real" ) ]] && return 0
     fi
@@ -731,9 +749,11 @@ fi
 
 ensure_data_root() {
   local override="\${CAREER_OPS_ROOT:-}"
-  if [[ -z "\$override" ]]; then
+  if [[ -z "\${override//[[:space:]]/}" ]]; then
     override="\${CAREER_OPS_DATA_DIR:-}"
   fi
+  override="\${override#"\${override%%[![:space:]]*}"}"
+  override="\${override%"\${override##*[![:space:]]}"}"
   if [[ -n "\$override" ]]; then
     # A relative override resolves from the engine folder, inside the app.
     # Upgrades and uninstall replace the app folder, so refuse such overrides.
@@ -744,7 +764,7 @@ ensure_data_root() {
         let cur = path.resolve(p);
         const tail = [];
         for (;;) {
-          try { cur = fs.realpathSync(cur); break; } catch {}
+          try { cur = fs.realpathSync.native(cur); break; } catch {}
           const parent = path.dirname(cur);
           if (parent === cur) break;
           tail.unshift(path.basename(cur));
@@ -953,8 +973,10 @@ do_uninstall() {
     fi
   fi
 
-  if [[ -d "${install_dir}/app" ]]; then
+  if [[ -d "$install_dir" ]]; then
     refuse_if_app_holds_data "$install_dir"
+  fi
+  if [[ -d "${install_dir}/app" ]]; then
     info "Stopping Career Arsenal if it is running..."
     stop_managed_servers "${install_dir}/app" "$data_dir"
     stop_servers_from_app "${install_dir}/app"
@@ -1362,7 +1384,7 @@ main() {
     local prev_bin_real new_bin_real
     prev_bin_real="$(cd -P "$prev_bin_dir" 2>/dev/null && pwd -P || printf '%s' "$prev_bin_dir")"
     new_bin_real="$(cd -P "$bin_dir" 2>/dev/null && pwd -P || printf '%s' "$bin_dir")"
-    if [[ "$prev_bin_real" != "$new_bin_real" ]] && shim_owned_by_install "$prev_shim" "$install_dir"; then
+    if [[ "$prev_bin_real" != "$new_bin_real" ]] && ! [[ "$prev_bin_dir" -ef "$bin_dir" ]] && shim_owned_by_install "$prev_shim" "$install_dir"; then
       rm -f -- "$prev_shim"
       ok "Removed previous launcher command: ${prev_shim}"
     fi
