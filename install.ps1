@@ -491,7 +491,9 @@ function Test-PersonalSourcePath {
     $rel = $RelativePath.Replace("\", "/").ToLowerInvariant()
     $leaf = [System.IO.Path]::GetFileName($rel)
     if ($leaf -eq ".career-ops-data" -or $leaf -eq ".env" -or $leaf.StartsWith(".env.")) { return $true }
-    if ($leaf -eq "applications.md" -or $leaf -eq ".pii-token-map.json" -or $leaf -eq ".mcp.json" -or $leaf -eq ".career-ops.env") { return $true }
+    # Any other secrets file ending in .env (never .env.example, which is a template).
+    if ($leaf.EndsWith(".env")) { return $true }
+    if ($leaf -eq "applications.md" -or $leaf -eq ".pii-token-map.json" -or $leaf -eq ".mcp.json") { return $true }
     $parts = @($rel -split "/")
     if ($parts -contains ".git" -or $parts -contains "node_modules" -or $parts -contains ".arsenal" -or $parts -contains "graft") { return $true }
     $personal = @(
@@ -563,6 +565,9 @@ function Copy-LocalCheckout {
         }
         $global:LASTEXITCODE = 0
     }
+    if ($isGitCheckout -and -not $usedGit) {
+        throw "Could not list tracked files in git checkout $SourceDir. Fix git and retry, or install from a release."
+    }
     if (-not $usedGit) {
         foreach ($f in $allowFiles) {
             if (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf) { $files.Add($f) }
@@ -602,6 +607,41 @@ function Copy-LocalCheckout {
     $engineDest = Join-Path $DestDir "engine"
     if ((Test-ReparsePoint $engineDest) -or -not (Test-Path -LiteralPath $engineDest -PathType Container)) {
         throw "Staged source has no regular engine directory."
+    }
+}
+
+function Assert-AppHasNoUserDatabase {
+    param([string]$AppDir)
+    if (-not (Test-Path -LiteralPath $AppDir -PathType Container)) { return }
+    $hit = Get-ChildItem -LiteralPath $AppDir -Recurse -Force -File -Filter "arsenal.db" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $hit) {
+        throw "Refusing to replace or remove $AppDir because it contains Career Arsenal data ($($hit.FullName)). This can happen when CAREER_OPS_ROOT or CAREER_OPS_DATA_DIR pointed inside the app folder. Move that data out, then retry."
+    }
+}
+
+function Stop-ServersFromApp {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
+    param([string]$AppDir)
+    $serve = Join-Path $AppDir "arsenal\scripts\serve.ts"
+    $procs = @()
+    try {
+        $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'node.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($serve, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    } catch {
+        Write-Verbose "Process scan skipped: $_"
+        return
+    }
+    if ($procs.Count -eq 0) { return }
+    foreach ($proc in $procs) {
+        try { Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop } catch { Write-Verbose "Stop $($proc.ProcessId) failed: $_" }
+    }
+    $deadline = (Get-Date).AddSeconds(5)
+    foreach ($proc in $procs) {
+        while ((Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) {
+            throw "A Career Arsenal server started from $AppDir is still running. Stop it and retry."
+        }
     }
 }
 
@@ -661,8 +701,8 @@ function Write-LauncherShim {
     $mjsPath = Join-Path $binDir "career-arsenal.mjs"
     $mjsContent = @'
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const binDir = dirname(fileURLToPath(import.meta.url));
@@ -690,8 +730,29 @@ const args = process.argv.slice(2);
 const cmd = args.length > 0 ? args[0] : "open";
 const rest = args.length > 0 ? args.slice(1) : [];
 
+function overrideInsideInstall(value) {
+  // Relative overrides resolve from the engine folder, inside the app.
+  // Upgrades and uninstall replace the app folder, so refuse such overrides.
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  const root = real(installDir);
+  const target = real(resolve(root, "app", "engine", value));
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 function buildEnv() {
   const env = { ...process.env };
+  const override = env.CAREER_OPS_ROOT || env.CAREER_OPS_DATA_DIR || "";
+  if (override && overrideInsideInstall(override)) {
+    console.error("Career Arsenal refused a data folder override inside the app install folder " + installDir + ". Unset CAREER_OPS_ROOT and CAREER_OPS_DATA_DIR, or point them outside that folder.");
+    process.exit(1);
+  }
   if (!env.CAREER_OPS_ROOT && !env.CAREER_OPS_DATA_DIR && typeof meta.dataDir === "string" && meta.dataDir) {
     mkdirSync(meta.dataDir, { recursive: true });
     env.CAREER_OPS_ROOT = meta.dataDir;
@@ -774,8 +835,25 @@ process.exit(child.status === null ? 1 : child.status);
     $cmdPath = Join-Path $binDir "career-arsenal.cmd"
     # Bind the verified Node.js executable so cmd.exe never picks a different node
     # from the current directory. If it moved, ask the user to re-run the installer.
-    $cmdContent = "@echo off`r`nsetlocal`r`nset `"CA_NODE=$NodeExe`"`r`nif not exist `"%CA_NODE%`" (`r`n  echo Career Arsenal cannot find Node.js at %CA_NODE%. Re-run the Career Arsenal installer to repair the launcher. 1>&2`r`n  exit /b 1`r`n)`r`n`"%CA_NODE%`" `"%~dp0career-arsenal.mjs`" %*`r`nexit /b %ERRORLEVEL%`r`n"
-    Write-Utf8NoBom -Path $cmdPath -Content $cmdContent
+    $cmdContent = "@echo off`r`nsetlocal`r`nset `"CA_NODE=$NodeExe`"`r`nif exist `"%CA_NODE%`" goto ca_run`r`necho Career Arsenal cannot find its Node.js executable. Re-run the Career Arsenal installer to repair the launcher. 1>&2`r`nexit /b 1`r`n:ca_run`r`n`"%CA_NODE%`" `"%~dp0career-arsenal.mjs`" %*`r`nexit /b %ERRORLEVEL%`r`n"
+    # cmd.exe reads .cmd files in the OEM code page. Write that code page so a
+    # non-ASCII Node path without an ASCII short name still resolves.
+    $cmdEncoding = $null
+    try {
+        $oemCp = [System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage
+        $cmdEncoding = [System.Text.Encoding]::GetEncoding($oemCp, (New-Object System.Text.EncoderExceptionFallback), (New-Object System.Text.DecoderExceptionFallback))
+        [void]$cmdEncoding.GetBytes($cmdContent)
+    } catch {
+        $cmdEncoding = $null
+    }
+    if ($null -eq $cmdEncoding) {
+        if ($NodeExe -match '[^\x00-\x7F]') {
+            throw "Node.js path $NodeExe contains characters that the Windows console code page cannot store in the launcher. Install Node.js in a folder with an ASCII path and re-run."
+        }
+        Write-Utf8NoBom -Path $cmdPath -Content $cmdContent
+    } else {
+        [System.IO.File]::WriteAllText($cmdPath, $cmdContent, $cmdEncoding)
+    }
     return $binDir
 }
 
@@ -972,6 +1050,10 @@ function Invoke-Uninstall {
         throw "Cannot purge: no Career Arsenal installation metadata was found at $InstallRoot. Re-run with -DataDir <your data folder> to name the data folder explicitly."
     }
 
+    if ($DoPurge -and $haveMeta -and -not $DataDirExplicit -and [string]::IsNullOrWhiteSpace($recordedData)) {
+        throw "Cannot purge: the installation at $InstallRoot does not record its data folder. Re-run with -DataDir <your data folder> to name the data folder explicitly."
+    }
+
     if (Test-SameOrNestedPath $InstallRoot $UserDataDir) {
         throw "Refusing to uninstall because install directory ($InstallRoot) and user data directory ($UserDataDir) overlap."
     }
@@ -1009,10 +1091,14 @@ function Invoke-Uninstall {
     }
 
     $appDir = Join-Path $InstallRoot "app"
+    Assert-AppHasNoUserDatabase -AppDir $appDir
     $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
     if ((Test-Path -LiteralPath $appDir) -and ($null -ne $nodeCmd)) {
         Write-Info "Stopping Career Arsenal if it is running..."
         Stop-ManagedServer -AppDir $appDir -UserDataDir $UserDataDir -NodeExe $nodeCmd.Source
+    }
+    if (Test-Path -LiteralPath $appDir) {
+        Stop-ServersFromApp -AppDir $appDir
     }
 
     $expectedCmd = Join-Path $InstallRoot "bin\career-arsenal.cmd"
@@ -1353,12 +1439,23 @@ function Invoke-CareerArsenalLocked {
         }
         $shortcutCreated = $false
         $expectedCmd = Join-Path $binDir "career-arsenal.cmd"
+        $pathAddedThisRun = $false
+        $shortcutExistedBefore = (-not [string]::IsNullOrWhiteSpace($resolvedShortcutPath)) -and (Test-Path -LiteralPath $resolvedShortcutPath)
+        $shortcutBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("career-arsenal-lnk.prev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        $shortcutBackedUp = $false
+        if ($shortcutExistedBefore) {
+            Copy-Item -LiteralPath $resolvedShortcutPath -Destination $shortcutBackup -Force
+            $shortcutBackedUp = $true
+        }
+
+        Assert-AppHasNoUserDatabase -AppDir $appDir
 
         # Take every backup before changing the live install.
         if ($hadMeta) { Copy-Item -LiteralPath $metaPath -Destination $metaBackup -Force }
         if ($hadBin) { Copy-Item -LiteralPath $binDir -Destination $binBackup -Recurse -Force }
         if ($wasUpgrade) {
             Stop-ManagedServer -AppDir $appDir -UserDataDir $prevDataForStop -NodeExe $nodeTools.NodeExe
+            Stop-ServersFromApp -AppDir $appDir
             Write-Info "Upgrading existing installation at $appDir (keeping user data untouched)..."
             Move-Item -LiteralPath $appDir -Destination $appBackup
         }
@@ -1374,6 +1471,7 @@ function Invoke-CareerArsenalLocked {
             if (-not $NoPath) {
                 if (Update-UserPath -Entry $binDir -Action "Add") {
                     $addedPath = $true
+                    $pathAddedThisRun = $true
                 }
             }
 
@@ -1386,7 +1484,7 @@ function Invoke-CareerArsenalLocked {
                     $resolvedShortcutPath = ""
                 } else {
                     try {
-                        Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $expectedCmd -WorkingDir $resolvedDataDir -IconPath $iconPath
+                        Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $expectedCmd -WorkingDir $appDir -IconPath $iconPath
                     } catch {
                         Write-WarnLine "Could not create Start Menu shortcut: $_"
                     }
@@ -1428,6 +1526,17 @@ function Invoke-CareerArsenalLocked {
                     Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
                     Move-Item -LiteralPath $binBackup -Destination $binDir -ErrorAction SilentlyContinue
                 }
+                # Undo PATH and shortcut changes made by this run.
+                if ($pathAddedThisRun) {
+                    [void](Update-UserPath -Entry $binDir -Action "Remove")
+                }
+                if (-not [string]::IsNullOrWhiteSpace($resolvedShortcutPath)) {
+                    if ($shortcutBackedUp -and (Test-Path -LiteralPath $shortcutBackup)) {
+                        Copy-Item -LiteralPath $shortcutBackup -Destination $resolvedShortcutPath -Force -ErrorAction SilentlyContinue
+                    } elseif (-not $shortcutExistedBefore -and (Test-Path -LiteralPath $resolvedShortcutPath) -and (Test-ShortcutOwnedBy -LinkPath $resolvedShortcutPath -ExpectedCmd $expectedCmd)) {
+                        Remove-Item -LiteralPath $resolvedShortcutPath -Force -ErrorAction SilentlyContinue
+                    }
+                }
             } else {
                 # Fresh install failed: remove partial app files, launcher, and metadata.
                 foreach ($partial in @($appDir, $binDir)) {
@@ -1441,11 +1550,14 @@ function Invoke-CareerArsenalLocked {
                 if ($shortcutCreated -and (Test-ShortcutOwnedBy -LinkPath $resolvedShortcutPath -ExpectedCmd $expectedCmd)) {
                     Remove-Item -LiteralPath $resolvedShortcutPath -Force -ErrorAction SilentlyContinue
                 }
+                if ($pathAddedThisRun) {
+                    [void](Update-UserPath -Entry $binDir -Action "Remove")
+                }
                 if ($createdInstallDir -and (Test-Path -LiteralPath $resolvedInstallDir) -and @(Get-ChildItem -LiteralPath $resolvedInstallDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
                     Remove-Item -LiteralPath $resolvedInstallDir -Force -ErrorAction SilentlyContinue
                 }
             }
-            foreach ($leftover in @($metaBackup, $binBackup)) {
+            foreach ($leftover in @($metaBackup, $binBackup, $shortcutBackup)) {
                 if (Test-Path -LiteralPath $leftover) {
                     Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
                 }
@@ -1453,7 +1565,7 @@ function Invoke-CareerArsenalLocked {
             throw
         }
 
-        foreach ($leftover in @($appBackup, $metaBackup, $binBackup)) {
+        foreach ($leftover in @($appBackup, $metaBackup, $binBackup, $shortcutBackup)) {
             if (Test-Path -LiteralPath $leftover) {
                 Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
             }

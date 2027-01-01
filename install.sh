@@ -292,15 +292,23 @@ read_meta_field() {
   # Plain-text sidecars keep the recorded paths readable when Node.js is absent.
   case "$field" in
     dataDir)
-      if [[ -f "${dir}/data-dir.txt" ]]; then
-        read_sidecar "${dir}/data-dir.txt"
-        return 0
+      if [[ -f "${dir}/data-dir.txt" && ! -L "${dir}/data-dir.txt" ]]; then
+        local side_data=""
+        side_data="$(read_sidecar "${dir}/data-dir.txt")"
+        if [[ -n "$side_data" ]]; then
+          printf '%s' "$side_data"
+          return 0
+        fi
       fi
       ;;
     binDir)
-      if [[ -f "${dir}/bin-dir.txt" ]]; then
-        read_sidecar "${dir}/bin-dir.txt"
-        return 0
+      if [[ -f "${dir}/bin-dir.txt" && ! -L "${dir}/bin-dir.txt" ]]; then
+        local side_bin=""
+        side_bin="$(read_sidecar "${dir}/bin-dir.txt")"
+        if [[ -n "$side_bin" ]]; then
+          printf '%s' "$side_bin"
+          return 0
+        fi
       fi
       ;;
   esac
@@ -518,7 +526,8 @@ stage_from_dir() {
     while IFS= read -r -d '' f; do
       case "$f" in
         .career-ops-data|*/.career-ops-data|.env|*/.env|.env.*|*/.env.*) continue ;;
-        applications.md|*/applications.md|.pii-token-map.json|*/.pii-token-map.json|.mcp.json|*/.mcp.json|.career-ops.env|*/.career-ops.env) continue ;;
+        *.env) continue ;;
+        applications.md|*/applications.md|.pii-token-map.json|*/.pii-token-map.json|.mcp.json|*/.mcp.json) continue ;;
         engine/cv.md|engine/article-digest.md|engine/portals.yml|engine/voice-dna.md|engine/config/profile.yml|engine/config/cv-facts.json|engine/config/benchmarks.yml|engine/config/privacy.yml|engine/config/local-paths.txt|engine/config/system-overlay.txt|engine/config/plugins.yml|engine/modes/_profile.md) continue ;;
         engine/data/*|engine/reports/*|engine/output/*|engine/jds/*|engine/documents/*|engine/interview-prep/*|engine/writing-samples/*|engine/local/*)
           case "$f" in
@@ -565,7 +574,7 @@ stage_from_dir() {
       --exclude='applications.md' \
       --exclude='.pii-token-map.json' \
       --exclude='.mcp.json' \
-      --exclude='.career-ops.env' \
+      --exclude='*.env' \
       --exclude='engine/portals.yml' \
       --exclude='engine/voice-dna.md' \
       -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
@@ -573,6 +582,16 @@ stage_from_dir() {
   # Never let a copied symlink redirect later writes outside staging.
   if [[ -L "${dest_dir}/engine" ]]; then
     fail "Refusing to install: engine is a symbolic link in ${src_dir}."
+  fi
+}
+
+refuse_if_app_holds_data() {
+  local app_dir="$1"
+  [[ -d "$app_dir" ]] || return 0
+  local hit=""
+  hit="$(find "$app_dir" -type f -name 'arsenal.db' -print 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$hit" ]]; then
+    fail "Refusing to replace or remove ${app_dir} because it contains Career Arsenal data (${hit}). This can happen when CAREER_OPS_ROOT or CAREER_OPS_DATA_DIR pointed inside the app folder. Move that data out, then retry."
   fi
 }
 
@@ -604,6 +623,41 @@ stop_managed_servers() {
   for p in "${ports[@]}"; do
     CAREER_OPS_ROOT="$data_dir" node "${app_dir}/arsenal/scripts/launch.ts" stop --port "$p" >/dev/null 2>&1 || true
   done
+}
+
+stop_servers_from_app() {
+  local app_dir="$1"
+  command -v ps >/dev/null 2>&1 || return 0
+  local serve="${app_dir}/arsenal/scripts/serve.ts"
+  local line pid args
+  local -a pids=()
+  while IFS= read -r line; do
+    pid="${line#"${line%%[![:space:]]*}"}"
+    pid="${pid%%[[:space:]]*}"
+    args="${line#"${line%%[![:space:]]*}"}"
+    args="${args#"$pid"}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [[ "$pid" != "$$" ]] || continue
+    case "$args" in
+      *"$serve"*) pids+=("$pid") ;;
+    esac
+  done < <(ps -eo pid=,args= 2>/dev/null || true)
+  (( ${#pids[@]} > 0 )) || return 0
+  local p
+  for p in "${pids[@]}"; do
+    kill -TERM "$p" 2>/dev/null || true
+  done
+  local waited=0
+  while (( waited < 50 )); do
+    local alive=0
+    for p in "${pids[@]}"; do
+      if kill -0 "$p" 2>/dev/null; then alive=1; fi
+    done
+    (( alive == 1 )) || return 0
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  fail "A Career Arsenal server started from ${app_dir} is still running. Stop it and retry."
 }
 
 shim_owned_by_install() {
@@ -651,10 +705,29 @@ if [[ ! -d "\$APP_DIR" ]]; then
 fi
 
 ensure_data_root() {
-  if [[ -z "\${CAREER_OPS_ROOT:-}" && -z "\${CAREER_OPS_DATA_DIR:-}" ]]; then
-    mkdir -p "\$DEFAULT_DATA_DIR"
-    export CAREER_OPS_ROOT="\$DEFAULT_DATA_DIR"
+  local override="\${CAREER_OPS_ROOT:-}"
+  if [[ -z "\$override" ]]; then
+    override="\${CAREER_OPS_DATA_DIR:-}"
   fi
+  if [[ -n "\$override" ]]; then
+    # A relative override resolves from the engine folder, inside the app.
+    # Upgrades and uninstall replace the app folder, so refuse such overrides.
+    if ! node -e '
+      const path = require("node:path");
+      const fs = require("node:fs");
+      const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+      const installDir = real(process.argv[1]);
+      const target = real(path.resolve(installDir, "app", "engine", process.argv[2]));
+      const rel = path.relative(installDir, target);
+      if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) process.exit(3);
+    ' "\$INSTALL_DIR" "\$override"; then
+      printf 'Career Arsenal refused a data folder override inside the app install folder %s. Unset CAREER_OPS_ROOT and CAREER_OPS_DATA_DIR, or point them outside that folder.\n' "\$INSTALL_DIR" >&2
+      exit 1
+    fi
+    return 0
+  fi
+  mkdir -p "\$DEFAULT_DATA_DIR"
+  export CAREER_OPS_ROOT="\$DEFAULT_DATA_DIR"
 }
 
 cmd="\${1:-open}"
@@ -793,6 +866,9 @@ do_uninstall() {
   if [[ "$data_dir_explicit" -eq 0 && -n "$recorded_data" ]]; then
     data_dir="$(normalize_path "$recorded_data")"
   fi
+  if [[ "$purge" -eq 1 && "$data_dir_explicit" -eq 0 && -z "$recorded_data" ]]; then
+    fail "Cannot purge: the installation at ${install_dir} does not record its data folder. Re-run with --data-dir <your data folder> to name the data folder explicitly."
+  fi
   if [[ "$bin_dir_explicit" -eq 0 && -n "$recorded_bin" ]]; then
     bin_dir="$(normalize_path "$recorded_bin")"
   fi
@@ -841,8 +917,10 @@ do_uninstall() {
   fi
 
   if [[ -d "${install_dir}/app" ]]; then
+    refuse_if_app_holds_data "${install_dir}/app"
     info "Stopping Career Arsenal if it is running..."
     stop_managed_servers "${install_dir}/app" "$data_dir"
+    stop_servers_from_app "${install_dir}/app"
   fi
 
   local shim_path="${bin_dir}/career-arsenal"
@@ -1147,6 +1225,18 @@ main() {
     printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
   fi
 
+  local shim_target="${bin_dir}/career-arsenal"
+  if [[ -L "$shim_target" ]] || { [[ -e "$shim_target" ]] && ! shim_owned_by_install "$shim_target" "$install_dir"; }; then
+    fail "Refusing to overwrite existing launcher at ${shim_target} (not owned by ${install_dir}). Choose another --bin-dir."
+  fi
+
+  refuse_if_app_holds_data "${install_dir}/app"
+
+  local prev_bin_dir=""
+  if [[ -d "${install_dir}/app" ]]; then
+    prev_bin_dir="$(read_meta_field "$install_dir" "binDir")"
+  fi
+
   local app_dir="${install_dir}/app"
   local app_backup="${install_dir}/.app.prev.$$"
   local meta_backup="${install_dir}/.meta.prev.$$"
@@ -1168,6 +1258,7 @@ main() {
 
   if [[ "$was_upgrade" -eq 1 ]]; then
     stop_managed_servers "$app_dir" "$prev_data_dir"
+    stop_servers_from_app "$app_dir"
     info "Upgrading existing installation at ${app_dir} (keeping user data untouched)..."
     # Take every backup before changing the live install, and arm rollback first.
     if [[ -f "${install_dir}/install-meta.json" ]]; then
@@ -1181,7 +1272,7 @@ main() {
       cp -- "${install_dir}/bin-dir.txt" "$STAGE_BIN_TXT_BACKUP" || fail "Could not back up bin-dir.txt."
       STAGE_BIN_TXT_EXISTED=1
     fi
-    if [[ -f "$STAGE_SHIM_PATH" && ! -L "$STAGE_SHIM_PATH" ]]; then
+    if shim_owned_by_install "$STAGE_SHIM_PATH" "$install_dir"; then
       cp -- "$STAGE_SHIM_PATH" "$shim_backup" || fail "Could not back up the launcher command."
       STAGE_SHIM_EXISTED=1
     fi
@@ -1227,6 +1318,15 @@ main() {
   STAGE_ACTIVE=0
   INSTALL_SUCCEEDED=1
   rm -rf -- "$app_backup" "$meta_backup" "$shim_backup" "$STAGE_DATA_TXT_BACKUP" "$STAGE_BIN_TXT_BACKUP"
+
+  if [[ -n "$prev_bin_dir" ]]; then
+    local prev_shim
+    prev_shim="$(normalize_path "$prev_bin_dir")/career-arsenal"
+    if [[ "$prev_shim" != "${bin_dir}/career-arsenal" ]] && shim_owned_by_install "$prev_shim" "$install_dir"; then
+      rm -f -- "$prev_shim"
+      ok "Removed previous launcher command: ${prev_shim}"
+    fi
+  fi
 
   if [[ "$was_upgrade" -eq 1 ]]; then
     ok "Upgraded Career Arsenal to ${resolved_version}."
