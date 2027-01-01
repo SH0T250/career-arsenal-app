@@ -36,7 +36,11 @@ Use this for releases published before this workflow existed, such as `v0.2.0`, 
 
 ## If the workflow fails
 
-Open the failed run and read the error in the red step. Fix the cause, then run the workflow manually for the same tag.
+Open the failed run and read the error in the red step. Fix the cause.
+
+If only the **Upload release assets** job failed and the run is less than seven days old, click **Re-run jobs**, then **Re-run failed jobs**. This uploads the original attested files without rebuilding them.
+
+Otherwise, run the whole workflow manually for the same tag.
 
 - The release must already be published.
 - The workflow never replaces an existing file with different content. If a file is already attached and is identical, the workflow keeps it. If it differs, the workflow stops before uploading anything. Compare the files before deciding whether to remove the existing file yourself. Prefer publishing a new release over replacing files that people may already have downloaded.
