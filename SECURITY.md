@@ -143,6 +143,35 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   After it sends the shutdown request, it reports success only once the port is
   free and the process has exited.
 
+### Verifying release downloads
+
+Download the archive and `SHA256SUMS` from the release's **Assets** section into the same folder. Choose `career-arsenal-<tag>.tar.gz` (usually macOS and Linux) or `career-arsenal-<tag>.zip` (usually Windows). The checksums apply only to these uploaded archives, not to GitHub's automatic **Source code** downloads.
+
+On Linux, run this in the download folder to verify both archives:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Each archive should report `OK`. If you downloaded only one archive, `sha256sum -c --ignore-missing SHA256SUMS` checks the files that are present. On macOS, use `shasum -a 256 -c SHA256SUMS`.
+
+On Windows PowerShell:
+
+```powershell
+$line = Get-Content .\SHA256SUMS | Where-Object { $_ -match 'career-arsenal-.*\.zip$' }
+$expected, $file = $line -split '\s+', 2
+$actual = (Get-FileHash -LiteralPath ".\$file" -Algorithm SHA256).Hash
+if ($actual -eq $expected) { "Checksum OK: $file" } else { throw "Checksum mismatch: do not use $file" }
+```
+
+If the checksum does not match, delete the download and do not extract it. A checksum detects a corrupted or changed download. Because the checksum and the archives are hosted on the same release, you can also verify the signed build provenance with the GitHub CLI:
+
+```bash
+gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app
+```
+
+Replace the file name with the archive you downloaded. See [RELEASING.md](RELEASING.md) for how maintainers publish these files.
+
 ### Network use and privacy
 
 - The app has no accounts, no analytics, and no telemetry.

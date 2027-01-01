@@ -4,6 +4,10 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+### Added
+
+- **Release Checksums.** Publishing a GitHub release, or running the Release checksums workflow manually for an existing tag, attaches source archives and a `SHA256SUMS` file to the release, together with signed build provenance. See [RELEASING.md](RELEASING.md).
+
 ### Fixed
 
 - **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically. Undo now refuses to reverse a different set of approvals made in another tab.
