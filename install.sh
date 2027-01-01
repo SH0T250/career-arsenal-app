@@ -9,10 +9,72 @@ REPO_SLUG="SH0T250/career-arsenal-app"
 API_BASE="https://api.github.com/repos/${REPO_SLUG}"
 ARCHIVE_BASE="https://github.com/${REPO_SLUG}/archive/refs/heads"
 WORK_DIR=""
+LOCK_DIR=""
+LOCK_HELD=0
+CREATED_INSTALL_DIR=0
+STAGE_ACTIVE=0
+STAGE_WAS_UPGRADE=0
+STAGE_APP_BACKUP=""
+STAGE_META_BACKUP=""
+STAGE_SHIM_BACKUP=""
+STAGE_SHIM_EXISTED=0
+STAGE_SHIM_PATH=""
+STAGE_INSTALL_DIR=""
+INSTALL_SUCCEEDED=0
 
 cleanup_work_dir() {
   if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
     rm -rf -- "$WORK_DIR"
+  fi
+}
+
+release_lock() {
+  if [[ "$LOCK_HELD" -eq 1 && -n "$LOCK_DIR" ]]; then
+    rm -rf -- "$LOCK_DIR"
+    LOCK_HELD=0
+  fi
+}
+
+cleanup_all() {
+  # If activation was interrupted (error or signal), put the previous state back.
+  if [[ "$STAGE_ACTIVE" -eq 1 ]]; then
+    rollback_activation "$STAGE_INSTALL_DIR" || true
+  fi
+  cleanup_work_dir
+  # A fresh install that failed before activation leaves only an empty folder we created.
+  if [[ "$INSTALL_SUCCEEDED" -eq 0 && "$CREATED_INSTALL_DIR" -eq 1 && -n "$STAGE_INSTALL_DIR" ]]; then
+    rmdir -- "$STAGE_INSTALL_DIR" 2>/dev/null || true
+  fi
+  release_lock
+}
+
+# Serialize install, upgrade, and uninstall for one install directory.
+acquire_lock() {
+  local install_dir="$1"
+  local lock="${install_dir}.install-lock"
+  local owner=""
+  mkdir -p -- "$(dirname "$install_dir")"
+  if ! mkdir -- "$lock" 2>/dev/null; then
+    if [[ -f "${lock}/pid" ]]; then
+      owner="$(cat "${lock}/pid" 2>/dev/null || true)"
+    fi
+    if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf -- "$lock"
+      mkdir -- "$lock" 2>/dev/null || fail "Could not acquire install lock ${lock}."
+    else
+      fail "Another Career Arsenal install or uninstall is running for ${install_dir} (lock: ${lock}). If none is running, delete that lock directory and retry."
+    fi
+  fi
+  printf '%s\n' "$$" > "${lock}/pid"
+  LOCK_DIR="$lock"
+  LOCK_HELD=1
+}
+
+refuse_symlink_dir() {
+  local dir="$1"
+  local label="$2"
+  if [[ -L "$dir" ]]; then
+    fail "Refusing to use ${label} ${dir}: it is a symbolic link. Pass the real directory instead."
   fi
 }
 
@@ -213,10 +275,33 @@ is_owned_install_dir() {
   grep -q '"app"[[:space:]]*:[[:space:]]*"career-arsenal"' "$meta"
 }
 
+read_sidecar() {
+  local file="$1"
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  local line=""
+  IFS= read -r line < "$file" || true
+  printf '%s' "$line"
+}
+
 read_meta_field() {
   local dir="$1"
   local field="$2"
   local meta="${dir}/install-meta.json"
+  # Plain-text sidecars keep the recorded paths readable when Node.js is absent.
+  case "$field" in
+    dataDir)
+      if [[ -f "${dir}/data-dir.txt" ]]; then
+        read_sidecar "${dir}/data-dir.txt"
+        return 0
+      fi
+      ;;
+    binDir)
+      if [[ -f "${dir}/bin-dir.txt" ]]; then
+        read_sidecar "${dir}/bin-dir.txt"
+        return 0
+      fi
+      ;;
+  esac
   [[ -f "$meta" ]] || return 0
   if command -v node >/dev/null 2>&1; then
     node -e '
@@ -420,7 +505,56 @@ stage_from_dir() {
     fi
   done
 
-  tar -C "$src_dir"     --exclude='.git'     --exclude='node_modules'     --exclude='.arsenal'     --exclude='.env'     --exclude='.env.*'     --exclude='engine/cv.md'     --exclude='engine/data'     --exclude='engine/reports'     --exclude='engine/output'     --exclude='graft'     -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
+  if command -v git >/dev/null 2>&1 && git -C "$src_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    # A developer checkout can hold personal files (cv.md, config/profile.yml, reports).
+    # Copy only files tracked by git, limited to the runtime allowlist.
+    local -a tracked=()
+    local f
+    while IFS= read -r -d '' f; do
+      case "$f" in
+        .career-ops-data|*/.career-ops-data|.env|*/.env|.env.*|*/.env.*) continue ;;
+      esac
+      if [[ -f "${src_dir}/${f}" && ! -L "${src_dir}/${f}" ]]; then
+        tracked+=("$f")
+      fi
+    done < <(git -C "$src_dir" ls-files -z -- "${copy_items[@]}")
+    if (( ${#tracked[@]} == 0 )); then
+      fail "No tracked Career Arsenal files found in ${src_dir}."
+    fi
+    tar -C "$src_dir" -cf - -- "${tracked[@]}" | tar -C "$dest_dir" -xf -
+  else
+    tar -C "$src_dir" \
+      --exclude='.git' \
+      --exclude='node_modules' \
+      --exclude='.arsenal' \
+      --exclude='.env' \
+      --exclude='.env.*' \
+      --exclude='.career-ops-data' \
+      --exclude='engine/cv.md' \
+      --exclude='engine/article-digest.md' \
+      --exclude='engine/data' \
+      --exclude='engine/reports' \
+      --exclude='engine/output' \
+      --exclude='engine/jds' \
+      --exclude='engine/documents' \
+      --exclude='engine/interview-prep' \
+      --exclude='engine/writing-samples' \
+      --exclude='engine/local' \
+      --exclude='engine/config/profile.yml' \
+      --exclude='engine/config/cv-facts.json' \
+      --exclude='engine/config/benchmarks.yml' \
+      --exclude='engine/config/privacy.yml' \
+      --exclude='engine/config/local-paths.txt' \
+      --exclude='engine/config/system-overlay.txt' \
+      --exclude='engine/config/plugins.yml' \
+      --exclude='engine/modes/_profile.md' \
+      --exclude='graft' \
+      -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
+  fi
+  # Never let a copied symlink redirect later writes outside staging.
+  if [[ -L "${dest_dir}/engine" ]]; then
+    fail "Refusing to install: engine is a symbolic link in ${src_dir}."
+  fi
 }
 
 stop_managed_servers() {
@@ -558,6 +692,35 @@ EOF
   mv -f -- "$tmp_shim" "$shim_path"
 }
 
+rollback_activation() {
+  local install_dir="$1"
+  [[ -n "$install_dir" ]] || return 0
+  local app_dir="${install_dir}/app"
+  STAGE_ACTIVE=0
+  if [[ "$STAGE_WAS_UPGRADE" -eq 1 ]]; then
+    if [[ -d "$STAGE_APP_BACKUP" ]]; then
+      rm -rf -- "$app_dir" || true
+      mv -- "$STAGE_APP_BACKUP" "$app_dir" || true
+    fi
+    if [[ -f "$STAGE_META_BACKUP" ]]; then
+      mv -f -- "$STAGE_META_BACKUP" "${install_dir}/install-meta.json" || true
+    fi
+  else
+    rm -rf -- "$app_dir" "${install_dir}/install-meta.json" "${install_dir}/data-dir.txt" "${install_dir}/bin-dir.txt" || true
+  fi
+  if [[ -n "$STAGE_SHIM_PATH" ]]; then
+    if [[ "$STAGE_SHIM_EXISTED" -eq 1 && -f "$STAGE_SHIM_BACKUP" ]]; then
+      mv -f -- "$STAGE_SHIM_BACKUP" "$STAGE_SHIM_PATH" || true
+    elif [[ "$STAGE_SHIM_EXISTED" -eq 0 ]] && shim_owned_by_install "$STAGE_SHIM_PATH" "$install_dir"; then
+      rm -f -- "$STAGE_SHIM_PATH" || true
+    fi
+  fi
+  rm -f -- "$STAGE_SHIM_BACKUP" "$STAGE_META_BACKUP" || true
+  if [[ "$STAGE_WAS_UPGRADE" -eq 0 && "$CREATED_INSTALL_DIR" -eq 1 ]]; then
+    rmdir -- "$install_dir" 2>/dev/null || true
+  fi
+}
+
 do_uninstall() {
   local install_dir="$1"
   local data_dir="$2"
@@ -570,15 +733,24 @@ do_uninstall() {
   if is_unsafe_delete_target "$install_dir"; then
     fail "Refusing to delete unsafe install directory: ${install_dir}"
   fi
+  refuse_symlink_dir "$install_dir" "install directory"
 
   local recorded_data=""
   local recorded_bin=""
+  local have_meta=0
   if [[ -d "$install_dir" ]]; then
     if ! is_owned_install_dir "$install_dir"; then
       fail "Refusing to delete ${install_dir}: it does not appear to be a Career Arsenal installation (install-meta.json missing)."
     fi
     recorded_data="$(read_meta_field "$install_dir" "dataDir")"
     recorded_bin="$(read_meta_field "$install_dir" "binDir")"
+    have_meta=1
+  fi
+
+  # Without metadata and without an explicit data path, the default data folder
+  # might belong to a different installation. Never guess for --purge.
+  if [[ "$purge" -eq 1 && "$have_meta" -eq 0 && "$data_dir_explicit" -eq 0 ]]; then
+    fail "Cannot purge: no Career Arsenal installation metadata was found at ${install_dir}. Re-run with --data-dir <your data folder> to name the data folder explicitly."
   fi
 
   if [[ "$data_dir_explicit" -eq 0 && -n "$recorded_data" ]]; then
@@ -591,6 +763,9 @@ do_uninstall() {
   if is_same_or_nested "$install_dir" "$data_dir"; then
     fail "Refusing to uninstall because install directory (${install_dir}) and user data directory (${data_dir}) overlap."
   fi
+  if [[ "$purge" -eq 1 ]]; then
+    refuse_symlink_dir "$data_dir" "data directory"
+  fi
 
   local should_purge=0
   if [[ "$purge" -eq 1 ]]; then
@@ -602,13 +777,21 @@ do_uninstall() {
         fail "Refusing to purge ${data_dir}: directory was not created by the Career Arsenal installer."
       fi
       if [[ "$assume_yes" -ne 1 ]]; then
-        if [[ ! -t 0 ]]; then
+        # When piped (curl ... | bash), stdin is the script itself, so ask on the terminal.
+        local reply=""
+        local prompted=0
+        printf 'This will permanently delete your Career Arsenal data at:\n  %s\n' "$data_dir"
+        if [[ -t 0 ]]; then
+          printf 'Type YES to confirm: '
+          IFS= read -r reply || true
+          prompted=1
+        elif [[ -r /dev/tty ]] && { printf 'Type YES to confirm: ' > /dev/tty; } 2>/dev/null; then
+          IFS= read -r reply < /dev/tty || true
+          prompted=1
+        fi
+        if [[ "$prompted" -eq 0 ]]; then
           fail "Refusing to purge ${data_dir} in non-interactive mode without --yes."
         fi
-        printf 'This will permanently delete your Career Arsenal data at:\n  %s\n' "$data_dir"
-        printf 'Type YES to confirm: '
-        local reply=""
-        IFS= read -r reply || true
         if [[ "$reply" == "YES" ]]; then
           should_purge=1
         else
@@ -643,7 +826,7 @@ do_uninstall() {
     ok "Permanently removed user data: ${data_dir}"
   elif [[ "$purge" -eq 0 ]]; then
     info "User data was kept at: ${data_dir}"
-    info "To delete user data too, run again with --uninstall --purge."
+    info "To delete user data too, run the uninstaller again with --uninstall --purge --data-dir $(shell_quote "$data_dir")."
   fi
 }
 
@@ -746,6 +929,11 @@ main() {
   if is_same_or_nested "$install_dir" "$data_dir"; then
     fail "Install directory (${install_dir}) and user data directory (${data_dir}) must be separate and not nested."
   fi
+  refuse_symlink_dir "$install_dir" "install directory"
+  refuse_symlink_dir "$data_dir" "data directory"
+
+  trap cleanup_all EXIT
+  acquire_lock "$install_dir"
 
   if [[ "$uninstall" -eq 1 ]]; then
     do_uninstall "$install_dir" "$data_dir" "$bin_dir" "$data_dir_explicit" "$bin_dir_explicit" "$purge" "$assume_yes"
@@ -778,9 +966,12 @@ main() {
 
   check_node
 
+  if [[ ! -d "$install_dir" ]]; then
+    CREATED_INSTALL_DIR=1
+  fi
+  STAGE_INSTALL_DIR="$install_dir"
   mkdir -p "$install_dir"
   WORK_DIR="$(mktemp -d "${install_dir}/.stage.XXXXXX")"
-  trap cleanup_work_dir EXIT
   local work_dir="$WORK_DIR"
 
   local resolved_version=""
@@ -893,14 +1084,36 @@ main() {
   info "Installing production dependencies (npm ci --omit=dev --ignore-scripts)..."
   (cd "$stage_src" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
 
-  if [[ -L "${stage_src}/engine/.career-ops-data" ]]; then
+  if [[ -L "${stage_src}/engine" || ! -d "${stage_src}/engine" ]]; then
+    fail "Staged source has no regular engine directory. Aborting before writing the data marker."
+  fi
+  local stage_real engine_real
+  stage_real="$(cd -P "$stage_src" && pwd -P)"
+  engine_real="$(cd -P "${stage_src}/engine" && pwd -P)"
+  if [[ "$engine_real" != "${stage_real}/engine" ]]; then
+    fail "Staged engine directory resolves outside the staging folder. Aborting."
+  fi
+  if [[ -L "${stage_src}/engine/.career-ops-data" || -e "${stage_src}/engine/.career-ops-data" ]]; then
     rm -f -- "${stage_src}/engine/.career-ops-data"
   fi
   printf '%s\n' "$data_dir" > "${stage_src}/engine/.career-ops-data"
 
+  # Prepare the data directory before touching the active install, so a bad
+  # data path can never leave the previous version half-replaced.
+  if [[ -e "$data_dir" && ! -d "$data_dir" ]]; then
+    fail "User data path ${data_dir} exists and is not a directory."
+  fi
+  if [[ ! -d "$data_dir" ]]; then
+    mkdir -p "$data_dir" || fail "Could not create user data directory ${data_dir}."
+    printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
+  elif [[ -z "$(ls -A "$data_dir" 2>/dev/null || true)" ]]; then
+    printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
+  fi
+
   local app_dir="${install_dir}/app"
   local app_backup="${install_dir}/.app.prev.$$"
   local meta_backup="${install_dir}/.meta.prev.$$"
+  local shim_backup="${install_dir}/.shim.prev.$$"
   local was_upgrade=0
   [[ -d "$app_dir" ]] && was_upgrade=1
 
@@ -910,6 +1123,19 @@ main() {
     [[ -f "${install_dir}/install-meta.json" ]] && cp -- "${install_dir}/install-meta.json" "$meta_backup"
     mv -- "$app_dir" "$app_backup"
   fi
+
+  STAGE_INSTALL_DIR="$install_dir"
+  STAGE_WAS_UPGRADE="$was_upgrade"
+  STAGE_APP_BACKUP="$app_backup"
+  STAGE_META_BACKUP="$meta_backup"
+  STAGE_SHIM_BACKUP="$shim_backup"
+  STAGE_SHIM_PATH="${bin_dir}/career-arsenal"
+  STAGE_SHIM_EXISTED=0
+  if [[ -f "$STAGE_SHIM_PATH" && ! -L "$STAGE_SHIM_PATH" ]]; then
+    cp -- "$STAGE_SHIM_PATH" "$shim_backup"
+    STAGE_SHIM_EXISTED=1
+  fi
+  STAGE_ACTIVE=1
 
   local activate_ok=1
   if ! mv -- "$stage_src" "$app_dir"; then
@@ -928,28 +1154,25 @@ main() {
     fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
   ' "${install_dir}/install-meta.json" "$resolved_version" "$source_desc" "$install_dir" "$data_dir" "$bin_dir"; then
     activate_ok=0
+  elif ! printf '%s\n' "$data_dir" > "${install_dir}/data-dir.txt"; then
+    activate_ok=0
+  elif ! printf '%s\n' "$bin_dir" > "${install_dir}/bin-dir.txt"; then
+    activate_ok=0
   elif ! write_launcher_shim "$bin_dir" "$install_dir" "$data_dir"; then
     activate_ok=0
   fi
 
   if [[ "$activate_ok" -ne 1 ]]; then
-    if [[ "$was_upgrade" -eq 1 && -d "$app_backup" ]]; then
-      rm -rf -- "$app_dir" || true
-      mv -- "$app_backup" "$app_dir" || true
-      if [[ -f "$meta_backup" ]]; then mv -f -- "$meta_backup" "${install_dir}/install-meta.json" || true; fi
+    rollback_activation "$install_dir"
+    if [[ "$was_upgrade" -eq 1 ]]; then
+      fail "Failed to finalize installation; previous version restored."
     fi
-    fail "Failed to finalize installation; previous version restored."
+    fail "Failed to finalize installation; partial files were removed."
   fi
 
-  rm -rf -- "$app_backup" "$meta_backup"
-
-  # Create user data dir and mark it as installer-created ONLY if newly created or empty.
-  if [[ ! -d "$data_dir" ]]; then
-    mkdir -p "$data_dir"
-    printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
-  elif [[ -z "$(ls -A "$data_dir" 2>/dev/null || true)" ]]; then
-    printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
-  fi
+  STAGE_ACTIVE=0
+  INSTALL_SUCCEEDED=1
+  rm -rf -- "$app_backup" "$meta_backup" "$shim_backup"
 
   if [[ "$was_upgrade" -eq 1 ]]; then
     ok "Upgraded Career Arsenal to ${resolved_version}."
@@ -983,6 +1206,7 @@ main() {
     printf '\n'
     info "Launching Career Arsenal Demo Mode..."
     cleanup_work_dir
+    release_lock
     trap - EXIT
     exec "${bin_dir}/career-arsenal" demo
   fi

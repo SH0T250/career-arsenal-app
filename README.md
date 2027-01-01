@@ -80,6 +80,20 @@ Uninstall removes the app files and launcher command while keeping your data fol
 curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash -s -- --uninstall
 ```
 
+To also delete your data folder, download the installer first and run it with the purge option. It asks you to type YES before deleting anything. If you already uninstalled, add the data folder explicitly, because the uninstaller no longer has its saved settings to read it from.
+
+```powershell
+# Windows PowerShell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge -DataDir "$HOME\CareerArsenal"
+```
+
+```bash
+# macOS and Linux
+curl -fsSLO https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh
+bash install.sh --uninstall --purge --data-dir "$HOME/CareerArsenal"
+```
+
 ---
 
 ## Quick Start (manual git clone)

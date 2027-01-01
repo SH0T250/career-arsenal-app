@@ -1,3 +1,4 @@
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Script parameters are read inside Invoke-CareerArsenalInstaller.')]
 [CmdletBinding()]
 param(
     [string]$Version = "",
@@ -106,13 +107,145 @@ function Resolve-NormalizedPath {
     return $full
 }
 
+function Resolve-PhysicalPath {
+    param([string]$PathValue)
+    $full = Resolve-NormalizedPath $PathValue
+    if ([string]::IsNullOrWhiteSpace($full)) { return "" }
+    $tail = New-Object System.Collections.Generic.List[string]
+    $cur = $full
+    while (-not (Test-Path -LiteralPath $cur)) {
+        $parent = [System.IO.Path]::GetDirectoryName($cur)
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $cur) { break }
+        $tail.Insert(0, [System.IO.Path]::GetFileName($cur))
+        $cur = $parent
+    }
+    # Resolve reparse points (junctions and symlinks) on every existing ancestor.
+    for ($depth = 0; $depth -lt 40; $depth++) {
+        $root = [System.IO.Path]::GetPathRoot($cur)
+        $rel = $cur.Substring($root.Length)
+        $segments = @($rel -split "[\\/]" | Where-Object { $_ -ne "" })
+        $walk = $root
+        $changed = $false
+        foreach ($seg in $segments) {
+            $walk = Join-Path $walk $seg
+            if (-not (Test-Path -LiteralPath $walk)) { break }
+            $item = Get-Item -LiteralPath $walk -Force -ErrorAction SilentlyContinue
+            if ($null -ne $item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                $target = $null
+                if ($item.PSObject.Properties["Target"]) { $target = $item.Target }
+                if ($target -is [System.Array]) { $target = $target[0] }
+                if (-not [string]::IsNullOrWhiteSpace([string]$target)) {
+                    $t = [string]$target
+                    if ($t.StartsWith("\??\")) { $t = $t.Substring(4) }
+                    if (-not [System.IO.Path]::IsPathRooted($t)) {
+                        $t = Join-Path ([System.IO.Path]::GetDirectoryName($walk)) $t
+                    }
+                    $rest = $cur.Substring($walk.Length).TrimStart("\", "/")
+                    if ([string]::IsNullOrEmpty($rest)) { $cur = $t } else { $cur = Join-Path $t $rest }
+                    $cur = Resolve-NormalizedPath $cur
+                    $changed = $true
+                    break
+                }
+            }
+        }
+        if (-not $changed) { break }
+    }
+    foreach ($seg in $tail) {
+        $cur = Join-Path $cur $seg
+    }
+    return (Resolve-NormalizedPath $cur)
+}
+
+function Test-ReparsePoint {
+    param([string]$PathValue)
+    if ([string]::IsNullOrWhiteSpace($PathValue)) { return $false }
+    if (-not (Test-Path -LiteralPath $PathValue)) { return $false }
+    $item = Get-Item -LiteralPath $PathValue -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $false }
+    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
+function Assert-NotReparsePoint {
+    param(
+        [string]$PathValue,
+        [string]$Label
+    )
+    if (Test-ReparsePoint $PathValue) {
+        throw "Refusing to use $Label $($PathValue): it is a junction or symbolic link. Pass the real directory instead."
+    }
+}
+
+function Test-TreeHasReparsePoint {
+    param([string]$RootDir)
+    if (-not (Test-Path -LiteralPath $RootDir -PathType Container)) { return $false }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($RootDir)
+    while ($stack.Count -gt 0) {
+        $dir = [string]$stack.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $true }
+            if ($item.PSIsContainer) { $stack.Push($item.FullName) }
+        }
+    }
+    return $false
+}
+
+function Remove-OwnedTree {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
+    param([string]$TargetPath)
+    if (-not (Test-Path -LiteralPath $TargetPath)) { return }
+    Assert-NotReparsePoint -PathValue $TargetPath -Label "directory"
+    if (Test-TreeHasReparsePoint $TargetPath) {
+        throw "Refusing to delete $($TargetPath): it contains a junction or symbolic link. Remove that link manually, then retry."
+    }
+    Remove-Item -LiteralPath $TargetPath -Recurse -Force
+}
+
+function Enter-InstallLock {
+    param([string]$InstallRoot)
+    $lockPath = "$InstallRoot.install-lock"
+    $parent = [System.IO.Path]::GetDirectoryName($lockPath)
+    if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    try {
+        New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop | Out-Null
+    } catch {
+        $ownerFile = Join-Path $lockPath "pid"
+        $stale = $false
+        if (Test-Path -LiteralPath $ownerFile) {
+            $owner = (Get-Content -LiteralPath $ownerFile -Raw -ErrorAction SilentlyContinue)
+            if ($null -ne $owner) { $owner = $owner.Trim() }
+            $ownerPid = 0
+            if ([int]::TryParse([string]$owner, [ref]$ownerPid)) {
+                $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+                if ($null -eq $proc) { $stale = $true }
+            }
+        }
+        if (-not $stale) {
+            throw "Another Career Arsenal install or uninstall is running for $InstallRoot (lock: $lockPath). If none is running, delete that lock folder and retry."
+        }
+        Remove-Item -LiteralPath $lockPath -Recurse -Force
+        New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop | Out-Null
+    }
+    Set-Content -LiteralPath (Join-Path $lockPath "pid") -Value ([string]$PID) -Encoding ASCII
+    return $lockPath
+}
+
+function Exit-InstallLock {
+    param([string]$LockPath)
+    if (-not [string]::IsNullOrWhiteSpace($LockPath) -and (Test-Path -LiteralPath $LockPath)) {
+        Remove-Item -LiteralPath $LockPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Test-SameOrNestedPath {
     param(
         [string]$PathA,
         [string]$PathB
     )
-    $a = (Resolve-NormalizedPath $PathA).ToLowerInvariant()
-    $b = (Resolve-NormalizedPath $PathB).ToLowerInvariant()
+    $a = (Resolve-PhysicalPath $PathA).ToLowerInvariant()
+    $b = (Resolve-PhysicalPath $PathB).ToLowerInvariant()
     if ($a -eq $b) { return $true }
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $aPrefix = if ($a.EndsWith($sep)) { $a } else { $a + $sep }
@@ -178,7 +311,7 @@ function Show-NodeHelp {
     Write-Host "After installing Node.js, open a new PowerShell window and run this installer again."
 }
 
-function Resolve-NodeTools {
+function Resolve-NodeTool {
     $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
     if ($null -eq $nodeCmd) {
         $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
@@ -222,7 +355,7 @@ function Resolve-NodeTools {
     return $null
 }
 
-function Get-GitHubHeaders {
+function Get-GitHubHeader {
     param([bool]$IncludeAuth = $false)
     $headers = @{
         "Accept"     = "application/vnd.github+json"
@@ -250,7 +383,7 @@ function Test-ArchiveChecksum {
 
     $sumPath = Join-Path $WorkDir "checksums.txt"
     Write-Info "Downloading checksum asset ($ChecksumName)..."
-    Invoke-WebRequest -Uri $ChecksumUrl -Headers (Get-GitHubHeaders -IncludeAuth $false) -OutFile $sumPath -UseBasicParsing
+    Invoke-WebRequest -Uri $ChecksumUrl -Headers (Get-GitHubHeader -IncludeAuth $false) -OutFile $sumPath -UseBasicParsing
 
     $actualHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $archiveName = [System.IO.Path]::GetFileName($ArchivePath)
@@ -271,16 +404,16 @@ function Test-ArchiveChecksum {
         }
     }
 
-    $matches = @($entries | Where-Object { $_.File -eq $archiveName -or $_.File.EndsWith("/$archiveName") })
-    if ($matches.Count -eq 0) {
+    $checksumHits = @($entries | Where-Object { $_.File -eq $archiveName -or $_.File.EndsWith("/$archiveName") })
+    if ($checksumHits.Count -eq 0) {
         throw "Release $TagLabel published checksum asset $ChecksumName, but it did not list $archiveName. Aborting."
     }
-    if ($matches.Count -gt 1) {
+    if ($checksumHits.Count -gt 1) {
         throw "Release $TagLabel checksum asset $ChecksumName contains duplicate entries for $archiveName. Aborting."
     }
 
-    if ($matches[0].Hash -ne $actualHash) {
-        throw "SHA-256 checksum mismatch for $TagLabel. Expected $($matches[0].Hash), got $actualHash."
+    if ($checksumHits[0].Hash -ne $actualHash) {
+        throw "SHA-256 checksum mismatch for $TagLabel. Expected $($checksumHits[0].Hash), got $actualHash."
     }
 
     Write-Ok "Verified SHA-256 checksum ($($actualHash.Substring(0, 12))...)."
@@ -303,6 +436,36 @@ function Test-RuntimeLayout {
     }
 }
 
+function Test-PersonalSourcePath {
+    param([string]$RelativePath)
+    $rel = $RelativePath.Replace("\", "/").ToLowerInvariant()
+    $leaf = [System.IO.Path]::GetFileName($rel)
+    if ($leaf -eq ".career-ops-data" -or $leaf -eq ".env" -or $leaf.StartsWith(".env.")) { return $true }
+    $parts = @($rel -split "/")
+    if ($parts -contains ".git" -or $parts -contains "node_modules" -or $parts -contains ".arsenal" -or $parts -contains "graft") { return $true }
+    $personal = @(
+        "engine/cv.md",
+        "engine/article-digest.md",
+        "engine/config/profile.yml",
+        "engine/config/cv-facts.json",
+        "engine/config/benchmarks.yml",
+        "engine/config/privacy.yml",
+        "engine/config/local-paths.txt",
+        "engine/config/system-overlay.txt",
+        "engine/config/plugins.yml",
+        "engine/modes/_profile.md"
+    )
+    if ($personal -contains $rel) { return $true }
+    foreach ($dir in @("engine/data/", "engine/reports/", "engine/output/", "engine/jds/", "engine/documents/", "engine/interview-prep/", "engine/writing-samples/", "engine/local/")) {
+        if ($rel.StartsWith($dir)) {
+            # Keep tracked placeholder files so the runtime layout stays complete.
+            if ($leaf -eq ".gitkeep" -or $leaf -eq "readme.md") { return $false }
+            return $true
+        }
+    }
+    return $false
+}
+
 function Copy-LocalCheckout {
     param(
         [string]$SourceDir,
@@ -314,34 +477,74 @@ function Copy-LocalCheckout {
     # Copy only runtime allowlisted entries so local .env or personal data in a checkout are never copied.
     $allowFiles = @("package.json", "package-lock.json", "LICENSE", "NOTICE", "README.md", "SECURITY.md", "CHANGELOG.md")
     $allowDirs = @("arsenal", "engine", "demo")
-    $excludeDirs = @(".git", "node_modules", ".arsenal", "graft")
 
-    foreach ($f in $allowFiles) {
-        $srcFile = Join-Path $SourceDir $f
-        if (Test-Path -LiteralPath $srcFile) {
-            Copy-Item -LiteralPath $srcFile -Destination (Join-Path $DestDir $f) -Force
+    $files = New-Object System.Collections.Generic.List[string]
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($null -eq $git) { $git = Get-Command git -ErrorAction SilentlyContinue }
+    $usedGit = $false
+    if ($null -ne $git) {
+        $inside = ""
+        try {
+            $inside = (& $git.Source -C $SourceDir rev-parse --is-inside-work-tree 2>$null | Out-String).Trim()
+        } catch {
+            $inside = ""
+        }
+        if ($LASTEXITCODE -eq 0 -and $inside -eq "true") {
+            # A developer checkout can hold personal files (cv.md, config/profile.yml, reports).
+            # Copy only files tracked by git, limited to the runtime allowlist.
+            $listed = @(& $git.Source -C $SourceDir -c core.quotepath=false ls-files -- @allowFiles @allowDirs 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                foreach ($f in $listed) {
+                    if (-not [string]::IsNullOrWhiteSpace($f)) { $files.Add($f.Trim()) }
+                }
+                $usedGit = $true
+            }
+        }
+        $global:LASTEXITCODE = 0
+    }
+    if (-not $usedGit) {
+        foreach ($f in $allowFiles) {
+            if (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf) { $files.Add($f) }
+        }
+        foreach ($d in $allowDirs) {
+            $srcSub = Join-Path $SourceDir $d
+            if (-not (Test-Path -LiteralPath $srcSub -PathType Container)) { continue }
+            if (Test-ReparsePoint $srcSub) {
+                throw "Refusing to install: '$d' is a junction or symbolic link in $SourceDir."
+            }
+            $prefixLen = (Resolve-NormalizedPath $SourceDir).Length + 1
+            foreach ($item in @(Get-ChildItem -LiteralPath $srcSub -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                $files.Add($item.FullName.Substring($prefixLen))
+            }
         }
     }
 
-    $robocopy = Get-Command robocopy.exe -ErrorAction SilentlyContinue
-    foreach ($d in $allowDirs) {
-        $srcSub = Join-Path $SourceDir $d
-        if (-not (Test-Path -LiteralPath $srcSub)) { continue }
-        $dstSub = Join-Path $DestDir $d
-        if ($null -ne $robocopy) {
-            $argsList = @($srcSub, $dstSub, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/XD") + $excludeDirs + @("/XF", ".env", ".env.*")
-            & robocopy.exe @argsList | Out-Null
-            if ($LASTEXITCODE -ge 8) {
-                throw "Failed to copy '$d' from local checkout (robocopy exit code $LASTEXITCODE)."
-            }
-            $global:LASTEXITCODE = 0
-        } else {
-            Copy-Item -LiteralPath $srcSub -Destination $dstSub -Recurse -Force
+    $copied = 0
+    foreach ($rel in $files) {
+        $relNorm = $rel.Replace("/", "\")
+        if (Test-PersonalSourcePath $relNorm) { continue }
+        $srcFile = Join-Path $SourceDir $relNorm
+        if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) { continue }
+        if (Test-ReparsePoint $srcFile) { continue }
+        $dstFile = Join-Path $DestDir $relNorm
+        $dstParent = [System.IO.Path]::GetDirectoryName($dstFile)
+        if (-not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
         }
+        Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+        $copied++
+    }
+    if ($copied -eq 0) {
+        throw "No Career Arsenal files found in $SourceDir."
+    }
+    $engineDest = Join-Path $DestDir "engine"
+    if ((Test-ReparsePoint $engineDest) -or -not (Test-Path -LiteralPath $engineDest -PathType Container)) {
+        throw "Staged source has no regular engine directory."
     }
 }
 
-function Stop-ManagedServers {
+function Stop-ManagedServer {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
     param(
         [string]$AppDir,
@@ -491,8 +694,13 @@ process.exit(child.status === null ? 1 : child.status);
 '@
     Write-Utf8NoBom -Path $mjsPath -Content $mjsContent
 
+    if ($NodeExe -match '["%]') {
+        throw "Node.js path contains unsupported characters: $NodeExe"
+    }
     $cmdPath = Join-Path $binDir "career-arsenal.cmd"
-    $cmdContent = "@echo off`r`nnode `"%~dp0career-arsenal.mjs`" %*`r`n"
+    # Bind the verified Node.js executable so cmd.exe never picks a different node
+    # from the current directory. Fall back to PATH lookup if it was moved.
+    $cmdContent = "@echo off`r`nsetlocal`r`nset `"CA_NODE=$NodeExe`"`r`nif exist `"%CA_NODE%`" (`r`n  `"%CA_NODE%`" `"%~dp0career-arsenal.mjs`" %*`r`n) else (`r`n  node `"%~dp0career-arsenal.mjs`" %*`r`n)`r`nexit /b %ERRORLEVEL%`r`n"
     Write-Utf8NoBom -Path $cmdPath -Content $cmdContent
     return $binDir
 }
@@ -593,6 +801,32 @@ function Update-UserPath {
     }
 }
 
+function Get-ShortcutTarget {
+    param([string]$LinkPath)
+    if (-not (Test-Path -LiteralPath $LinkPath -PathType Leaf)) { return $null }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $sc = $shell.CreateShortcut($LinkPath)
+        return [string]$sc.TargetPath
+    } catch {
+        return $null
+    }
+}
+
+function Test-ShortcutOwnedBy {
+    param(
+        [string]$LinkPath,
+        [string]$ExpectedCmd
+    )
+    $target = Get-ShortcutTarget $LinkPath
+    if ([string]::IsNullOrWhiteSpace($target) -or [string]::IsNullOrWhiteSpace($ExpectedCmd)) { return $false }
+    try {
+        return ((Resolve-NormalizedPath $target).ToLowerInvariant() -eq (Resolve-NormalizedPath $ExpectedCmd).ToLowerInvariant())
+    } catch {
+        return $false
+    }
+}
+
 function Write-StartMenuShortcut {
     param(
         [string]$LinkPath,
@@ -634,15 +868,18 @@ function Invoke-Uninstall {
     if (Test-UnsafeDeleteTarget $InstallRoot) {
         throw "Refusing to delete unsafe install directory: $InstallRoot"
     }
+    Assert-NotReparsePoint -PathValue $InstallRoot -Label "install directory"
 
     $meta = $null
     $recordedData = ""
     $recordedAddedPath = $false
+    $haveMeta = $false
     if (Test-Path -LiteralPath $InstallRoot) {
         $meta = Read-InstallMeta $InstallRoot
         if ($null -eq $meta) {
             throw "Refusing to delete $($InstallRoot): it does not appear to be a Career Arsenal installation (install-meta.json missing)."
         }
+        $haveMeta = $true
         if ($meta.PSObject.Properties["dataDir"] -and -not [string]::IsNullOrWhiteSpace([string]$meta.dataDir)) {
             $recordedData = Resolve-NormalizedPath ([string]$meta.dataDir)
             if (-not $DataDirExplicit) { $UserDataDir = $recordedData }
@@ -655,8 +892,17 @@ function Invoke-Uninstall {
         }
     }
 
+    # Without metadata and without an explicit data path, the default data folder
+    # might belong to a different installation. Never guess for -Purge.
+    if ($DoPurge -and -not $haveMeta -and -not $DataDirExplicit) {
+        throw "Cannot purge: no Career Arsenal installation metadata was found at $InstallRoot. Re-run with -DataDir <your data folder> to name the data folder explicitly."
+    }
+
     if (Test-SameOrNestedPath $InstallRoot $UserDataDir) {
         throw "Refusing to uninstall because install directory ($InstallRoot) and user data directory ($UserDataDir) overlap."
+    }
+    if ($DoPurge) {
+        Assert-NotReparsePoint -PathValue $UserDataDir -Label "data directory"
     }
 
     # Validate and confirm purge BEFORE deleting app files.
@@ -692,19 +938,24 @@ function Invoke-Uninstall {
     $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
     if ((Test-Path -LiteralPath $appDir) -and ($null -ne $nodeCmd)) {
         Write-Info "Stopping Career Arsenal if it is running..."
-        Stop-ManagedServers -AppDir $appDir -UserDataDir $UserDataDir -NodeExe $nodeCmd.Source
+        Stop-ManagedServer -AppDir $appDir -UserDataDir $UserDataDir -NodeExe $nodeCmd.Source
     }
 
+    $expectedCmd = Join-Path $InstallRoot "bin\career-arsenal.cmd"
     if (Test-Path -LiteralPath $InstallRoot) {
-        Remove-Item -LiteralPath $InstallRoot -Recurse -Force
+        Remove-OwnedTree $InstallRoot
         Write-Ok "Removed app files: $InstallRoot"
     } else {
         Write-Info "App directory not found at $InstallRoot (already removed)."
     }
 
     if ($null -ne $meta -and -not $SkipShortcut -and -not [string]::IsNullOrWhiteSpace($LinkPath) -and (Test-Path -LiteralPath $LinkPath)) {
-        Remove-Item -LiteralPath $LinkPath -Force
-        Write-Ok "Removed Start Menu shortcut: $LinkPath"
+        if (Test-ShortcutOwnedBy -LinkPath $LinkPath -ExpectedCmd $expectedCmd) {
+            Remove-Item -LiteralPath $LinkPath -Force
+            Write-Ok "Removed Start Menu shortcut: $LinkPath"
+        } else {
+            Write-WarnLine "Left $LinkPath in place because it is not a Career Arsenal shortcut for this installation."
+        }
     }
 
     $binDir = Join-Path $InstallRoot "bin"
@@ -713,11 +964,11 @@ function Invoke-Uninstall {
     }
 
     if ($shouldPurge) {
-        Remove-Item -LiteralPath $UserDataDir -Recurse -Force
+        Remove-OwnedTree $UserDataDir
         Write-Ok "Permanently removed user data: $UserDataDir"
     } elseif (-not $DoPurge) {
         Write-Info "User data was kept at: $UserDataDir"
-        Write-Info "To delete user data too, run again with -Uninstall -Purge."
+        Write-Info "To delete user data too, run the uninstaller again with -Uninstall -Purge -DataDir '$($UserDataDir.Replace("'", "''"))'."
     }
 }
 
@@ -778,6 +1029,25 @@ function Invoke-CareerArsenalInstaller {
     if (Test-SameOrNestedPath $resolvedInstallDir $resolvedDataDir) {
         throw "Install directory ($resolvedInstallDir) and user data directory ($resolvedDataDir) must be separate and not nested."
     }
+    Assert-NotReparsePoint -PathValue $resolvedInstallDir -Label "install directory"
+    Assert-NotReparsePoint -PathValue $resolvedDataDir -Label "data directory"
+
+    $lockPath = Enter-InstallLock $resolvedInstallDir
+    try {
+        Invoke-CareerArsenalLocked -ResolvedInstallDir $resolvedInstallDir -ResolvedDataDir $resolvedDataDir -ResolvedShortcutPath $resolvedShortcutPath -DataDirExplicit $dataDirExplicit -ShortcutExplicit $shortcutExplicit
+    } finally {
+        Exit-InstallLock $lockPath
+    }
+}
+
+function Invoke-CareerArsenalLocked {
+    param(
+        [string]$ResolvedInstallDir,
+        [string]$ResolvedDataDir,
+        [string]$ResolvedShortcutPath,
+        [bool]$DataDirExplicit,
+        [bool]$ShortcutExplicit
+    )
 
     if ($Uninstall) {
         Invoke-Uninstall -InstallRoot $resolvedInstallDir -UserDataDir $resolvedDataDir -LinkPath $resolvedShortcutPath -DataDirExplicit $dataDirExplicit -ShortcutExplicit $shortcutExplicit -SkipPath $NoPath.IsPresent -SkipShortcut $NoShortcut.IsPresent -DoPurge $Purge.IsPresent -AssumeYes $Yes.IsPresent
@@ -805,7 +1075,7 @@ function Invoke-CareerArsenalInstaller {
         }
     }
 
-    $nodeTools = Resolve-NodeTools
+    $nodeTools = Resolve-NodeTool
     if ($null -eq $nodeTools) {
         $script:ExitCode = 1
         return
@@ -813,6 +1083,7 @@ function Invoke-CareerArsenalInstaller {
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+    $script:CreatedInstallDir = -not (Test-Path -LiteralPath $resolvedInstallDir)
     New-Item -ItemType Directory -Path $resolvedInstallDir -Force | Out-Null
 
     # Stage inside InstallDir so directory promotion stays on the same volume (no cross-drive Move-Item error).
@@ -850,7 +1121,7 @@ function Invoke-CareerArsenalInstaller {
             $resolvedVersion = "ref:$Ref"
             $sourceDesc = "branch:$Ref"
         } else {
-            $apiHeaders = Get-GitHubHeaders -IncludeAuth $true
+            $apiHeaders = Get-GitHubHeader -IncludeAuth $true
             $rel = $null
             if (-not [string]::IsNullOrWhiteSpace($Version)) {
                 if ($Version -notmatch "^[A-Za-z0-9._-]+$") {
@@ -911,7 +1182,7 @@ function Invoke-CareerArsenalInstaller {
 
             $zipPath = Join-Path $workDir "career-arsenal-$tagName.zip"
             Write-Info "Downloading $tagName source archive..."
-            Invoke-WebRequest -Uri ([string]$rel.zipball_url) -Headers (Get-GitHubHeaders -IncludeAuth $false) -OutFile $zipPath -UseBasicParsing
+            Invoke-WebRequest -Uri ([string]$rel.zipball_url) -Headers (Get-GitHubHeader -IncludeAuth $false) -OutFile $zipPath -UseBasicParsing
 
             $checksumAsset = $null
             if ($rel.assets) {
@@ -952,7 +1223,28 @@ function Invoke-CareerArsenalInstaller {
 
         # Point the installed copy's engine marker at the separate user data folder so
         # every entrypoint (including desktop shortcuts) uses the same data directory.
-        Write-Utf8NoBom -Path (Join-Path $stageSrc "engine\.career-ops-data") -Content ($resolvedDataDir + "`n")
+        $stageEngine = Join-Path $stageSrc "engine"
+        if ((Test-ReparsePoint $stageEngine) -or -not (Test-Path -LiteralPath $stageEngine -PathType Container)) {
+            throw "Staged source has no regular engine directory. Aborting before writing the data marker."
+        }
+        $stageMarker = Join-Path $stageEngine ".career-ops-data"
+        if (Test-Path -LiteralPath $stageMarker) {
+            Remove-Item -LiteralPath $stageMarker -Force
+        }
+        Write-Utf8NoBom -Path $stageMarker -Content ($resolvedDataDir + "`n")
+
+        # Prepare the data directory before touching the active install, so a bad
+        # data path can never leave the previous version half-replaced.
+        if ((Test-Path -LiteralPath $resolvedDataDir) -and -not (Test-Path -LiteralPath $resolvedDataDir -PathType Container)) {
+            throw "User data path $resolvedDataDir exists and is not a directory."
+        }
+        $dataMarker = Join-Path $resolvedDataDir ".career-arsenal-data"
+        if (-not (Test-Path -LiteralPath $resolvedDataDir)) {
+            New-Item -ItemType Directory -Path $resolvedDataDir -Force | Out-Null
+            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
+        } elseif (@(Get-ChildItem -LiteralPath $resolvedDataDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
+        }
 
         $appDir = Join-Path $resolvedInstallDir "app"
         $appBackup = Join-Path $resolvedInstallDir (".app.prev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -962,12 +1254,27 @@ function Invoke-CareerArsenalInstaller {
             $resolvedDataDir
         }
         $wasUpgrade = Test-Path -LiteralPath $appDir
+        $createdInstallDir = $script:CreatedInstallDir
+        $binDir = Join-Path $resolvedInstallDir "bin"
+        $metaPath = Join-Path $resolvedInstallDir "install-meta.json"
+        $metaBackup = Join-Path $resolvedInstallDir (".meta.prev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        $binBackup = Join-Path $resolvedInstallDir (".bin.prev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        $hadMeta = Test-Path -LiteralPath $metaPath
+        $hadBin = Test-Path -LiteralPath $binDir
+        $prevShortcut = ""
+        if ($null -ne $existingMeta -and $existingMeta.PSObject.Properties["shortcutPath"]) {
+            $prevShortcut = [string]$existingMeta.shortcutPath
+        }
+        $shortcutCreated = $false
+        $expectedCmd = Join-Path $binDir "career-arsenal.cmd"
 
         if ($wasUpgrade) {
-            Stop-ManagedServers -AppDir $appDir -UserDataDir $prevDataForStop -NodeExe $nodeTools.NodeExe
+            Stop-ManagedServer -AppDir $appDir -UserDataDir $prevDataForStop -NodeExe $nodeTools.NodeExe
             Write-Info "Upgrading existing installation at $appDir (keeping user data untouched)..."
             Move-Item -LiteralPath $appDir -Destination $appBackup
         }
+        if ($hadMeta) { Copy-Item -LiteralPath $metaPath -Destination $metaBackup -Force }
+        if ($hadBin) { Copy-Item -LiteralPath $binDir -Destination $binBackup -Recurse -Force }
 
         try {
             Move-Item -LiteralPath $stageSrc -Destination $appDir
@@ -983,51 +1290,89 @@ function Invoke-CareerArsenalInstaller {
                 }
             }
 
+            # Create the shortcut before writing metadata, and record it only if it exists
+            # and points at this installation's launcher.
+            if (-not $NoShortcut -and -not [string]::IsNullOrWhiteSpace($resolvedShortcutPath)) {
+                $iconPath = Join-Path $appDir "arsenal\assets\icons\career-arsenal.ico"
+                if ((Test-Path -LiteralPath $resolvedShortcutPath) -and -not (Test-ShortcutOwnedBy -LinkPath $resolvedShortcutPath -ExpectedCmd $expectedCmd)) {
+                    Write-WarnLine "Left existing file $resolvedShortcutPath in place because it is not a Career Arsenal shortcut for this installation."
+                    $resolvedShortcutPath = ""
+                } else {
+                    try {
+                        Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $expectedCmd -WorkingDir $appDir -IconPath $iconPath
+                    } catch {
+                        Write-WarnLine "Could not create Start Menu shortcut: $_"
+                    }
+                }
+            }
+            if (-not $NoShortcut -and -not [string]::IsNullOrWhiteSpace($resolvedShortcutPath) -and (Test-ShortcutOwnedBy -LinkPath $resolvedShortcutPath -ExpectedCmd $expectedCmd)) {
+                $shortcutCreated = $true
+            }
+            $recordedShortcut = ""
+            if ($shortcutCreated) {
+                $recordedShortcut = $resolvedShortcutPath
+            } elseif ($NoShortcut) {
+                $recordedShortcut = $prevShortcut
+            }
+
             $meta = [ordered]@{
                 app          = "career-arsenal"
                 version      = $resolvedVersion
                 source       = $sourceDesc
                 installDir   = $resolvedInstallDir
                 dataDir      = $resolvedDataDir
-                shortcutPath = if ($NoShortcut) { "" } else { $resolvedShortcutPath }
+                shortcutPath = $recordedShortcut
                 addedPath    = $addedPath
                 installedAt  = (Get-Date).ToUniversalTime().ToString("o")
             }
-            $metaPath = Join-Path $resolvedInstallDir "install-meta.json"
             Write-Utf8NoBom -Path $metaPath -Content (($meta | ConvertTo-Json -Depth 4) + "`n")
         } catch {
-            if ($wasUpgrade -and (Test-Path -LiteralPath $appBackup)) {
-                if (Test-Path -LiteralPath $appDir) {
-                    Remove-Item -LiteralPath $appDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($wasUpgrade) {
+                if (Test-Path -LiteralPath $appBackup) {
+                    if (Test-Path -LiteralPath $appDir) {
+                        Remove-Item -LiteralPath $appDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    Move-Item -LiteralPath $appBackup -Destination $appDir -ErrorAction SilentlyContinue
                 }
-                Move-Item -LiteralPath $appBackup -Destination $appDir -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $metaBackup) {
+                    Copy-Item -LiteralPath $metaBackup -Destination $metaPath -Force -ErrorAction SilentlyContinue
+                }
+                if ($hadBin -and (Test-Path -LiteralPath $binBackup)) {
+                    Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
+                    Move-Item -LiteralPath $binBackup -Destination $binDir -ErrorAction SilentlyContinue
+                }
+            } else {
+                # Fresh install failed: remove partial app files, launcher, and metadata.
+                foreach ($partial in @($appDir, $binDir)) {
+                    if (Test-Path -LiteralPath $partial) {
+                        Remove-Item -LiteralPath $partial -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if (Test-Path -LiteralPath $metaPath) {
+                    Remove-Item -LiteralPath $metaPath -Force -ErrorAction SilentlyContinue
+                }
+                if ($shortcutCreated -and (Test-ShortcutOwnedBy -LinkPath $resolvedShortcutPath -ExpectedCmd $expectedCmd)) {
+                    Remove-Item -LiteralPath $resolvedShortcutPath -Force -ErrorAction SilentlyContinue
+                }
+                if ($createdInstallDir -and (Test-Path -LiteralPath $resolvedInstallDir) -and @(Get-ChildItem -LiteralPath $resolvedInstallDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                    Remove-Item -LiteralPath $resolvedInstallDir -Force -ErrorAction SilentlyContinue
+                }
+            }
+            foreach ($leftover in @($metaBackup, $binBackup)) {
+                if (Test-Path -LiteralPath $leftover) {
+                    Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
             throw
         }
 
-        if (Test-Path -LiteralPath $appBackup) {
-            Remove-Item -LiteralPath $appBackup -Recurse -Force -ErrorAction SilentlyContinue
-        }
-
-        # Create user data dir and mark it as installer-created ONLY if newly created or empty.
-        $dataMarker = Join-Path $resolvedDataDir ".career-arsenal-data"
-        if (-not (Test-Path -LiteralPath $resolvedDataDir)) {
-            New-Item -ItemType Directory -Path $resolvedDataDir -Force | Out-Null
-            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
-        } elseif (@(Get-ChildItem -LiteralPath $resolvedDataDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
-            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
-        }
-
-        $cmdPath = Join-Path $binDir "career-arsenal.cmd"
-        if (-not $NoShortcut -and -not [string]::IsNullOrWhiteSpace($resolvedShortcutPath)) {
-            $iconPath = Join-Path $appDir "arsenal\assets\icons\career-arsenal.ico"
-            try {
-                Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $cmdPath -WorkingDir $appDir -IconPath $iconPath
-            } catch {
-                Write-WarnLine "Could not create Start Menu shortcut: $_"
+        foreach ($leftover in @($appBackup, $metaBackup, $binBackup)) {
+            if (Test-Path -LiteralPath $leftover) {
+                Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
 
+        $cmdPath = Join-Path $binDir "career-arsenal.cmd"
         if ($wasUpgrade) {
             Write-Ok "Upgraded Career Arsenal to $resolvedVersion."
         } else {
