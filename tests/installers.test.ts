@@ -305,5 +305,6 @@ describe.runIf(process.platform === "win32")("install.ps1 behavior on Windows", 
       0,
     );
     expect(existsSync(join(unowned, "keep.txt"))).toBe(true);
-  });
+    // Starts six separate PowerShell processes, which can exceed the default 5 seconds on CI.
+  }, 60_000);
 });
