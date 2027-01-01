@@ -169,7 +169,7 @@ npm run app:toggle    # stop the launcher-managed server, or start and open if t
 npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 ```
 
-> One-line installers and packaged downloads are planned for a later release.
+> One-line installers are available now (see [Install](#install)). Packaged downloads are planned for a later release.
 
 ---
 

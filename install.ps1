@@ -491,7 +491,7 @@ function Test-PersonalSourcePath {
     $rel = $RelativePath.Replace("\", "/").ToLowerInvariant()
     $leaf = [System.IO.Path]::GetFileName($rel)
     if ($leaf -eq ".career-ops-data" -or $leaf -eq ".env" -or $leaf.StartsWith(".env.")) { return $true }
-    if ($leaf -eq "applications.md" -or $leaf -eq ".pii-token-map.json" -or $leaf -eq ".mcp.json") { return $true }
+    if ($leaf -eq "applications.md" -or $leaf -eq ".pii-token-map.json" -or $leaf -eq ".mcp.json" -or $leaf -eq ".career-ops.env") { return $true }
     $parts = @($rel -split "/")
     if ($parts -contains ".git" -or $parts -contains "node_modules" -or $parts -contains ".arsenal" -or $parts -contains "graft") { return $true }
     $personal = @(
@@ -757,6 +757,19 @@ process.exit(child.status === null ? 1 : child.status);
 
     if ($NodeExe -match '["%]') {
         throw "Node.js path contains unsupported characters: $NodeExe"
+    }
+    # cmd.exe reads .cmd files in the OEM code page, so store a non-ASCII Node path
+    # in its 8.3 short form when Windows provides one.
+    if ($NodeExe -match '[^\x00-\x7F]') {
+        try {
+            $fso = New-Object -ComObject Scripting.FileSystemObject
+            $short = [string]$fso.GetFile($NodeExe).ShortPath
+            if (-not [string]::IsNullOrWhiteSpace($short) -and $short -notmatch '[^\x00-\x7F]' -and (Test-Path -LiteralPath $short)) {
+                $NodeExe = $short
+            }
+        } catch {
+            Write-Verbose "Short path lookup skipped: $_"
+        }
     }
     $cmdPath = Join-Path $binDir "career-arsenal.cmd"
     # Bind the verified Node.js executable so cmd.exe never picks a different node
@@ -1094,10 +1107,22 @@ function Invoke-CareerArsenalInstaller {
     Assert-NotReparsePoint -PathValue $resolvedDataDir -Label "data directory"
 
     $lockPath = Enter-InstallLock $resolvedInstallDir
+    $demoScript = $null
     try {
-        Invoke-CareerArsenalLocked -ResolvedInstallDir $resolvedInstallDir -ResolvedDataDir $resolvedDataDir -ResolvedShortcutPath $resolvedShortcutPath -DataDirExplicit $dataDirExplicit -ShortcutExplicit $shortcutExplicit
+        $demoScript = Invoke-CareerArsenalLocked -ResolvedInstallDir $resolvedInstallDir -ResolvedDataDir $resolvedDataDir -ResolvedShortcutPath $resolvedShortcutPath -DataDirExplicit $dataDirExplicit -ShortcutExplicit $shortcutExplicit
     } finally {
         Exit-InstallLock $lockPath
+    }
+
+    # Run Demo Mode only after the lock and staging folder are released, so closing
+    # the demo window can never leave a stale lock behind.
+    if ($null -ne $demoScript -and $demoScript -is [pscustomobject]) {
+        Write-Host ""
+        Write-Info "Launching Career Arsenal Demo Mode..."
+        & $demoScript.NodeExe $demoScript.Script | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            $script:ExitCode = [int]$LASTEXITCODE
+        }
     }
 }
 
@@ -1361,7 +1386,7 @@ function Invoke-CareerArsenalLocked {
                     $resolvedShortcutPath = ""
                 } else {
                     try {
-                        Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $expectedCmd -WorkingDir $appDir -IconPath $iconPath
+                        Write-StartMenuShortcut -LinkPath $resolvedShortcutPath -TargetCmd $expectedCmd -WorkingDir $resolvedDataDir -IconPath $iconPath
                     } catch {
                         Write-WarnLine "Could not create Start Menu shortcut: $_"
                     }
@@ -1451,13 +1476,12 @@ function Invoke-CareerArsenalLocked {
         Write-Host "(If this is your first install, open a new terminal so Windows picks up the updated PATH.)"
 
         if ($Demo) {
-            Write-Host ""
-            Write-Info "Launching Career Arsenal Demo Mode..."
-            & $nodeTools.NodeExe (Join-Path $appDir "arsenal\scripts\demo.ts") | Out-Host
-            if ($LASTEXITCODE -ne 0) {
-                $script:ExitCode = [int]$LASTEXITCODE
+            return [pscustomobject]@{
+                NodeExe = $nodeTools.NodeExe
+                Script  = (Join-Path $appDir "arsenal\scripts\demo.ts")
             }
         }
+        return $null
     } finally {
         if (Test-Path -LiteralPath $workDir) {
             Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1479,4 +1503,7 @@ if ($script:ExitCode -ne 0) {
         exit $script:ExitCode
     }
     $global:LASTEXITCODE = $script:ExitCode
+} else {
+    # Do not leak a non-zero code from a helper such as "launch.ts stop".
+    $global:LASTEXITCODE = 0
 }

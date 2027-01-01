@@ -518,7 +518,7 @@ stage_from_dir() {
     while IFS= read -r -d '' f; do
       case "$f" in
         .career-ops-data|*/.career-ops-data|.env|*/.env|.env.*|*/.env.*) continue ;;
-        applications.md|*/applications.md|.pii-token-map.json|*/.pii-token-map.json|.mcp.json|*/.mcp.json) continue ;;
+        applications.md|*/applications.md|.pii-token-map.json|*/.pii-token-map.json|.mcp.json|*/.mcp.json|.career-ops.env|*/.career-ops.env) continue ;;
         engine/cv.md|engine/article-digest.md|engine/portals.yml|engine/voice-dna.md|engine/config/profile.yml|engine/config/cv-facts.json|engine/config/benchmarks.yml|engine/config/privacy.yml|engine/config/local-paths.txt|engine/config/system-overlay.txt|engine/config/plugins.yml|engine/modes/_profile.md) continue ;;
         engine/data/*|engine/reports/*|engine/output/*|engine/jds/*|engine/documents/*|engine/interview-prep/*|engine/writing-samples/*|engine/local/*)
           case "$f" in
@@ -565,6 +565,7 @@ stage_from_dir() {
       --exclude='applications.md' \
       --exclude='.pii-token-map.json' \
       --exclude='.mcp.json' \
+      --exclude='.career-ops.env' \
       --exclude='engine/portals.yml' \
       --exclude='engine/voice-dna.md' \
       -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
@@ -635,7 +636,7 @@ write_launcher_shim() {
 
   mkdir -p "$bin_dir"
   local tmp_shim="${bin_dir}/.career-arsenal.tmp.$$"
-  cat > "$tmp_shim" <<EOF
+  if ! cat > "$tmp_shim" <<EOF
 #!/usr/bin/env bash
 # CAREER_ARSENAL_SHIM_V1
 set -euo pipefail
@@ -706,8 +707,16 @@ USAGE
     ;;
 esac
 EOF
-  chmod 755 "$tmp_shim"
-  mv -f -- "$tmp_shim" "$shim_path"
+  then
+    rm -f -- "$tmp_shim"
+    warn "Could not write launcher command at ${shim_path}."
+    return 1
+  fi
+  if ! chmod 755 "$tmp_shim" || ! mv -f -- "$tmp_shim" "$shim_path"; then
+    rm -f -- "$tmp_shim"
+    warn "Could not install launcher command at ${shim_path}."
+    return 1
+  fi
 }
 
 rollback_activation() {
