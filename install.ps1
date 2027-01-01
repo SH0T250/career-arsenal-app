@@ -153,7 +153,58 @@ function Resolve-PhysicalPath {
     foreach ($seg in $tail) {
         $cur = Join-Path $cur $seg
     }
+    # Resolve SUBST drive aliases by asking Windows for the final path of the deepest existing ancestor.
+    try {
+        $probe = $cur
+        $probeTail = New-Object System.Collections.Generic.List[string]
+        while (-not (Test-Path -LiteralPath $probe)) {
+            $parent = [System.IO.Path]::GetDirectoryName($probe)
+            if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $probe) { break }
+            $probeTail.Insert(0, [System.IO.Path]::GetFileName($probe))
+            $probe = $parent
+        }
+        if (Test-Path -LiteralPath $probe) {
+            $final = Resolve-FinalPathFromHandle $probe
+            if (-not [string]::IsNullOrWhiteSpace($final)) {
+                foreach ($seg in $probeTail) { $final = Join-Path $final $seg }
+                $cur = $final
+            }
+        }
+    } catch {
+        Write-Verbose "Final path resolution skipped: $_"
+    }
     return (Resolve-NormalizedPath $cur)
+}
+
+function Resolve-FinalPathFromHandle {
+    param([string]$ExistingPath)
+    if (-not ("CareerArsenal.PathMethods" -as [type])) {
+        Add-Type -Namespace CareerArsenal -Name PathMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+    string lpFileName, uint dwDesiredAccess, uint dwShareMode, System.IntPtr lpSecurityAttributes,
+    uint dwCreationDisposition, uint dwFlagsAndAttributes, System.IntPtr hTemplateFile);
+
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetFinalPathNameByHandle(
+    Microsoft.Win32.SafeHandles.SafeFileHandle hFile, System.Text.StringBuilder lpszFilePath,
+    uint cchFilePath, uint dwFlags);
+'@
+    }
+    # FILE_FLAG_BACKUP_SEMANTICS lets CreateFile open directories. Access 0 avoids needing read rights.
+    $handle = [CareerArsenal.PathMethods]::CreateFile($ExistingPath, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+    if ($handle.IsInvalid) { return $null }
+    try {
+        $sb = New-Object System.Text.StringBuilder 4096
+        $len = [CareerArsenal.PathMethods]::GetFinalPathNameByHandle($handle, $sb, 4096, 0)
+        if ($len -eq 0 -or $len -ge 4096) { return $null }
+        $final = $sb.ToString()
+        if ($final.StartsWith("\\?\UNC\")) { return "\\" + $final.Substring(8) }
+        if ($final.StartsWith("\\?\")) { return $final.Substring(4) }
+        return $final
+    } finally {
+        $handle.Dispose()
+    }
 }
 
 function Test-ReparsePoint {
@@ -222,11 +273,10 @@ function Enter-InstallLock {
                 if ($null -eq $proc) { $stale = $true }
             }
         }
-        if (-not $stale) {
-            throw "Another Career Arsenal install or uninstall is running for $InstallRoot (lock: $lockPath). If none is running, delete that lock folder and retry."
+        if ($stale) {
+            throw "A stale install lock from an interrupted run exists for $InstallRoot (lock: $lockPath). Make sure no installer is running, delete that lock folder, and retry."
         }
-        Remove-Item -LiteralPath $lockPath -Recurse -Force
-        New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop | Out-Null
+        throw "Another Career Arsenal install or uninstall is running for $InstallRoot (lock: $lockPath). If none is running, delete that lock folder and retry."
     }
     Set-Content -LiteralPath (Join-Path $lockPath "pid") -Value ([string]$PID) -Encoding ASCII
     return $lockPath
@@ -441,11 +491,14 @@ function Test-PersonalSourcePath {
     $rel = $RelativePath.Replace("\", "/").ToLowerInvariant()
     $leaf = [System.IO.Path]::GetFileName($rel)
     if ($leaf -eq ".career-ops-data" -or $leaf -eq ".env" -or $leaf.StartsWith(".env.")) { return $true }
+    if ($leaf -eq "applications.md" -or $leaf -eq ".pii-token-map.json" -or $leaf -eq ".mcp.json") { return $true }
     $parts = @($rel -split "/")
     if ($parts -contains ".git" -or $parts -contains "node_modules" -or $parts -contains ".arsenal" -or $parts -contains "graft") { return $true }
     $personal = @(
         "engine/cv.md",
         "engine/article-digest.md",
+        "engine/portals.yml",
+        "engine/voice-dna.md",
         "engine/config/profile.yml",
         "engine/config/cv-facts.json",
         "engine/config/benchmarks.yml",
@@ -482,12 +535,20 @@ function Copy-LocalCheckout {
     $git = Get-Command git.exe -ErrorAction SilentlyContinue
     if ($null -eq $git) { $git = Get-Command git -ErrorAction SilentlyContinue }
     $usedGit = $false
+    $isGitCheckout = Test-Path -LiteralPath (Join-Path $SourceDir ".git")
+    if ($isGitCheckout -and $null -eq $git) {
+        throw "$SourceDir is a git checkout, but git was not found. Install Git for Windows and retry, or install from a release."
+    }
     if ($null -ne $git) {
         $inside = ""
         try {
             $inside = (& $git.Source -C $SourceDir rev-parse --is-inside-work-tree 2>$null | Out-String).Trim()
         } catch {
             $inside = ""
+        }
+        if ($isGitCheckout -and -not ($LASTEXITCODE -eq 0 -and $inside -eq "true")) {
+            $global:LASTEXITCODE = 0
+            throw "Could not list tracked files in git checkout $SourceDir. Fix git and retry, or install from a release."
         }
         if ($LASTEXITCODE -eq 0 -and $inside -eq "true") {
             # A developer checkout can hold personal files (cv.md, config/profile.yml, reports).
@@ -699,8 +760,8 @@ process.exit(child.status === null ? 1 : child.status);
     }
     $cmdPath = Join-Path $binDir "career-arsenal.cmd"
     # Bind the verified Node.js executable so cmd.exe never picks a different node
-    # from the current directory. Fall back to PATH lookup if it was moved.
-    $cmdContent = "@echo off`r`nsetlocal`r`nset `"CA_NODE=$NodeExe`"`r`nif exist `"%CA_NODE%`" (`r`n  `"%CA_NODE%`" `"%~dp0career-arsenal.mjs`" %*`r`n) else (`r`n  node `"%~dp0career-arsenal.mjs`" %*`r`n)`r`nexit /b %ERRORLEVEL%`r`n"
+    # from the current directory. If it moved, ask the user to re-run the installer.
+    $cmdContent = "@echo off`r`nsetlocal`r`nset `"CA_NODE=$NodeExe`"`r`nif not exist `"%CA_NODE%`" (`r`n  echo Career Arsenal cannot find Node.js at %CA_NODE%. Re-run the Career Arsenal installer to repair the launcher. 1>&2`r`n  exit /b 1`r`n)`r`n`"%CA_NODE%`" `"%~dp0career-arsenal.mjs`" %*`r`nexit /b %ERRORLEVEL%`r`n"
     Write-Utf8NoBom -Path $cmdPath -Content $cmdContent
     return $binDir
 }
@@ -968,7 +1029,7 @@ function Invoke-Uninstall {
         Write-Ok "Permanently removed user data: $UserDataDir"
     } elseif (-not $DoPurge) {
         Write-Info "User data was kept at: $UserDataDir"
-        Write-Info "To delete user data too, run the uninstaller again with -Uninstall -Purge -DataDir '$($UserDataDir.Replace("'", "''"))'."
+        Write-Info "To delete user data too, run the uninstaller again with -Uninstall -Purge -InstallDir '$($InstallRoot.Replace("'", "''"))' -DataDir '$($UserDataDir.Replace("'", "''"))'."
     }
 }
 
@@ -1268,13 +1329,14 @@ function Invoke-CareerArsenalLocked {
         $shortcutCreated = $false
         $expectedCmd = Join-Path $binDir "career-arsenal.cmd"
 
+        # Take every backup before changing the live install.
+        if ($hadMeta) { Copy-Item -LiteralPath $metaPath -Destination $metaBackup -Force }
+        if ($hadBin) { Copy-Item -LiteralPath $binDir -Destination $binBackup -Recurse -Force }
         if ($wasUpgrade) {
             Stop-ManagedServer -AppDir $appDir -UserDataDir $prevDataForStop -NodeExe $nodeTools.NodeExe
             Write-Info "Upgrading existing installation at $appDir (keeping user data untouched)..."
             Move-Item -LiteralPath $appDir -Destination $appBackup
         }
-        if ($hadMeta) { Copy-Item -LiteralPath $metaPath -Destination $metaBackup -Force }
-        if ($hadBin) { Copy-Item -LiteralPath $binDir -Destination $binBackup -Recurse -Force }
 
         try {
             Move-Item -LiteralPath $stageSrc -Destination $appDir
@@ -1404,6 +1466,7 @@ function Invoke-CareerArsenalLocked {
 }
 
 $script:ExitCode = 0
+$global:LASTEXITCODE = 0
 try {
     Invoke-CareerArsenalInstaller
 } catch {

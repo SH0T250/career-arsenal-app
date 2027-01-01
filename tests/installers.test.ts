@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -28,6 +28,42 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+interface RunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+// Runs a command in a new session with no controlling terminal, so an
+// interactive prompt cannot read from /dev/tty, and fails after timeoutMs.
+function runDetached(command: string, args: string[], timeoutMs: number): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(command + " timed out after " + String(timeoutMs) + " ms"));
+    }, timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+  });
 }
 
 describe.skipIf(process.platform === "win32")("install.sh behavior on POSIX", () => {
@@ -145,7 +181,7 @@ describe.skipIf(process.platform === "win32")("install.sh behavior on POSIX", ()
     expect(existsSync(join(tmp, "app"))).toBe(false);
   });
 
-  it("installs with spaces and apostrophes in paths, upgrades keeping data, uninstalls, and purges", () => {
+  it("installs with spaces and apostrophes in paths, upgrades keeping data, uninstalls, and purges", async () => {
     const tmp = makeTempDir("ca-o'brien-");
     const installDir = join(tmp, "app home");
     const dataDir = join(tmp, "o'brien data");
@@ -198,7 +234,9 @@ describe.skipIf(process.platform === "win32")("install.sh behavior on POSIX", ()
     expect(readFileSync(userFile, "utf8")).toBe("# My Resume\n");
 
     // 4. --purge without --yes fails safely in non-interactive mode.
-    const r4 = spawnSync(
+    // detached starts a new session with no controlling terminal, so the
+    // installer cannot prompt on /dev/tty even when the test runs in a terminal.
+    const r4 = await runDetached(
       "bash",
       [
         installShPath,
@@ -211,9 +249,10 @@ describe.skipIf(process.platform === "win32")("install.sh behavior on POSIX", ()
         "--bin-dir",
         binDir,
       ],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      30_000,
     );
     expect(r4.status).not.toBe(0);
+    expect(r4.stderr).toContain("non-interactive mode without --yes");
     expect(existsSync(userFile)).toBe(true);
 
     // 5. --purge --yes removes user data.

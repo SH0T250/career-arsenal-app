@@ -16,6 +16,10 @@ STAGE_ACTIVE=0
 STAGE_WAS_UPGRADE=0
 STAGE_APP_BACKUP=""
 STAGE_META_BACKUP=""
+STAGE_DATA_TXT_BACKUP=""
+STAGE_BIN_TXT_BACKUP=""
+STAGE_DATA_TXT_EXISTED=0
+STAGE_BIN_TXT_EXISTED=0
 STAGE_SHIM_BACKUP=""
 STAGE_SHIM_EXISTED=0
 STAGE_SHIM_PATH=""
@@ -59,11 +63,9 @@ acquire_lock() {
       owner="$(cat "${lock}/pid" 2>/dev/null || true)"
     fi
     if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
-      rm -rf -- "$lock"
-      mkdir -- "$lock" 2>/dev/null || fail "Could not acquire install lock ${lock}."
-    else
-      fail "Another Career Arsenal install or uninstall is running for ${install_dir} (lock: ${lock}). If none is running, delete that lock directory and retry."
+      fail "A stale install lock from an interrupted run exists for ${install_dir} (lock: ${lock}). Make sure no installer is running, delete that lock directory, and retry."
     fi
+    fail "Another Career Arsenal install or uninstall is running for ${install_dir} (lock: ${lock}). If none is running, delete that lock directory and retry."
   fi
   printf '%s\n' "$$" > "${lock}/pid"
   LOCK_DIR="$lock"
@@ -505,6 +507,9 @@ stage_from_dir() {
     fi
   done
 
+  if [[ -e "$src_dir/.git" ]] && ! { command -v git >/dev/null 2>&1 && git -C "$src_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; }; then
+    fail "${src_dir} is a git checkout, but git could not list its tracked files. Install git and retry, or install from a release."
+  fi
   if command -v git >/dev/null 2>&1 && git -C "$src_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     # A developer checkout can hold personal files (cv.md, config/profile.yml, reports).
     # Copy only files tracked by git, limited to the runtime allowlist.
@@ -513,6 +518,14 @@ stage_from_dir() {
     while IFS= read -r -d '' f; do
       case "$f" in
         .career-ops-data|*/.career-ops-data|.env|*/.env|.env.*|*/.env.*) continue ;;
+        applications.md|*/applications.md|.pii-token-map.json|*/.pii-token-map.json|.mcp.json|*/.mcp.json) continue ;;
+        engine/cv.md|engine/article-digest.md|engine/portals.yml|engine/voice-dna.md|engine/config/profile.yml|engine/config/cv-facts.json|engine/config/benchmarks.yml|engine/config/privacy.yml|engine/config/local-paths.txt|engine/config/system-overlay.txt|engine/config/plugins.yml|engine/modes/_profile.md) continue ;;
+        engine/data/*|engine/reports/*|engine/output/*|engine/jds/*|engine/documents/*|engine/interview-prep/*|engine/writing-samples/*|engine/local/*)
+          case "$f" in
+            */.gitkeep|*/README.md) ;;
+            *) continue ;;
+          esac
+          ;;
       esac
       if [[ -f "${src_dir}/${f}" && ! -L "${src_dir}/${f}" ]]; then
         tracked+=("$f")
@@ -549,6 +562,11 @@ stage_from_dir() {
       --exclude='engine/config/plugins.yml' \
       --exclude='engine/modes/_profile.md' \
       --exclude='graft' \
+      --exclude='applications.md' \
+      --exclude='.pii-token-map.json' \
+      --exclude='.mcp.json' \
+      --exclude='engine/portals.yml' \
+      --exclude='engine/voice-dna.md' \
       -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
   fi
   # Never let a copied symlink redirect later writes outside staging.
@@ -705,6 +723,16 @@ rollback_activation() {
     if [[ -f "$STAGE_META_BACKUP" ]]; then
       mv -f -- "$STAGE_META_BACKUP" "${install_dir}/install-meta.json" || true
     fi
+    if [[ "$STAGE_DATA_TXT_EXISTED" -eq 1 && -f "$STAGE_DATA_TXT_BACKUP" ]]; then
+      mv -f -- "$STAGE_DATA_TXT_BACKUP" "${install_dir}/data-dir.txt" || true
+    elif [[ "$STAGE_DATA_TXT_EXISTED" -eq 0 ]]; then
+      rm -f -- "${install_dir}/data-dir.txt" || true
+    fi
+    if [[ "$STAGE_BIN_TXT_EXISTED" -eq 1 && -f "$STAGE_BIN_TXT_BACKUP" ]]; then
+      mv -f -- "$STAGE_BIN_TXT_BACKUP" "${install_dir}/bin-dir.txt" || true
+    elif [[ "$STAGE_BIN_TXT_EXISTED" -eq 0 ]]; then
+      rm -f -- "${install_dir}/bin-dir.txt" || true
+    fi
   else
     rm -rf -- "$app_dir" "${install_dir}/install-meta.json" "${install_dir}/data-dir.txt" "${install_dir}/bin-dir.txt" || true
   fi
@@ -715,7 +743,7 @@ rollback_activation() {
       rm -f -- "$STAGE_SHIM_PATH" || true
     fi
   fi
-  rm -f -- "$STAGE_SHIM_BACKUP" "$STAGE_META_BACKUP" || true
+  rm -f -- "$STAGE_SHIM_BACKUP" "$STAGE_META_BACKUP" "$STAGE_DATA_TXT_BACKUP" "$STAGE_BIN_TXT_BACKUP" || true
   if [[ "$STAGE_WAS_UPGRADE" -eq 0 && "$CREATED_INSTALL_DIR" -eq 1 ]]; then
     rmdir -- "$install_dir" 2>/dev/null || true
   fi
@@ -826,7 +854,7 @@ do_uninstall() {
     ok "Permanently removed user data: ${data_dir}"
   elif [[ "$purge" -eq 0 ]]; then
     info "User data was kept at: ${data_dir}"
-    info "To delete user data too, run the uninstaller again with --uninstall --purge --data-dir $(shell_quote "$data_dir")."
+    info "To delete user data too, run the uninstaller again with --uninstall --purge --install-dir $(shell_quote "$install_dir") --data-dir $(shell_quote "$data_dir")."
   fi
 }
 
@@ -1117,13 +1145,6 @@ main() {
   local was_upgrade=0
   [[ -d "$app_dir" ]] && was_upgrade=1
 
-  if [[ "$was_upgrade" -eq 1 ]]; then
-    stop_managed_servers "$app_dir" "$prev_data_dir"
-    info "Upgrading existing installation at ${app_dir} (keeping user data untouched)..."
-    [[ -f "${install_dir}/install-meta.json" ]] && cp -- "${install_dir}/install-meta.json" "$meta_backup"
-    mv -- "$app_dir" "$app_backup"
-  fi
-
   STAGE_INSTALL_DIR="$install_dir"
   STAGE_WAS_UPGRADE="$was_upgrade"
   STAGE_APP_BACKUP="$app_backup"
@@ -1131,11 +1152,35 @@ main() {
   STAGE_SHIM_BACKUP="$shim_backup"
   STAGE_SHIM_PATH="${bin_dir}/career-arsenal"
   STAGE_SHIM_EXISTED=0
-  if [[ -f "$STAGE_SHIM_PATH" && ! -L "$STAGE_SHIM_PATH" ]]; then
-    cp -- "$STAGE_SHIM_PATH" "$shim_backup"
-    STAGE_SHIM_EXISTED=1
+  STAGE_DATA_TXT_BACKUP="${install_dir}/.data-dir.prev.$$"
+  STAGE_BIN_TXT_BACKUP="${install_dir}/.bin-dir.prev.$$"
+  STAGE_DATA_TXT_EXISTED=0
+  STAGE_BIN_TXT_EXISTED=0
+
+  if [[ "$was_upgrade" -eq 1 ]]; then
+    stop_managed_servers "$app_dir" "$prev_data_dir"
+    info "Upgrading existing installation at ${app_dir} (keeping user data untouched)..."
+    # Take every backup before changing the live install, and arm rollback first.
+    if [[ -f "${install_dir}/install-meta.json" ]]; then
+      cp -- "${install_dir}/install-meta.json" "$meta_backup" || fail "Could not back up install-meta.json."
+    fi
+    if [[ -f "${install_dir}/data-dir.txt" ]]; then
+      cp -- "${install_dir}/data-dir.txt" "$STAGE_DATA_TXT_BACKUP" || fail "Could not back up data-dir.txt."
+      STAGE_DATA_TXT_EXISTED=1
+    fi
+    if [[ -f "${install_dir}/bin-dir.txt" ]]; then
+      cp -- "${install_dir}/bin-dir.txt" "$STAGE_BIN_TXT_BACKUP" || fail "Could not back up bin-dir.txt."
+      STAGE_BIN_TXT_EXISTED=1
+    fi
+    if [[ -f "$STAGE_SHIM_PATH" && ! -L "$STAGE_SHIM_PATH" ]]; then
+      cp -- "$STAGE_SHIM_PATH" "$shim_backup" || fail "Could not back up the launcher command."
+      STAGE_SHIM_EXISTED=1
+    fi
+    STAGE_ACTIVE=1
+    mv -- "$app_dir" "$app_backup"
+  else
+    STAGE_ACTIVE=1
   fi
-  STAGE_ACTIVE=1
 
   local activate_ok=1
   if ! mv -- "$stage_src" "$app_dir"; then
@@ -1172,7 +1217,7 @@ main() {
 
   STAGE_ACTIVE=0
   INSTALL_SUCCEEDED=1
-  rm -rf -- "$app_backup" "$meta_backup" "$shim_backup"
+  rm -rf -- "$app_backup" "$meta_backup" "$shim_backup" "$STAGE_DATA_TXT_BACKUP" "$STAGE_BIN_TXT_BACKUP"
 
   if [[ "$was_upgrade" -eq 1 ]]; then
     ok "Upgraded Career Arsenal to ${resolved_version}."
