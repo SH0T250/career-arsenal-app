@@ -64,7 +64,7 @@ less install.sh
 bash install.sh
 ```
 
-You can also replace `main` in the URL above with a release tag (such as `v0.2.0`) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
+You can also replace `main` in the URL above with a specific commit SHA (or a future release tag that includes the installer) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
 
 ### Uninstall
 

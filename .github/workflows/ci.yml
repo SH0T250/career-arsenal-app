@@ -206,6 +206,21 @@ jobs:
           grep -q "keep-user-data" "$DATA_DIR/cv.md"
           ./install.sh --uninstall --purge --yes --install-dir "$INST_DIR" --data-dir "$DATA_DIR" --bin-dir "$BIN_DIR"
           test ! -e "$DATA_DIR"
+      - name: Test install.sh against published GitHub release v0.2.0
+        if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          GH_INST="$RUNNER_TEMP/ca-gh-inst"
+          GH_DATA="$RUNNER_TEMP/ca-gh-data"
+          GH_BIN="$RUNNER_TEMP/ca-gh-bin"
+          rm -rf "$GH_INST" "$GH_DATA" "$GH_BIN"
+          ./install.sh --version v0.2.0 --install-dir "$GH_INST" --data-dir "$GH_DATA" --bin-dir "$GH_BIN"
+          "$GH_BIN/career-arsenal" version | grep -q "v0.2.0"
+          ./install.sh --uninstall --purge --yes --install-dir "$GH_INST" --data-dir "$GH_DATA" --bin-dir "$GH_BIN"
+          test ! -e "$GH_INST"
+          test ! -e "$GH_DATA"
       - name: Test install.ps1 end-to-end
         if: runner.os == 'Windows'
         shell: pwsh

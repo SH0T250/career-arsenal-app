@@ -252,32 +252,35 @@ function Test-ArchiveChecksum {
     Write-Info "Downloading checksum asset ($ChecksumName)..."
     Invoke-WebRequest -Uri $ChecksumUrl -Headers (Get-GitHubHeaders -IncludeAuth $false) -OutFile $sumPath -UseBasicParsing
 
-    $actualHash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $archiveName = [System.IO.Path]::GetFileName($ArchivePath)
-    $lines = Get-Content -Path $sumPath -ErrorAction Stop | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $lines = @(Get-Content -LiteralPath $sumPath -ErrorAction Stop | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -eq 0) {
+        throw "Release $TagLabel published checksum asset $ChecksumName, but it was empty. Aborting."
+    }
 
     $entries = @()
     foreach ($line in $lines) {
         $t = $line.Trim()
-        if ($t -match "^([a-fA-F0-9]{64})(?:\s+\*?(.+))?$") {
-            $entries += [pscustomobject]@{
-                Hash = $Matches[1].ToLowerInvariant()
-                File = if ($Matches[2]) { $Matches[2].Trim() } else { "" }
-            }
+        if ($t -notmatch "^([a-fA-F0-9]{64})\s+\*?(.+)$") {
+            throw "Release $TagLabel published checksum asset $ChecksumName, but it could not be parsed. Aborting."
+        }
+        $entries += [pscustomobject]@{
+            Hash = $Matches[1].ToLowerInvariant()
+            File = $Matches[2].Trim()
         }
     }
 
-    if ($entries.Count -eq 0) {
-        throw "Release $TagLabel published checksum asset $ChecksumName, but it could not be parsed. Aborting."
-    }
-
-    $matched = $entries | Where-Object { $_.File -eq $archiveName -or $_.File.EndsWith("/$archiveName") } | Select-Object -First 1
-    if ($null -eq $matched) {
+    $matches = @($entries | Where-Object { $_.File -eq $archiveName -or $_.File.EndsWith("/$archiveName") })
+    if ($matches.Count -eq 0) {
         throw "Release $TagLabel published checksum asset $ChecksumName, but it did not list $archiveName. Aborting."
     }
+    if ($matches.Count -gt 1) {
+        throw "Release $TagLabel checksum asset $ChecksumName contains duplicate entries for $archiveName. Aborting."
+    }
 
-    if ($matched.Hash -ne $actualHash) {
-        throw "SHA-256 checksum mismatch for $TagLabel. Expected $($matched.Hash), got $actualHash."
+    if ($matches[0].Hash -ne $actualHash) {
+        throw "SHA-256 checksum mismatch for $TagLabel. Expected $($matches[0].Hash), got $actualHash."
     }
 
     Write-Ok "Verified SHA-256 checksum ($($actualHash.Substring(0, 12))...)."
@@ -339,6 +342,7 @@ function Copy-LocalCheckout {
 }
 
 function Stop-ManagedServers {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
     param(
         [string]$AppDir,
         [string]$UserDataDir,
@@ -488,12 +492,30 @@ process.exit(child.status === null ? 1 : child.status);
     Write-Utf8NoBom -Path $mjsPath -Content $mjsContent
 
     $cmdPath = Join-Path $binDir "career-arsenal.cmd"
-    $cmdContent = "@echo off`r`n`"$NodeExe`" `"%~dp0career-arsenal.mjs`" %*`r`n"
+    $cmdContent = "@echo off`r`nnode `"%~dp0career-arsenal.mjs`" %*`r`n"
     Write-Utf8NoBom -Path $cmdPath -Content $cmdContent
     return $binDir
 }
 
+function Send-EnvironmentChangeNotice {
+    try {
+        if (-not ("CareerArsenal.NativeMethods" -as [type])) {
+            Add-Type -Namespace CareerArsenal -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam,
+    uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+        }
+        $result = [UIntPtr]::Zero
+        [void][CareerArsenal.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 2000, [ref]$result)
+    } catch {
+        Write-Verbose "Environment broadcast skipped: $_"
+    }
+}
+
 function Update-UserPath {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
     param(
         [string]$Entry,
         [ValidateSet("Add", "Remove")]
@@ -535,6 +557,7 @@ function Update-UserPath {
             if ($matchedIndex -lt 0) {
                 $newParts = $parts + $Entry
                 $regKey.SetValue("Path", ($newParts -join ";"), $kind)
+                Send-EnvironmentChangeNotice
                 Write-Ok "Added $Entry to your user PATH."
                 $added = $true
             }
@@ -557,6 +580,9 @@ function Update-UserPath {
                     if ($i -ne $matchedIndex) { $kept += $parts[$i] }
                 }
                 $regKey.SetValue("Path", ($kept -join ";"), $kind)
+                Send-EnvironmentChangeNotice
+                $procKept = @($env:Path -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and ($_.Trim().TrimEnd("\").ToLowerInvariant() -ne $normEntry) })
+                $env:Path = $procKept -join ";"
                 Write-Ok "Removed $Entry from your user PATH."
                 return $true
             }
@@ -611,7 +637,7 @@ function Invoke-Uninstall {
 
     $meta = $null
     $recordedData = ""
-    $recordedAddedPath = $true
+    $recordedAddedPath = $false
     if (Test-Path -LiteralPath $InstallRoot) {
         $meta = Read-InstallMeta $InstallRoot
         if ($null -eq $meta) {
@@ -629,6 +655,39 @@ function Invoke-Uninstall {
         }
     }
 
+    if (Test-SameOrNestedPath $InstallRoot $UserDataDir) {
+        throw "Refusing to uninstall because install directory ($InstallRoot) and user data directory ($UserDataDir) overlap."
+    }
+
+    # Validate and confirm purge BEFORE deleting app files.
+    $shouldPurge = $false
+    if ($DoPurge) {
+        if (Test-UnsafeDeleteTarget $UserDataDir) {
+            throw "Refusing to purge unsafe data directory: $UserDataDir"
+        }
+        if (Test-Path -LiteralPath $UserDataDir) {
+            $hasMarker = Test-Path -LiteralPath (Join-Path $UserDataDir ".career-arsenal-data")
+            if (-not $hasMarker) {
+                throw "Refusing to purge $($UserDataDir): directory was not created by the Career Arsenal installer."
+            }
+            if (-not $AssumeYes) {
+                if (-not [Environment]::UserInteractive) {
+                    throw "Refusing to purge $UserDataDir in non-interactive mode without -Yes."
+                }
+                Write-Host "This will permanently delete your Career Arsenal data at:" -ForegroundColor Yellow
+                Write-Host "  $UserDataDir"
+                $reply = Read-Host "Type YES to confirm"
+                if ($reply -eq "YES") {
+                    $shouldPurge = $true
+                } else {
+                    Write-Info "Purge cancelled. User data will be kept at $UserDataDir."
+                }
+            } else {
+                $shouldPurge = $true
+            }
+        }
+    }
+
     $appDir = Join-Path $InstallRoot "app"
     $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
     if ((Test-Path -LiteralPath $appDir) -and ($null -ne $nodeCmd)) {
@@ -643,7 +702,7 @@ function Invoke-Uninstall {
         Write-Info "App directory not found at $InstallRoot (already removed)."
     }
 
-    if (-not $SkipShortcut -and -not [string]::IsNullOrWhiteSpace($LinkPath) -and (Test-Path -LiteralPath $LinkPath)) {
+    if ($null -ne $meta -and -not $SkipShortcut -and -not [string]::IsNullOrWhiteSpace($LinkPath) -and (Test-Path -LiteralPath $LinkPath)) {
         Remove-Item -LiteralPath $LinkPath -Force
         Write-Ok "Removed Start Menu shortcut: $LinkPath"
     }
@@ -653,34 +712,10 @@ function Invoke-Uninstall {
         [void](Update-UserPath -Entry $binDir -Action "Remove")
     }
 
-    if ($DoPurge) {
-        if (Test-UnsafeDeleteTarget $UserDataDir) {
-            throw "Refusing to purge unsafe data directory: $UserDataDir"
-        }
-        if (-not (Test-Path -LiteralPath $UserDataDir)) {
-            Write-Info "User data directory not found at $UserDataDir."
-            return
-        }
-        $hasMarker = Test-Path -LiteralPath (Join-Path $UserDataDir ".career-arsenal-data")
-        $matchesRecorded = (-not [string]::IsNullOrWhiteSpace($recordedData)) -and ($UserDataDir.ToLowerInvariant() -eq $recordedData.ToLowerInvariant())
-        if (-not $hasMarker -and -not $matchesRecorded) {
-            throw "Refusing to purge $($UserDataDir): directory is not marked as a Career Arsenal data folder."
-        }
-        if (-not $AssumeYes) {
-            if (-not [Environment]::UserInteractive) {
-                throw "Refusing to purge $UserDataDir in non-interactive mode without -Yes."
-            }
-            Write-Host "This will permanently delete your Career Arsenal data at:" -ForegroundColor Yellow
-            Write-Host "  $UserDataDir"
-            $reply = Read-Host "Type YES to confirm"
-            if ($reply -ne "YES") {
-                Write-Info "Purge cancelled. User data was kept at $UserDataDir."
-                return
-            }
-        }
+    if ($shouldPurge) {
         Remove-Item -LiteralPath $UserDataDir -Recurse -Force
         Write-Ok "Permanently removed user data: $UserDataDir"
-    } else {
+    } elseif (-not $DoPurge) {
         Write-Info "User data was kept at: $UserDataDir"
         Write-Info "To delete user data too, run again with -Uninstall -Purge."
     }
@@ -692,7 +727,7 @@ function Invoke-CareerArsenalInstaller {
 
     if ($Help) {
         Show-Usage
-        return 0
+        return
     }
 
     if ($Purge -and -not $Uninstall) {
@@ -746,7 +781,7 @@ function Invoke-CareerArsenalInstaller {
 
     if ($Uninstall) {
         Invoke-Uninstall -InstallRoot $resolvedInstallDir -UserDataDir $resolvedDataDir -LinkPath $resolvedShortcutPath -DataDirExplicit $dataDirExplicit -ShortcutExplicit $shortcutExplicit -SkipPath $NoPath.IsPresent -SkipShortcut $NoShortcut.IsPresent -DoPurge $Purge.IsPresent -AssumeYes $Yes.IsPresent
-        return 0
+        return
     }
 
     # Refuse to clobber a pre-existing non-empty directory that is not owned by this installer.
@@ -772,17 +807,13 @@ function Invoke-CareerArsenalInstaller {
 
     $nodeTools = Resolve-NodeTools
     if ($null -eq $nodeTools) {
-        return 1
+        $script:ExitCode = 1
+        return
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     New-Item -ItemType Directory -Path $resolvedInstallDir -Force | Out-Null
-    New-Item -ItemType Directory -Path $resolvedDataDir -Force | Out-Null
-    $dataMarker = Join-Path $resolvedDataDir ".career-arsenal-data"
-    if (-not (Test-Path -LiteralPath $dataMarker)) {
-        Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
-    }
 
     # Stage inside InstallDir so directory promotion stays on the same volume (no cross-drive Move-Item error).
     $workDir = Join-Path $resolvedInstallDir (".stage-" + [guid]::NewGuid().ToString("N").Substring(0, 10))
@@ -911,7 +942,7 @@ function Invoke-CareerArsenalInstaller {
         Write-Info "Installing production dependencies (npm ci --omit=dev --ignore-scripts)..."
         Push-Location -LiteralPath $stageSrc
         try {
-            & $nodeTools.NpmCmd ci --omit=dev --ignore-scripts --no-audit --no-fund
+            & $nodeTools.NpmCmd ci --omit=dev --ignore-scripts --no-audit --no-fund | Out-Host
             if ($LASTEXITCODE -ne 0) {
                 throw "npm ci --omit=dev failed with exit code $LASTEXITCODE."
             }
@@ -924,11 +955,16 @@ function Invoke-CareerArsenalInstaller {
         Write-Utf8NoBom -Path (Join-Path $stageSrc "engine\.career-ops-data") -Content ($resolvedDataDir + "`n")
 
         $appDir = Join-Path $resolvedInstallDir "app"
-        $appBackup = Join-Path $workDir "app.prev"
+        $appBackup = Join-Path $resolvedInstallDir (".app.prev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        $prevDataForStop = if ($null -ne $existingMeta -and $existingMeta.PSObject.Properties["dataDir"] -and -not [string]::IsNullOrWhiteSpace([string]$existingMeta.dataDir)) {
+            Resolve-NormalizedPath ([string]$existingMeta.dataDir)
+        } else {
+            $resolvedDataDir
+        }
         $wasUpgrade = Test-Path -LiteralPath $appDir
 
         if ($wasUpgrade) {
-            Stop-ManagedServers -AppDir $appDir -UserDataDir $resolvedDataDir -NodeExe $nodeTools.NodeExe
+            Stop-ManagedServers -AppDir $appDir -UserDataDir $prevDataForStop -NodeExe $nodeTools.NodeExe
             Write-Info "Upgrading existing installation at $appDir (keeping user data untouched)..."
             Move-Item -LiteralPath $appDir -Destination $appBackup
         }
@@ -969,6 +1005,19 @@ function Invoke-CareerArsenalInstaller {
             throw
         }
 
+        if (Test-Path -LiteralPath $appBackup) {
+            Remove-Item -LiteralPath $appBackup -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        # Create user data dir and mark it as installer-created ONLY if newly created or empty.
+        $dataMarker = Join-Path $resolvedDataDir ".career-arsenal-data"
+        if (-not (Test-Path -LiteralPath $resolvedDataDir)) {
+            New-Item -ItemType Directory -Path $resolvedDataDir -Force | Out-Null
+            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
+        } elseif (@(Get-ChildItem -LiteralPath $resolvedDataDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            Write-Utf8NoBom -Path $dataMarker -Content "career-arsenal-data`n"
+        }
+
         $cmdPath = Join-Path $binDir "career-arsenal.cmd"
         if (-not $NoShortcut -and -not [string]::IsNullOrWhiteSpace($resolvedShortcutPath)) {
             $iconPath = Join-Path $appDir "arsenal\assets\icons\career-arsenal.ico"
@@ -997,9 +1046,11 @@ function Invoke-CareerArsenalInstaller {
         if ($Demo) {
             Write-Host ""
             Write-Info "Launching Career Arsenal Demo Mode..."
-            & cmd.exe /c "`"$cmdPath`" demo"
+            & $nodeTools.NodeExe (Join-Path $appDir "arsenal\scripts\demo.ts") | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                $script:ExitCode = [int]$LASTEXITCODE
+            }
         }
-        return 0
     } finally {
         if (Test-Path -LiteralPath $workDir) {
             Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1009,7 +1060,7 @@ function Invoke-CareerArsenalInstaller {
 
 $script:ExitCode = 0
 try {
-    $script:ExitCode = Invoke-CareerArsenalInstaller
+    Invoke-CareerArsenalInstaller
 } catch {
     Write-FailLine $_.Exception.Message
     $script:ExitCode = 1
