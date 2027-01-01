@@ -214,11 +214,37 @@ describe("createEditStore persistence, backups, undo, and confinement", () => {
       now: () => new Date(Date.UTC(2026, 11, 24, 9, 0, ++tick)),
     });
 
-    for (let i = 0; i < 105; i++) {
-      await store.editLayout({ op: "panel-hidden", id: "hero", hidden: i % 2 === 0 });
+    // Create one real backup, then seed the rest of the history. Every edit writes
+    // and flushes three files to disk, which is slow on Windows and unnecessary
+    // for setting up a history that is already at the retention limit.
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: true });
+    const historyDir = join(root, HISTORY_REL_DIR);
+    const firstFile = readdirSync(historyDir).find((f) => f.endsWith(".json"));
+    if (!firstFile) throw new Error("The first edit did not create a backup.");
+    const firstPath = join(historyDir, firstFile);
+    const first = JSON.parse(readFileSync(firstPath, "utf8")) as Record<string, unknown> & {
+      id: string;
+    };
+    const backupName = (seq: number): string => "s" + String(seq).padStart(12, "0") + "-seeded";
+    rmSync(firstPath);
+    for (let seq = 1; seq <= 100; seq++) {
+      const id = backupName(seq);
+      writeFileSync(join(historyDir, id + ".json"), JSON.stringify({ ...first, id }));
     }
-    const files = readdirSync(join(root, HISTORY_REL_DIR)).filter((f) => f.endsWith(".json"));
-    expect(files.length).toBeLessThanOrEqual(100);
+    const unrelated = join(historyDir, "unrelated-notes.json");
+    writeFileSync(unrelated, JSON.stringify({ note: "Keep this file." }));
+
+    await store.editLayout({ op: "panel-hidden", id: "hero", hidden: false });
+    const all = readdirSync(historyDir)
+      .filter((f) => f.endsWith(".json"))
+      .sort();
+    expect(existsSync(unrelated)).toBe(true);
+    const files = all.filter((f) => f !== "unrelated-notes.json");
+    expect(files).toHaveLength(100);
+    expect(files.slice(0, 99)).toEqual(
+      Array.from({ length: 99 }, (_, i) => backupName(i + 2) + ".json"),
+    );
+    expect(files[99]?.startsWith("s000000000101-")).toBe(true);
   });
 
   it("refuses symlinks and writes inside engine/", async () => {

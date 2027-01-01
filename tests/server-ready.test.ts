@@ -246,7 +246,13 @@ describe("Ready to Send HTTP routes", () => {
 
     const stateRes = await rawRequest(port, { path: "/api/ready/approve-all/state" });
     expect(stateRes.status).toBe(200);
-    expect(JSON.parse(stateRes.body)).toEqual({ canUndo: true, count: 2 });
+    const approvedBody = JSON.parse(approveAll.body) as { batchId: string };
+    expect(approvedBody.batchId).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(JSON.parse(stateRes.body)).toEqual({
+      canUndo: true,
+      count: 2,
+      batchId: approvedBody.batchId,
+    });
 
     const undoRes = await rawRequest(port, {
       method: "POST",

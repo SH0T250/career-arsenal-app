@@ -4,6 +4,16 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+### Fixed
+
+- **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically. Undo now refuses to reverse a different set of approvals made in another tab.
+
+- **Action Queue Focus.** Keep keyboard focus on **Show all** when the window narrows and hides the Action Queue while a change is still saving and the Completed section has focus.
+
+### Changed
+
+- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures and confirmed that none of them will fail as time passes. The Edit mode backup limit test now starts with prepared backup history, so it runs much faster on Windows. The file watcher test now confirms the watcher is ready before replacing files, which avoids a startup race on macOS.
+
 ## [0.2.0] - 2026-12-31
 
 The second early preview release of Career Arsenal, prepared as a GitHub pre-release.

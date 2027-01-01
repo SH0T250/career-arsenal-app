@@ -288,11 +288,11 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     expect(bulk.count).toBe(2);
     expect(bulk.canUndo).toBe(true);
 
-    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 2 });
+    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 2, batchId: bulk.batchId });
 
     // Manually change 101 to skip after Approve All
     decide(db, 101, "skip", { now });
-    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 1 });
+    expect(getApproveAllUndoState(db)).toEqual({ canUndo: true, count: 1, batchId: bulk.batchId });
 
     // Undo restores 102 (untouched) and keeps 101 (manually changed)
     const undone = undoApproveAll(db);
@@ -415,5 +415,63 @@ describe("ready store: decisions, Approve All, Undo, and file fallback", () => {
     expect(getReadyPayload(db).careerCosts.monthlyTotal).toBe(24);
     expect(deleteReadyCost(db, { id: cost.id })).toEqual({ deleted: true, id: cost.id });
     expect(getReadyPayload(db).careerCosts.items).toEqual([]);
+  });
+  it("distinguishes approval batches saved at the same time and rejects a stale Undo", () => {
+    const db = openMemDb();
+    const now = () => new Date("2026-12-31T12:00:00.000Z");
+    for (const row of [1, 2]) {
+      createReadyPacket(
+        db,
+        readyPacketCreateSchema.parse({
+          row,
+          company: "Northwind Labs",
+          role: "Platform Engineer",
+          cover: "northwind-cover.pdf",
+        }),
+        { now },
+      );
+    }
+    const first = approveAllReady(db, { rows: [1], now });
+    const second = approveAllReady(db, { rows: [2], now });
+    expect(first.at).toBe(second.at);
+    expect(first.batchId).toEqual(expect.any(String));
+    expect(second.batchId).toEqual(expect.any(String));
+    expect(first.batchId).not.toBe(second.batchId);
+    expect(getApproveAllUndoState(db)).toEqual({
+      canUndo: true,
+      count: 1,
+      batchId: second.batchId,
+    });
+
+    expect(undoApproveAll(db, first.batchId)).toEqual({
+      ok: false,
+      error: "The approved packets changed in another tab. Nothing was undone.",
+      restored: [],
+      kept: [],
+    });
+    expect(getReadyPayload(db, { now }).counts.approved).toBe(2);
+    expect(undoApproveAll(db, second.batchId)).toEqual({
+      ok: true,
+      restored: [2],
+      kept: [],
+    });
+
+    // Batches saved by earlier versions remain undoable.
+    decide(db, 1, "clear", { now });
+    approveAllReady(db, { rows: [1], now });
+    db.prepare("UPDATE main.ready_approve_all_undo SET changed_json = ? WHERE id = 1").run(
+      JSON.stringify([{ row: 1, prev: null }]),
+    );
+    const legacy = getApproveAllUndoState(db);
+    expect(legacy).toEqual({
+      canUndo: true,
+      count: 1,
+      batchId: "legacy:2026-12-31T12:00:00.000Z",
+    });
+    expect(undoApproveAll(db, legacy.batchId)).toEqual({
+      ok: true,
+      restored: [1],
+      kept: [],
+    });
   });
 });

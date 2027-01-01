@@ -562,12 +562,16 @@ export function mountActionQueue(doc, options = {}) {
     if (busy) settleFocusAfterSave();
     // While a save is pending, put focus back right away on the list control the
     // user moved to, unless that control is a button the save has disabled.
+    // If the window narrows while the Completed summary has focus, move focus to
+    // Show all immediately. Hiding the summary can otherwise drop focus after
+    // this redraw, and the app would mistake that for the user clearing focus.
     const busyAnchor =
       busy &&
       pendingFocus &&
-      pendingFocus !== "summary" &&
       !focusLeftToBodyWhileBusy &&
-      (pendingFocus.kind === "more" || pendingFocus.kind === "link")
+      (pendingFocus === "summary"
+        ? !isExpanded() && !addFormOpen
+        : pendingFocus.kind === "more" || pendingFocus.kind === "link")
         ? pendingFocus
         : null;
     const focusAnchor = busy

@@ -102,7 +102,7 @@ import {
  * }} careerCosts
  * @property {{ updated: string; note: string; items: { name: string; firm: string; role: string; location: string; pay: string; date: string; kind: "interview" | "recruiter"; note: string }[] }} recruiters
  * @property {{ updated: string; source: string; tools: { name: string; result: string; note: string }[]; needsUser: { id: string; title: string; detail: string; required: boolean }[]; failing: number }} toolHealth
- * @property {{ canUndo: boolean; count: number }} undoState
+ * @property {{ canUndo: boolean; count: number; batchId?: string }} undoState
  */
 
 /**
@@ -541,16 +541,54 @@ export function mountReady(doc) {
     }
   }
 
+  // Keep the detailed Approve All result across live refreshes while the same
+  // batch, with the same number of undoable packets, can still be undone.
+  /** @type {{ text: string; count: number; batchId: string } | null} */
+  let approveAllResult = null;
+  /** @type {string | undefined} */
+  let displayedUndoBatch = undefined;
+  let approvingAll = false;
+
+  /** @param {{ count: number; batchId?: string }} state */
+  function undoNote(state) {
+    if (
+      approveAllResult &&
+      approveAllResult.count === state.count &&
+      approveAllResult.batchId === state.batchId
+    ) {
+      return approveAllResult.text;
+    }
+    approveAllResult = null;
+    return `Approve All changed ${state.count}.`;
+  }
+
   function syncUndoBanner() {
     if (!lastPayload || confirmingApproveAll) return;
     if (lastPayload.undoState.canUndo) {
+      displayedUndoBatch = lastPayload.undoState.batchId;
       if (!approveNote.textContent || undoBtn.hidden === false) {
-        approveNote.textContent = `Approve All changed ${lastPayload.undoState.count}.`;
+        approveNote.textContent = undoNote(lastPayload.undoState);
       }
       undoBtn.hidden = false;
-    } else if (!undoBtn.hidden) {
-      undoBtn.hidden = true;
-      approveNote.textContent = "";
+    } else {
+      approveAllResult = null;
+      displayedUndoBatch = undefined;
+      if (!undoBtn.hidden) {
+        undoBtn.hidden = true;
+        approveNote.textContent = "";
+      }
+    }
+  }
+
+  /** @param {ReadyPayload["undoState"]} state */
+  function showUndoState(state) {
+    if (state.canUndo) {
+      displayedUndoBatch = state.batchId;
+      setApproveNote(undoNote(state), true);
+    } else {
+      displayedUndoBatch = undefined;
+      approveAllResult = null;
+      setApproveNote("", false);
     }
   }
 
@@ -558,7 +596,7 @@ export function mountReady(doc) {
     if (!lastPayload) return;
     const st = approveAllButtonState(lastPayload.counts, confirmingApproveAll, confirmApprovable);
     approveAllBtn.hidden = st.hidden;
-    approveAllBtn.disabled = st.disabled;
+    approveAllBtn.disabled = st.disabled || approvingAll;
     approveAllBtn.textContent = st.label;
     approveAllBtn.title = st.title;
     approveAllBtn.classList.toggle("is-confirming", confirmingApproveAll && !st.disabled);
@@ -575,9 +613,11 @@ export function mountReady(doc) {
       confirmTimer = null;
     }
     if (lastPayload?.undoState.canUndo) {
-      setApproveNote(`Approve All changed ${lastPayload.undoState.count}.`, true);
+      displayedUndoBatch = lastPayload.undoState.batchId;
+      setApproveNote(undoNote(lastPayload.undoState), true);
     } else {
-      setApproveNote("");
+      displayedUndoBatch = undefined;
+      setApproveNote("", false);
     }
     syncApproveAll();
   }
@@ -678,7 +718,7 @@ export function mountReady(doc) {
   }
 
   async function handleApproveAll() {
-    if (!lastPayload) return;
+    if (!lastPayload || approvingAll) return;
     const approvable = lastPayload.counts.approvable;
     if (approvable <= 0) return;
     if (!confirmingApproveAll) {
@@ -713,6 +753,7 @@ export function mountReady(doc) {
       window.clearTimeout(confirmTimer);
       confirmTimer = null;
     }
+    approvingAll = true;
     approveAllBtn.disabled = true;
     try {
       const res = await apiWrite("/api/ready/approve-all", "POST", {
@@ -720,7 +761,7 @@ export function mountReady(doc) {
         eligible: eligibleRows,
       });
       const out =
-        /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; error?: unknown }} */ (
+        /** @type {{ ok?: boolean; count?: number; skippedCount?: number; canUndo?: boolean; batchId?: string; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
       if (!res.ok || !out.ok) {
@@ -728,34 +769,111 @@ export function mountReady(doc) {
         await load();
         return;
       }
-      await load();
+      await loadCurrent();
+      if (destroyed) return;
       const count = Number(out.count ?? 0);
       const skipped = Number(out.skippedCount ?? 0);
-      setApproveNote(formatApproveAllResult(count, skipped), Boolean(out.canUndo));
+      const result = formatApproveAllResult(count, skipped);
+      const state = lastPayload?.undoState;
+
+      if (count === 0) {
+        // Show immediate feedback without attaching it to an earlier batch.
+        if (state) {
+          if (
+            approveAllResult &&
+            (!state.canUndo ||
+              approveAllResult.batchId !== state.batchId ||
+              approveAllResult.count !== state.count)
+          ) {
+            approveAllResult = null;
+          }
+          displayedUndoBatch = state.canUndo ? state.batchId : undefined;
+          setApproveNote(result, state.canUndo);
+        } else {
+          approveAllResult = null;
+          displayedUndoBatch = undefined;
+          setApproveNote(result, false);
+        }
+        return;
+      }
+
+      if (state) {
+        // The queue read after the approval response is the current saved state.
+        if (state.canUndo && out.batchId !== undefined && state.batchId === out.batchId) {
+          approveAllResult = { text: result, count, batchId: out.batchId };
+        }
+        if (state.canUndo && state.batchId === out.batchId && state.count !== count) {
+          showUndoState(state);
+        } else if (state.canUndo && state.batchId === out.batchId) {
+          displayedUndoBatch = state.batchId;
+          setApproveNote(result, true);
+        } else {
+          showUndoState(state);
+        }
+        return;
+      }
+
+      // The refresh failed; retain the approved batch so Undo still targets it.
+      approveAllResult =
+        out.canUndo && out.batchId !== undefined
+          ? { text: result, count, batchId: out.batchId }
+          : null;
+      displayedUndoBatch = out.canUndo ? out.batchId : undefined;
+      setApproveNote(result, Boolean(out.canUndo));
     } catch {
       setApproveNote("Could not approve. Is the local server running?");
       await load();
+    } finally {
+      approvingAll = false;
+      if (!destroyed) syncApproveAll();
     }
   }
 
   async function handleUndoApproveAll() {
+    if (displayedUndoBatch === undefined) {
+      undoBtn.hidden = true;
+      await loadCurrent();
+      if (!destroyed) syncUndoBanner();
+      return;
+    }
+    if (approvingAll) return;
     try {
-      const res = await apiWrite("/api/ready/approve-all/undo", "POST", {});
+      const res = await apiWrite("/api/ready/approve-all/undo", "POST", {
+        batchId: displayedUndoBatch,
+      });
       const out =
         /** @type {{ ok?: boolean; restored?: number[]; kept?: number[]; error?: unknown }} */ (
           await res.json().catch(() => ({}))
         );
-      await load();
+      await loadCurrent();
+      if (destroyed) return;
+      if (confirmingApproveAll) {
+        // Preserve the confirmation message; canceling shows the current Undo state.
+        displayedUndoBatch = undefined;
+        undoBtn.hidden = true;
+        return;
+      }
       if (!res.ok || !out.ok) {
         setApproveNote(extractErrorMessage(out, "Nothing to undo."));
         return;
       }
       const restored = Array.isArray(out.restored) ? out.restored.length : 0;
       const kept = Array.isArray(out.kept) ? out.kept.length : 0;
-      setApproveNote(formatUndoResult(restored, kept), false);
       if (!approveAllBtn.hidden && !approveAllBtn.disabled) approveAllBtn.focus();
+      if (lastPayload?.undoState.canUndo) {
+        // Another tab approved a new batch while this Undo was completing.
+        showUndoState(lastPayload.undoState);
+        return;
+      }
+      displayedUndoBatch = undefined;
+      approveAllResult = null;
+      setApproveNote(formatUndoResult(restored, kept), false);
       noteTimer = window.setTimeout(() => {
-        if (!destroyed) setApproveNote("", false);
+        noteTimer = null;
+        if (destroyed) return;
+        if (confirmingApproveAll) return;
+        if (lastPayload?.undoState.canUndo) showUndoState(lastPayload.undoState);
+        else setApproveNote("", false);
       }, 6000);
     } catch {
       setApproveNote("Could not undo Approve All.");
@@ -1254,7 +1372,25 @@ export function mountReady(doc) {
     applyFocusTarget(activeFocus);
   }
 
-  async function load() {
+  /** @type {Promise<void> | null} */
+  let latestLoad = null;
+
+  function load() {
+    latestLoad = loadQueue();
+    return latestLoad;
+  }
+
+  // If a live refresh supersedes this load, wait until the newest load has rendered.
+  async function loadCurrent() {
+    let pending = load();
+    await pending;
+    while (latestLoad !== null && latestLoad !== pending) {
+      pending = latestLoad;
+      await pending;
+    }
+  }
+
+  async function loadQueue() {
     const seq = ++loadSeq;
     try {
       const res = await fetch("/api/ready", { cache: "no-store" });

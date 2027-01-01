@@ -6,7 +6,7 @@ import {
   readyCostDeleteSchema,
   readyDecisionSchema,
   readyApproveAllSchema,
-  readyEmptyBodySchema,
+  readyUndoBodySchema,
   safeReadyFileName,
   readyPacketCreateSchema,
   readyPacketDeleteSchema,
@@ -160,13 +160,17 @@ export function readyRoutes(options: ReadyRoutesOptions): Route[] {
       if (err instanceof HttpError && err.code === "empty_body") return {};
       throw err;
     });
-    const parsed = readyEmptyBodySchema.safeParse(rawBody);
+    const parsed = readyUndoBodySchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new HttpError(400, "bad_body", "Undo body must be an empty JSON object.");
+      throw new HttpError(
+        400,
+        "bad_body",
+        "Undo body must be an empty JSON object or contain a valid batch ID.",
+      );
     }
     ensureOpen(options.db);
     try {
-      const result = undoApproveAll(options.db);
+      const result = undoApproveAll(options.db, parsed.data.batchId);
       if (result.ok) options.liveHub?.broadcastRefresh();
       sendJson(res, 200, result);
     } catch (error) {
