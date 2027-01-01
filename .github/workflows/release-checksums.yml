@@ -99,7 +99,7 @@ jobs:
         with:
           subject-checksums: ${{ runner.temp }}/release-assets/SHA256SUMS
           predicate-type: https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation
-          predicate: '{"tag":"${{ steps.build.outputs.tag }}","commit":"${{ steps.build.outputs.commit }}"}'
+          predicate: '{"tag":"${{ steps.build.outputs.tag }}","commit":"${{ steps.build.outputs.commit }}","toolingCommit":"${{ steps.build.outputs.tooling }}"}'
 
       - name: Pass release assets to the upload job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -107,7 +107,7 @@ jobs:
           name: release-assets
           path: ${{ runner.temp }}/release-assets/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   upload:
     name: Upload release assets

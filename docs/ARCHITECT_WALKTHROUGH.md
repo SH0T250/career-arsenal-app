@@ -1638,8 +1638,8 @@ People who download a release need a way to check that the downloaded archive is
 
 ### What changed
 
-- `scripts/release-assets.ts` builds a `.tar.gz` and a `.zip` from a tag with `git archive`, under a single `career-arsenal-<tag>/` folder, and writes `SHA256SUMS`. It uses only committed files and fixed archive settings, so repeated builds of the same tag produce the same bytes.
-- `.github/workflows/release-checksums.yml` runs when a release is published and can be started manually for an existing tag. It checks out the tooling from the default branch, so it also works for older tags that predate the script. The build job can read the repository and create attestations. Only the upload job has permission to write to the repository.
+- `scripts/release-assets.ts` builds a `.tar.gz` and a `.zip` from a tag with `git archive`, under a single `career-arsenal-<tag>/` folder, and writes `SHA256SUMS`. It uses only committed files and fixed archive settings, including UTC timestamps for ZIP files, so repeated builds of the same tag with the same tools produce the same bytes.
+- `.github/workflows/release-checksums.yml` runs when a release is published and can be started manually for an existing tag. It checks out the tooling from the default branch, so it also works for older tags that predate the script. The build job can read the repository and create attestations. Only the upload job has permission to write to the repository. In addition to standard build provenance, a signed attestation records the release tag, the archived commit, and the tooling commit.
 - `scripts/release-upload.ts` checks all existing release assets before uploading, keeps identical files, and refuses to replace different ones.
 
 ### How it is tested

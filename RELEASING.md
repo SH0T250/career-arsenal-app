@@ -50,6 +50,6 @@ With a supported Node.js version and Git, from a clone that has the tag:
 node scripts/release-assets.ts --tag v0.2.0 --out ../career-arsenal-release
 ```
 
-The output directory must be new or empty. Rebuilding the same tag produces the same bytes with the same versions of Git and Node.js. Different compression library versions can change the compressed bytes without changing the extracted files. This command only writes local files; it does not upload anything. To build from the current commit without a tag, use `--current` instead of `--tag v0.2.0`.
+The output directory must be new or empty. Rebuilding the same tag produces the same bytes in clean clones with the same versions of Git and Node.js and no local Git attribute overrides. In a partial upload, a later retry after Git or Node.js changes can stop because the rebuilt archive differs; do not overwrite files that people may already have downloaded. Different compression library versions can change the compressed bytes without changing the extracted files. This command only writes local files; it does not upload anything. To build from the current commit without a tag, use `--current` instead of `--tag v0.2.0`.
 
 See [SECURITY.md](SECURITY.md#verifying-release-downloads) for verification steps.

@@ -171,17 +171,19 @@ if ($actual -eq $expected) { "Checksum OK: $file" } else { throw "Checksum misma
 If the checksum does not match, delete the download and do not extract it. A checksum detects a corrupted or changed download. Because the checksum and the archives are hosted on the same release, you can also verify the signed build provenance with the GitHub CLI:
 
 ```bash
-gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app
+gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml
 ```
 
-Replace the file name with the archive you downloaded. This checks the standard build provenance.
+Replace the file name with the archive you downloaded. This checks the standard build provenance and restricts it to the release workflow. Use `--source-ref` to require the expected branch or tag: `refs/heads/main` for a manual run, or `refs/tags/v0.2.0` for a run started by publishing that release.
 
 ### Release source attestation
 
-The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag and the commit whose files were archived. To verify and display it:
+The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives. To verify and display it:
 
 ```bash
 gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
   --predicate-type https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation \
   --format json \
   --jq '.[0].verificationResult.statement.predicate'
