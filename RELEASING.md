@@ -14,7 +14,7 @@ Each archive contains one top-level folder named `career-arsenal-<tag>/`. The wo
 2. Open https://github.com/SH0T250/career-arsenal-app and sign in.
 3. On the **Code** tab, click **Releases** on the right side.
 4. Click **Draft a new release**.
-5. Click **Choose a tag**. Select an existing tag, or type a new version such as `v0.3.0` and click **Create new tag** with `main` as the target.
+5. Click **Choose a tag**. Select an existing tag, or type a new version such as `v0.3.0` and click **Create new tag** with `main` as the target. If you select an older tag that does not contain this workflow, use the manual steps below after publishing.
 6. Enter the **Release title**, for example `Career Arsenal v0.3.0`, and write the release notes.
 7. Do not upload files named `SHA256SUMS`, `SHA256SUMS.txt`, `checksums.txt`, `career-arsenal-<tag>.tar.gz`, or `career-arsenal-<tag>.zip`. The workflow adds those files.
 8. If this is an early preview, check **Set as a pre-release**.
@@ -50,6 +50,6 @@ With a supported Node.js version and Git, from a clone that has the tag:
 node scripts/release-assets.ts --tag v0.2.0 --out ../career-arsenal-release
 ```
 
-The output directory must be new or empty. This command only writes local files; it does not upload anything. To build from the current commit without a tag, use `--current` instead of `--tag v0.2.0`.
+The output directory must be new or empty. Rebuilding the same tag produces the same bytes with the same versions of Git and Node.js. Different compression library versions can change the compressed bytes without changing the extracted files. This command only writes local files; it does not upload anything. To build from the current commit without a tag, use `--current` instead of `--tag v0.2.0`.
 
 See [SECURITY.md](SECURITY.md#verifying-release-downloads) for verification steps.

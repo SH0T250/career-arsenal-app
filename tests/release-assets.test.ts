@@ -131,6 +131,19 @@ describe("release archives", () => {
     expect(annotated.commit).toBe(first);
   });
 
+  it("produces the same archives in different time zones", () => {
+    const script = resolve(import.meta.dirname, "..", "scripts", "release-assets.ts");
+    const sums = ["UTC0", "EST5EDT", "JST-9"].map((tz, index) => {
+      const out = join(temp, "tz-" + String(index));
+      execFileSync(process.execPath, [script, "--tag", "v1.0.0", "--out", out, "--repo", repo], {
+        env: { ...process.env, TZ: tz },
+        stdio: "pipe",
+      });
+      return readFileSync(join(out, "SHA256SUMS"), "utf8");
+    });
+    expect(new Set(sums).size).toBe(1);
+  }, 30_000);
+
   it("rejects invalid tags, missing tags, branches, and non-empty output directories", () => {
     for (const tag of [
       "",

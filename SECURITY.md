@@ -153,7 +153,11 @@ On Linux, run this in the download folder to verify both archives:
 sha256sum -c SHA256SUMS
 ```
 
-Each archive should report `OK`. If you downloaded only one archive, `sha256sum -c --ignore-missing SHA256SUMS` checks the files that are present. On macOS, use `shasum -a 256 -c SHA256SUMS`.
+Each archive should report `OK`. If you downloaded only one archive, `sha256sum -c --ignore-missing SHA256SUMS` checks the files that are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To check only one archive on macOS, replace the file names in this command with the archive you downloaded:
+
+```bash
+grep ' career-arsenal-v0.2.0.tar.gz$' SHA256SUMS | shasum -a 256 -c
+```
 
 On Windows PowerShell:
 
@@ -170,7 +174,22 @@ If the checksum does not match, delete the download and do not extract it. A che
 gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app
 ```
 
-Replace the file name with the archive you downloaded. See [RELEASING.md](RELEASING.md) for how maintainers publish these files.
+Replace the file name with the archive you downloaded. This checks the standard build provenance.
+
+### Release source attestation
+
+The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag and the commit whose files were archived. To verify and display it:
+
+```bash
+gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+  --predicate-type https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation \
+  --format json \
+  --jq '.[0].verificationResult.statement.predicate'
+```
+
+Compare `tag` with the release and `commit` with the commit shown for that tag on GitHub.
+
+See [RELEASING.md](RELEASING.md) for how maintainers publish these files.
 
 ### Network use and privacy
 

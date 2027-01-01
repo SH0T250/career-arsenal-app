@@ -52,7 +52,12 @@ function git(repo: string, args: string[]): Buffer {
       repo,
       ...args,
     ],
-    { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+    {
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+      // Git writes ZIP timestamps in the local time zone.
+      env: { ...process.env, TZ: "UTC0" },
+    },
   );
 }
 
