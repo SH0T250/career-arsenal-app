@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -75,7 +75,7 @@ describe.runIf(process.platform === "win32")("install.ps1 release archive select
     const scriptPath = join(makeTempDir("ca-ps-script-"), "install.ps1");
     writeFileSync(scriptPath, script);
 
-    const runCase = (name: string, assets: unknown[], archive: Buffer) => {
+    const runCase = async (name: string, assets: unknown[], archive: Buffer) => {
       const root = makeTempDir("ca-ps-" + name + "-");
       files.clear();
       files.set("/assets/" + archiveName, archive);
@@ -94,24 +94,53 @@ describe.runIf(process.platform === "win32")("install.ps1 release archive select
       );
       const installDir = join(root, "inst");
       const dataDir = join(root, "data");
-      const result = spawnSync(
-        shellExe,
-        [
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          scriptPath,
-          "-Version",
-          tag,
-          "-InstallDir",
-          installDir,
-          "-DataDir",
-          dataDir,
-          "-NoPath",
-          "-NoShortcut",
-        ],
-        { encoding: "utf8", timeout: 180_000 },
+      const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>(
+        (resolveRun, rejectRun) => {
+          const child = spawn(
+            shellExe,
+            [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              scriptPath,
+              "-Version",
+              tag,
+              "-InstallDir",
+              installDir,
+              "-DataDir",
+              dataDir,
+              "-NoPath",
+              "-NoShortcut",
+            ],
+            {
+              stdio: ["ignore", "pipe", "pipe"],
+              env: { ...process.env, GITHUB_TOKEN: "", GH_TOKEN: "" },
+            },
+          );
+          let stdout = "";
+          let stderr = "";
+          child.stdout.setEncoding("utf8");
+          child.stderr.setEncoding("utf8");
+          child.stdout.on("data", (chunk: string) => {
+            stdout += chunk;
+          });
+          child.stderr.on("data", (chunk: string) => {
+            stderr += chunk;
+          });
+          const timer = setTimeout(() => {
+            child.kill();
+            rejectRun(new Error("install.ps1 timed out"));
+          }, 180_000);
+          child.on("error", (err) => {
+            clearTimeout(timer);
+            rejectRun(err);
+          });
+          child.on("close", (status) => {
+            clearTimeout(timer);
+            resolveRun({ status, stdout, stderr });
+          });
+        },
       );
       return { result, installDir };
     };
@@ -122,7 +151,7 @@ describe.runIf(process.platform === "win32")("install.ps1 release archive select
         state: "uploaded",
         browser_download_url: base + path,
       });
-      const ok = runCase(
+      const ok = await runCase(
         "ok",
         [asset(archiveName, "/assets/" + archiveName), asset("SHA256SUMS", "/assets/SHA256SUMS")],
         uploaded,
@@ -134,7 +163,7 @@ describe.runIf(process.platform === "win32")("install.ps1 release archive select
       expect(ok.result.stdout + ok.result.stderr).toContain("Verified SHA-256 checksum");
       expect(existsSync(join(ok.installDir, "app", "package.json"))).toBe(true);
 
-      const bad = runCase(
+      const bad = await runCase(
         "bad",
         [asset(archiveName, "/assets/" + archiveName), asset("SHA256SUMS", "/assets/SHA256SUMS")],
         Buffer.concat([uploaded, Buffer.from("tamper")]),
@@ -142,7 +171,7 @@ describe.runIf(process.platform === "win32")("install.ps1 release archive select
       expect(bad.result.status).not.toBe(0);
       expect(bad.result.stdout + bad.result.stderr).toContain("SHA-256 checksum mismatch");
 
-      const fallbackRun = runCase("fallback", [], fallback);
+      const fallbackRun = await runCase("fallback", [], fallback);
       expect(fallbackRun.result.status, fallbackRun.result.stdout + fallbackRun.result.stderr).toBe(
         0,
       );
