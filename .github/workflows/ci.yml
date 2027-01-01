@@ -99,10 +99,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [version]'1.23.0' })) {
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.23.0 -Scope CurrentUser -Force -SkipPublisherCheck
           }
-          Import-Module PSScriptAnalyzer
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.23.0
           $findings = Invoke-ScriptAnalyzer -Path install.ps1 -ExcludeRule PSAvoidUsingWriteHost -Severity Error,Warning
           if ($findings) {
             $findings | Format-Table -AutoSize
@@ -215,7 +215,7 @@ jobs:
           $dataDir = Join-Path $env:RUNNER_TEMP "ca-data"
           $linkPath = Join-Path $env:RUNNER_TEMP "Career Arsenal.lnk"
           Remove-Item -LiteralPath $instDir, $dataDir, $linkPath -Recurse -Force -ErrorAction SilentlyContinue
-          & ./install.ps1 -FromDir $PWD.Path -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 -FromDir $PWD.Path -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath $linkPath)) { throw "Start Menu shortcut was not created." }
           Set-Content -LiteralPath (Join-Path $dataDir "cv.md") -Value "keep-user-data"

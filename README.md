@@ -51,9 +51,9 @@ curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/ins
 **Windows (PowerShell)**
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
 notepad install.ps1
-.\install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 **macOS and Linux**
@@ -64,7 +64,7 @@ less install.sh
 bash install.sh
 ```
 
-See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning a release tag with `--version` / `-Version`, and checksum verification.
+You can also replace `main` in the URL above with a release tag (such as `v0.2.0`) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
 
 ### Uninstall
 

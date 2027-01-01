@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Career Arsenal installer for macOS and Linux.
-# Installs per-user with no sudo, keeps app code separate from user data,
-# and verifies Node.js prerequisites before downloading a release archive.
+# Installs per-user without root privileges, keeps app code separate from user data,
+# verifies Node.js prerequisites before downloading, and validates ownership before mutating directories.
 
 REPO_SLUG="SH0T250/career-arsenal-app"
 API_BASE="https://api.github.com/repos/${REPO_SLUG}"
@@ -83,7 +83,9 @@ EOF
 
 shell_quote() {
   local s="$1"
-  printf "'%s'" "${s//'/'\\''}"
+  local sq="'"
+  local rep="'\''"
+  printf "'%s'" "${s//$sq/$rep}"
 }
 
 normalize_path() {
@@ -125,22 +127,110 @@ normalize_path() {
   fi
 }
 
+canonical_path() {
+  local p
+  p="$(normalize_path "$1")"
+  # Resolve existing ancestor symlinks without requiring node.
+  local cur="$p"
+  local tail=""
+  while [[ ! -e "$cur" && "$cur" != "/" ]]; do
+    local base
+    base="${cur##*/}"
+    cur="${cur%/*}"
+    [[ -z "$cur" ]] && cur="/"
+    if [[ -z "$tail" ]]; then
+      tail="$base"
+    else
+      tail="${base}/${tail}"
+    fi
+  done
+  if [[ -d "$cur" ]]; then
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [[ -e "$cur" ]]; then
+    local parent="${cur%/*}"
+    local leaf="${cur##*/}"
+    [[ -z "$parent" ]] && parent="/"
+    parent="$(cd -P "$parent" 2>/dev/null && pwd -P || printf '%s' "$parent")"
+    if [[ "$parent" == "/" ]]; then
+      cur="/${leaf}"
+    else
+      cur="${parent}/${leaf}"
+    fi
+  fi
+  if [[ -n "$tail" ]]; then
+    if [[ "$cur" == "/" ]]; then
+      printf '/%s' "$tail"
+    else
+      printf '%s/%s' "$cur" "$tail"
+    fi
+  else
+    printf '%s' "$cur"
+  fi
+}
+
 is_same_or_nested() {
-  local a="$1"
-  local b="$2"
+  local a b
+  a="$(canonical_path "$1")"
+  b="$(canonical_path "$2")"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    a="$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')"
+    b="$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')"
+  fi
   [[ "$a" == "$b" || "$a" == "$b/"* || "$b" == "$a/"* ]]
 }
 
 is_unsafe_delete_target() {
-  local target="$1"
-  local norm_home
-  norm_home="$(normalize_path "$HOME")"
+  local target norm_home
+  target="$(canonical_path "$1")"
+  norm_home="$(canonical_path "$HOME")"
   case "$target" in
-    ""|"/"|"/usr"|"/usr/local"|"/bin"|"/etc"|"/var"|"/tmp"|"/opt"|"/home"|"/Users"|"$norm_home")
+    ""|"/"|"/usr"|"/usr/local"|"/bin"|"/etc"|"/var"|"/tmp"|"/private/tmp"|"/opt"|"/home"|"/Users"|"$norm_home")
       return 0
       ;;
   esac
+  # Never allow deleting an ancestor of HOME (for example /Users or /home).
+  if [[ "$norm_home" == "$target/"* ]]; then
+    return 0
+  fi
   return 1
+}
+
+is_owned_install_dir() {
+  local dir="$1"
+  local meta="${dir}/install-meta.json"
+  [[ -f "$meta" ]] || return 1
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("node:fs");
+      try {
+        const raw = fs.readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, "");
+        const m = JSON.parse(raw);
+        process.exit(m && m.app === "career-arsenal" ? 0 : 1);
+      } catch {
+        process.exit(1);
+      }
+    ' "$meta"
+    return $?
+  fi
+  grep -q '"app"[[:space:]]*:[[:space:]]*"career-arsenal"' "$meta"
+}
+
+read_meta_field() {
+  local dir="$1"
+  local field="$2"
+  local meta="${dir}/install-meta.json"
+  [[ -f "$meta" ]] || return 0
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("node:fs");
+      try {
+        const raw = fs.readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, "");
+        const m = JSON.parse(raw);
+        const v = m && typeof m[process.argv[2]] === "string" ? m[process.argv[2]] : "";
+        process.stdout.write(v);
+      } catch {}
+    ' "$meta" "$field"
+  fi
 }
 
 print_node_help() {
@@ -197,15 +287,20 @@ check_download_tools() {
   fi
 }
 
-curl_github() {
+curl_https() {
   local url="$1"
   local out_file="$2"
-  local -a headers
-  headers=(-H "Accept: application/vnd.github+json" -H "User-Agent: career-arsenal-installer")
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    headers+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  local use_api_auth="${3:-0}"
+  # Pass optional GITHUB_TOKEN via stdin curl config so secrets never appear in process arguments.
+  if [[ "$use_api_auth" == "1" && -n "${GITHUB_TOKEN:-}" ]]; then
+    curl -fsSL --proto '=https' --tlsv1.2 -K - -o "$out_file" "$url" <<EOF
+header = "Accept: application/vnd.github+json"
+header = "User-Agent: career-arsenal-installer"
+header = "Authorization: Bearer ${GITHUB_TOKEN}"
+EOF
+  else
+    curl -fsSL --proto '=https' --tlsv1.2       -H "Accept: application/vnd.github+json"       -H "User-Agent: career-arsenal-installer"       -o "$out_file" "$url"
   fi
-  curl -fsSL "${headers[@]}" -o "$out_file" "$url"
 }
 
 verify_sha256_if_available() {
@@ -222,7 +317,7 @@ verify_sha256_if_available() {
 
   local sum_file="${work_dir}/checksums.txt"
   info "Downloading checksum asset (${checksum_name})..."
-  curl_github "$checksum_url" "$sum_file" || fail "Failed to download checksum asset ${checksum_name}."
+  curl_https "$checksum_url" "$sum_file" 0 || fail "Failed to download checksum asset ${checksum_name}."
 
   local actual_hash
   actual_hash="$(node -e '
@@ -248,7 +343,7 @@ verify_sha256_if_available() {
       process.stdout.write("unparsed");
       process.exit(0);
     }
-    const matched = entries.find((e) => e.file === archiveBase || e.file.endsWith("/" + archiveBase)) || (entries.length === 1 ? entries[0] : null);
+    const matched = entries.find((e) => e.file === archiveBase || e.file.endsWith("/" + archiveBase)) || null;
     if (!matched) {
       process.stdout.write("no-entry");
       process.exit(0);
@@ -263,31 +358,80 @@ verify_sha256_if_available() {
     mismatch:*)
       fail "SHA-256 checksum mismatch for ${tag_label}. Expected ${verify_status#mismatch:}, got ${actual_hash}."
       ;;
-    *)
-      info "Checksum asset ${checksum_name} did not list this source archive; downloaded over HTTPS for tag ${tag_label}."
+    unparsed)
+      fail "Release ${tag_label} published checksum asset ${checksum_name}, but it could not be parsed. Aborting."
+      ;;
+    no-entry)
+      fail "Release ${tag_label} published checksum asset ${checksum_name}, but it did not contain an entry for $(basename "$archive_file"). Aborting."
       ;;
   esac
+}
+
+validate_runtime_layout() {
+  local dir="$1"
+  local required=(
+    "package.json"
+    "package-lock.json"
+    "arsenal/scripts/serve.ts"
+    "arsenal/scripts/launch.ts"
+    "arsenal/scripts/demo.ts"
+    "engine"
+  )
+  local item
+  for item in "${required[@]}"; do
+    if [[ ! -e "${dir}/${item}" ]]; then
+      fail "Source is missing required runtime file '${item}'. This release may predate installer support (v0.2.0 or newer is required)."
+    fi
+  done
 }
 
 stage_from_dir() {
   local src_dir="$1"
   local dest_dir="$2"
 
-  if [[ ! -f "$src_dir/package.json" || ! -f "$src_dir/arsenal/scripts/serve.ts" ]]; then
-    fail "--from-dir does not look like a Career Arsenal checkout: ${src_dir}"
+  validate_runtime_layout "$src_dir"
+  mkdir -p "$dest_dir"
+
+  # Copy only runtime allowlisted entries so local .env or personal data in a checkout are never copied.
+  local -a copy_items=()
+  local candidate
+  for candidate in package.json package-lock.json arsenal engine demo LICENSE NOTICE README.md SECURITY.md CHANGELOG.md; do
+    if [[ -e "${src_dir}/${candidate}" ]]; then
+      copy_items+=("$candidate")
+    fi
+  done
+
+  tar -C "$src_dir"     --exclude='.git'     --exclude='node_modules'     --exclude='.arsenal'     --exclude='.env'     --exclude='.env.*'     --exclude='graft'     -cf - "${copy_items[@]}" | tar -C "$dest_dir" -xf -
+}
+
+stop_managed_servers() {
+  local app_dir="$1"
+  local data_dir="$2"
+  [[ -f "${app_dir}/arsenal/scripts/launch.ts" ]] || return 0
+  command -v node >/dev/null 2>&1 || return 0
+
+  local -a ports=()
+  local state_dir="${data_dir}/.arsenal"
+  if [[ -d "$state_dir" ]]; then
+    local f base port
+    for f in "${state_dir}"/launcher-state-*.json; do
+      [[ -e "$f" ]] || continue
+      base="$(basename "$f")"
+      port="${base#launcher-state-}"
+      port="${port%.json}"
+      if [[ "$port" =~ ^[0-9]+$ ]]; then
+        ports+=("$port")
+      fi
+    done
+  fi
+  if (( ${#ports[@]} == 0 )); then
+    ports=(7777)
   fi
 
-  mkdir -p "$dest_dir"
-  tar -C "$src_dir" \
-    --exclude='.git' \
-    --exclude='node_modules' \
-    --exclude='.arsenal' \
-    --exclude='coverage' \
-    --exclude='test-results' \
-    --exclude='playwright-report' \
-    --exclude='blob-report' \
-    --exclude='graft' \
-    -cf - . | tar -C "$dest_dir" -xf -
+  local p
+  for p in "${ports[@]}"; do
+    CAREER_OPS_ROOT="$data_dir" node "${app_dir}/arsenal/scripts/launch.ts" stop --port "$p" >/dev/null 2>&1 || true
+  done
 }
 
 write_launcher_shim() {
@@ -295,6 +439,13 @@ write_launcher_shim() {
   local install_dir="$2"
   local data_dir="$3"
   local shim_path="${bin_dir}/career-arsenal"
+
+  if [[ -e "$shim_path" && ! -L "$shim_path" ]]; then
+    if ! grep -q "CAREER_ARSENAL_SHIM_V1" "$shim_path" 2>/dev/null; then
+      fail "Refusing to overwrite existing non-Career-Arsenal file at ${shim_path}."
+    fi
+  fi
+
   local q_install q_data
   q_install="$(shell_quote "$install_dir")"
   q_data="$(shell_quote "$data_dir")"
@@ -302,6 +453,7 @@ write_launcher_shim() {
   mkdir -p "$bin_dir"
   cat > "$shim_path" <<EOF
 #!/usr/bin/env bash
+# CAREER_ARSENAL_SHIM_V1
 set -euo pipefail
 
 INSTALL_DIR=${q_install}
@@ -339,7 +491,7 @@ case "\$cmd" in
     ;;
   version|--version|-v)
     if [[ -f "\$INSTALL_DIR/install-meta.json" ]]; then
-      node -e 'const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log("Career Arsenal " + (m.version || "unknown"));' "\$INSTALL_DIR/install-meta.json"
+      node -e 'const raw = require("node:fs").readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, ""); const m = JSON.parse(raw); console.log("Career Arsenal " + (m.version || "unknown"));' "\$INSTALL_DIR/install-meta.json"
     else
       node -e 'const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log("Career Arsenal " + (p.version || "unknown"));' "\$APP_DIR/package.json"
     fi
@@ -377,21 +529,39 @@ do_uninstall() {
   local install_dir="$1"
   local data_dir="$2"
   local bin_dir="$3"
-  local purge="$4"
-  local assume_yes="$5"
+  local data_dir_explicit="$4"
+  local bin_dir_explicit="$5"
+  local purge="$6"
+  local assume_yes="$7"
 
   if is_unsafe_delete_target "$install_dir"; then
     fail "Refusing to delete unsafe install directory: ${install_dir}"
   fi
 
-  local shim_path="${bin_dir}/career-arsenal"
-
-  if [[ -x "$shim_path" ]] && command -v node >/dev/null 2>&1; then
-    info "Stopping Career Arsenal if it is running..."
-    "$shim_path" stop >/dev/null 2>&1 || true
+  local recorded_data=""
+  local recorded_bin=""
+  if [[ -d "$install_dir" ]]; then
+    if ! is_owned_install_dir "$install_dir"; then
+      fail "Refusing to delete ${install_dir}: it does not appear to be a Career Arsenal installation (install-meta.json missing)."
+    fi
+    recorded_data="$(read_meta_field "$install_dir" "dataDir")"
+    recorded_bin="$(read_meta_field "$install_dir" "binDir")"
   fi
 
-  if [[ -e "$shim_path" || -L "$shim_path" ]]; then
+  if [[ "$data_dir_explicit" -eq 0 && -n "$recorded_data" ]]; then
+    data_dir="$(normalize_path "$recorded_data")"
+  fi
+  if [[ "$bin_dir_explicit" -eq 0 && -n "$recorded_bin" ]]; then
+    bin_dir="$(normalize_path "$recorded_bin")"
+  fi
+
+  if [[ -d "${install_dir}/app" ]]; then
+    info "Stopping Career Arsenal if it is running..."
+    stop_managed_servers "${install_dir}/app" "$data_dir"
+  fi
+
+  local shim_path="${bin_dir}/career-arsenal"
+  if [[ -f "$shim_path" ]] && grep -q "CAREER_ARSENAL_SHIM_V1" "$shim_path" 2>/dev/null; then
     rm -f -- "$shim_path"
     ok "Removed launcher command: ${shim_path}"
   fi
@@ -410,6 +580,11 @@ do_uninstall() {
     if [[ ! -d "$data_dir" ]]; then
       info "User data directory not found at ${data_dir}."
       return 0
+    fi
+    if [[ ! -f "${data_dir}/.career-arsenal-data" ]]; then
+      if [[ -z "$recorded_data" || "$(canonical_path "$data_dir")" != "$(canonical_path "$recorded_data")" ]]; then
+        fail "Refusing to purge ${data_dir}: directory is not marked as a Career Arsenal data folder."
+      fi
     fi
     if [[ "$assume_yes" -ne 1 ]]; then
       if [[ ! -t 0 ]]; then
@@ -439,10 +614,15 @@ main() {
   local install_dir="${CAREER_ARSENAL_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/career-arsenal}"
   local data_dir="${CAREER_ARSENAL_DATA_DIR:-$HOME/CareerArsenal}"
   local bin_dir="${CAREER_ARSENAL_BIN_DIR:-$HOME/.local/bin}"
+  local data_dir_explicit=0
+  local bin_dir_explicit=0
   local run_demo=0
   local uninstall=0
   local purge=0
   local assume_yes=0
+
+  [[ -n "${CAREER_ARSENAL_DATA_DIR:-}" ]] && data_dir_explicit=1
+  [[ -n "${CAREER_ARSENAL_BIN_DIR:-}" ]] && bin_dir_explicit=1
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -469,11 +649,13 @@ main() {
       --data-dir)
         [[ $# -ge 2 ]] || fail "--data-dir requires a directory path."
         data_dir="$2"
+        data_dir_explicit=1
         shift 2
         ;;
       --bin-dir)
         [[ $# -ge 2 ]] || fail "--bin-dir requires a directory path."
         bin_dir="$2"
+        bin_dir_explicit=1
         shift 2
         ;;
       --demo)
@@ -526,13 +708,39 @@ main() {
   fi
 
   if [[ "$uninstall" -eq 1 ]]; then
-    do_uninstall "$install_dir" "$data_dir" "$bin_dir" "$purge" "$assume_yes"
+    do_uninstall "$install_dir" "$data_dir" "$bin_dir" "$data_dir_explicit" "$bin_dir_explicit" "$purge" "$assume_yes"
     exit 0
+  fi
+
+  # Refuse to clobber a pre-existing non-empty directory that is not owned by this installer.
+  if [[ -d "$install_dir" ]]; then
+    if [[ -n "$(ls -A "$install_dir" 2>/dev/null || true)" ]] && ! is_owned_install_dir "$install_dir"; then
+      fail "Install directory ${install_dir} already exists and is not a Career Arsenal installation. Choose an empty directory with --install-dir."
+    fi
+    if is_owned_install_dir "$install_dir"; then
+      local rec_data rec_bin
+      rec_data="$(read_meta_field "$install_dir" "dataDir")"
+      rec_bin="$(read_meta_field "$install_dir" "binDir")"
+      if [[ "$data_dir_explicit" -eq 0 && -n "$rec_data" ]]; then
+        data_dir="$(normalize_path "$rec_data")"
+      fi
+      if [[ "$bin_dir_explicit" -eq 0 && -n "$rec_bin" ]]; then
+        bin_dir="$(normalize_path "$rec_bin")"
+      fi
+      if is_same_or_nested "$install_dir" "$data_dir"; then
+        fail "Install directory (${install_dir}) and user data directory (${data_dir}) must be separate and not nested."
+      fi
+    fi
   fi
 
   check_node
 
-  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/career-arsenal-install.XXXXXX")"
+  mkdir -p "$install_dir" "$data_dir"
+  if [[ ! -e "${data_dir}/.career-arsenal-data" ]]; then
+    printf 'career-arsenal-data\n' > "${data_dir}/.career-arsenal-data"
+  fi
+
+  WORK_DIR="$(mktemp -d "${install_dir}/.stage.XXXXXX")"
   trap cleanup_work_dir EXIT
   local work_dir="$WORK_DIR"
 
@@ -554,10 +762,10 @@ main() {
     warn "Installing unpinned branch '${ref}'. For reproducible installs, omit --ref or pin --version <tag>."
     local archive_file="${work_dir}/branch.tar.gz"
     info "Downloading branch archive for ${ref}..."
-    curl -fsSL -H "User-Agent: career-arsenal-installer" -o "$archive_file" "${ARCHIVE_BASE}/${ref}.tar.gz" \
-      || fail "Failed to download branch archive for '${ref}'."
+    curl_https "${ARCHIVE_BASE}/${ref}.tar.gz" "$archive_file" 0       || fail "Failed to download branch archive for '${ref}'."
     mkdir -p "$stage_src"
     tar -xzf "$archive_file" -C "$stage_src" --strip-components=1
+    validate_runtime_layout "$stage_src"
     resolved_version="ref:${ref}"
     source_desc="branch:${ref}"
   else
@@ -568,12 +776,12 @@ main() {
         fail "Invalid release tag: ${version}"
       fi
       info "Fetching release metadata for tag ${version}..."
-      curl_github "${API_BASE}/releases/tags/${version}" "$meta_file" \
-        || fail "Could not find GitHub release for tag '${version}'."
+      curl_https "${API_BASE}/releases/tags/${version}" "$meta_file" 1         || fail "Could not find GitHub release for tag '${version}'."
     else
       info "Checking latest Career Arsenal release..."
-      curl_github "${API_BASE}/releases?per_page=10" "$meta_file" \
-        || fail "Could not query GitHub releases for ${REPO_SLUG}."
+      if ! curl_https "${API_BASE}/releases/latest" "$meta_file" 1 2>/dev/null; then
+        curl_https "${API_BASE}/releases?per_page=30" "$meta_file" 1           || fail "Could not query GitHub releases for ${REPO_SLUG}."
+      fi
     fi
 
     local release_info
@@ -600,7 +808,7 @@ main() {
         process.exit(1);
       }
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const sumAsset = assets.find((a) => a && typeof a.name === "string" && /(sha256|checksum)/i.test(a.name)) || null;
+      const sumAsset = assets.find((a) => a && typeof a.name === "string" && /^(SHA256SUMS(\.txt)?|checksums\.txt)$/i.test(a.name)) || null;
       const out = [
         rel.tag_name,
         rel.prerelease ? "1" : "0",
@@ -623,52 +831,45 @@ main() {
 
     local archive_file="${work_dir}/career-arsenal-${rel_tag}.tar.gz"
     info "Downloading ${rel_tag} source archive..."
-    curl_github "$rel_tarball" "$archive_file" || fail "Failed to download archive for ${rel_tag}."
+    curl_https "$rel_tarball" "$archive_file" 0 || fail "Failed to download archive for ${rel_tag}."
     verify_sha256_if_available "$archive_file" "$rel_sum_url" "$rel_sum_name" "$rel_tag" "$work_dir"
 
     mkdir -p "$stage_src"
     tar -xzf "$archive_file" -C "$stage_src" --strip-components=1
+    validate_runtime_layout "$stage_src"
     resolved_version="$rel_tag"
     source_desc="release:${rel_tag}"
   fi
 
-  if [[ ! -f "$stage_src/package.json" || ! -f "$stage_src/arsenal/scripts/serve.ts" ]]; then
-    fail "Downloaded archive is missing expected Career Arsenal files."
-  fi
+  info "Installing production dependencies (npm ci --omit=dev --ignore-scripts)..."
+  (cd "$stage_src" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
 
-  mkdir -p "$install_dir" "$data_dir"
+  # Point the installed copy's engine marker at the separate user data folder so
+  # every entrypoint (including desktop shortcuts) uses the same data directory.
+  printf '%s\n' "$data_dir" > "${stage_src}/engine/.career-ops-data"
 
   local app_dir="${install_dir}/app"
-  local app_new="${install_dir}/app.new"
-  local app_old="${install_dir}/app.old"
+  local app_backup="${work_dir}/app.prev"
   local was_upgrade=0
   [[ -d "$app_dir" ]] && was_upgrade=1
 
-  rm -rf -- "$app_new" "$app_old"
-  mv -- "$stage_src" "$app_new"
-
-  info "Installing production dependencies (npm ci --omit=dev)..."
-  (cd "$app_new" && npm ci --omit=dev --no-audit --no-fund)
-
   if [[ "$was_upgrade" -eq 1 ]]; then
-    local existing_shim="${bin_dir}/career-arsenal"
-    if [[ -x "$existing_shim" ]]; then
-      "$existing_shim" stop >/dev/null 2>&1 || true
-    fi
+    stop_managed_servers "$app_dir" "$data_dir"
     info "Upgrading existing installation at ${app_dir} (keeping user data untouched)..."
-    mv -- "$app_dir" "$app_old"
-    if ! mv -- "$app_new" "$app_dir"; then
-      mv -- "$app_old" "$app_dir" || true
-      fail "Failed to swap upgraded app directory; previous install restored."
-    fi
-    rm -rf -- "$app_old"
-  else
-    mv -- "$app_new" "$app_dir"
+    mv -- "$app_dir" "$app_backup"
   fi
 
-  node -e '
+  if ! mv -- "$stage_src" "$app_dir"; then
+    if [[ "$was_upgrade" -eq 1 && -d "$app_backup" ]]; then
+      mv -- "$app_backup" "$app_dir" || true
+    fi
+    fail "Failed to activate app directory."
+  fi
+
+  if ! node -e '
     const fs = require("node:fs");
     const meta = {
+      app: "career-arsenal",
       version: process.argv[2],
       source: process.argv[3],
       installDir: process.argv[4],
@@ -677,9 +878,13 @@ main() {
       installedAt: new Date().toISOString(),
     };
     fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
-  ' "${install_dir}/install-meta.json" "$resolved_version" "$source_desc" "$install_dir" "$data_dir" "$bin_dir"
-
-  write_launcher_shim "$bin_dir" "$install_dir" "$data_dir"
+  ' "${install_dir}/install-meta.json" "$resolved_version" "$source_desc" "$install_dir" "$data_dir" "$bin_dir"     || ! write_launcher_shim "$bin_dir" "$install_dir" "$data_dir"; then
+    if [[ "$was_upgrade" -eq 1 && -d "$app_backup" ]]; then
+      rm -rf -- "$app_dir" || true
+      mv -- "$app_backup" "$app_dir" || true
+    fi
+    fail "Failed to finalize installation; restored previous version."
+  fi
 
   if [[ "$was_upgrade" -eq 1 ]]; then
     ok "Upgraded Career Arsenal to ${resolved_version}."
@@ -699,17 +904,21 @@ main() {
       printf 'Run "career-arsenal demo" to explore with fictional sample data.\n'
       ;;
     *)
+      local q_bin
+      q_bin="$(shell_quote "$bin_dir")"
       warn "${bin_dir} is not currently on your PATH."
-      printf 'Add it to your shell profile:\n'
-      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.zshrc   # macOS / zsh\n" "$bin_dir"
-      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.bashrc  # Linux / bash\n" "$bin_dir"
-      printf 'Or run directly now: "%s/career-arsenal"\n' "$bin_dir"
+      printf 'Add it to your shell profile (replace ~/.zshrc with ~/.bashrc on Linux):\n'
+      printf '  printf %s >> ~/.zshrc\n' "$(shell_quote "export PATH=${q_bin}:$PATH
+")"
+      printf 'Or run directly now: %s\n' "$(shell_quote "${bin_dir}/career-arsenal")"
       ;;
   esac
 
   if [[ "$run_demo" -eq 1 ]]; then
     printf '\n'
     info "Launching Career Arsenal Demo Mode..."
+    cleanup_work_dir
+    trap - EXIT
     exec "${bin_dir}/career-arsenal" demo
   fi
 }
