@@ -143,6 +143,13 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   After it sends the shutdown request, it reports success only once the port is
   free and the process has exited.
 
+### Verifying the installer scripts
+
+- The one-line installers (`install.sh` and `install.ps1`) install per-user without `sudo` or administrator privileges, check Node.js prerequisites without silently installing system runtimes, and keep app code separate from your user data folder.
+- If you prefer not to pipe a script directly to a shell, download the script first, read it, and run it locally (see the Install section in `README.md`).
+- By default the installers resolve the latest published GitHub Release tag and refuse unexpected tag names. You can pin a specific tag with `--version <tag>` or `-Version <tag>`. Installing an unpinned branch requires an explicit `--ref` / `-Ref` flag.
+- When a release publishes a SHA-256 checksum asset, the installer downloads and verifies it before extracting the archive. If a release does not publish a checksum asset, the installer prints a note so you know verification relied on HTTPS from GitHub for that tag.
+
 ### Network use and privacy
 
 - The app has no accounts, no analytics, and no telemetry.

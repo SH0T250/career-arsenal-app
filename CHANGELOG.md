@@ -4,6 +4,10 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+### Added
+
+- **One-Line Installers.** Added per-user installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`) that require no administrator or `sudo` privileges, verify Node.js prerequisites, install the latest GitHub release with production dependencies, separate app code from user data, create a `career-arsenal` command (plus a Start Menu shortcut on Windows), and support `--demo`, in-place upgrades, and `--uninstall` / `--purge`.
+
 ### Fixed
 
 - **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically. Undo now refuses to reverse a different set of approvals made in another tab.

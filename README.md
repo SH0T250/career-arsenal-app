@@ -16,7 +16,73 @@
 
 ---
 
-## Quick Start
+## Install
+
+You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer (Node 23 is not supported). No administrator or `sudo` privileges are required.
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 | iex
+```
+
+**macOS and Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash
+```
+
+The installer downloads the latest Career Arsenal release archive from GitHub, installs production dependencies, creates the `career-arsenal` command (plus a Start Menu shortcut on Windows), and keeps your job search data separate from the app files (`~/CareerArsenal` by default). Re-running the installer upgrades in place without touching your data.
+
+To try Demo Mode right after installing:
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1))) -Demo
+```
+
+```bash
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash -s -- --demo
+```
+
+### Prefer not to pipe to a shell? Download and inspect first
+
+**Windows (PowerShell)**
+
+```powershell
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
+notepad install.ps1
+.\install.ps1
+```
+
+**macOS and Linux**
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh
+less install.sh
+bash install.sh
+```
+
+See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning a release tag with `--version` / `-Version`, and checksum verification.
+
+### Uninstall
+
+Uninstall removes the app files and launcher command while keeping your data folder intact. Add `--purge` (or `-Purge`) if you also want to permanently delete your data folder after confirmation.
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1))) -Uninstall
+```
+
+```bash
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash -s -- --uninstall
+```
+
+---
+
+## Quick Start (manual git clone)
 
 You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer. Node 23 is not supported.
 
@@ -234,10 +300,10 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 - All 16 pages in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls.
 - Demo mode: `npm run demo` opens the War Room with fictional sample data in a throwaway workspace.
+- One-line installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`), with upgrade and uninstall support.
 
 **Still planned**
 
-- One-line installers.
 - Packaged downloads.
 - More documentation.
 
