@@ -143,6 +143,13 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   After it sends the shutdown request, it reports success only once the port is
   free and the process has exited.
 
+### Verifying the installer scripts
+
+- The one-line installers (`install.sh` and `install.ps1`) install per-user without `sudo` or administrator privileges, check Node.js prerequisites without silently installing system runtimes, and keep app code separate from your user data folder.
+- If you prefer not to pipe a script directly to a shell, download the script first, read it, and run it locally (see the Install section in `README.md`).
+- By default the installers resolve the latest published GitHub Release tag and refuse unexpected tag names. You can pin a specific tag with `--version <tag>` or `-Version <tag>`. Installing an unpinned branch requires an explicit `--ref` / `-Ref` flag.
+- When a release publishes `career-arsenal-<tag>.tar.gz` (macOS and Linux) or `career-arsenal-<tag>.zip` (Windows), the installer downloads that uploaded archive and requires a matching SHA-256 entry in `SHA256SUMS`, `SHA256SUMS.txt`, or `checksums.txt`. A missing checksum file, malformed manifest, missing entry, duplicate entry, or hash mismatch aborts the install. When the uploaded archive is absent, the installer downloads GitHub's automatic source archive instead. If that release also publishes no checksum file, the installer prints a note and relies on HTTPS from GitHub for that tag. If a checksum file is present, it is still required to match.
+
 ### Verifying release downloads
 
 Download the archive and `SHA256SUMS` from the release's **Assets** section into the same folder. Choose `career-arsenal-<tag>.tar.gz` (usually macOS and Linux) or `career-arsenal-<tag>.zip` (usually Windows). The checksums apply only to these uploaded archives, not to GitHub's automatic **Source code** downloads.

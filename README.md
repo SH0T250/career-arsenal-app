@@ -16,7 +16,87 @@
 
 ---
 
-## Quick Start
+## Install
+
+You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer (Node 23 is not supported). No administrator or `sudo` privileges are required.
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 | iex
+```
+
+**macOS and Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash
+```
+
+The installer downloads the latest Career Arsenal release archive from GitHub, installs production dependencies, creates the `career-arsenal` command (plus a Start Menu shortcut on Windows), and keeps your job search data separate from the app files (`~/CareerArsenal` by default). Re-running the installer upgrades in place without touching your data.
+
+To try Demo Mode right after installing:
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1))) -Demo
+```
+
+```bash
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash -s -- --demo
+```
+
+### Prefer not to pipe to a shell? Download and inspect first
+
+**Windows (PowerShell)**
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+**macOS and Linux**
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh
+less install.sh
+bash install.sh
+```
+
+You can also replace `main` in the URL above with a specific commit SHA (or a future release tag that includes the installer) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
+
+### Uninstall
+
+Uninstall removes the app files and launcher command while keeping your data folder intact. Add `--purge` (or `-Purge`) if you also want to permanently delete your data folder after confirmation.
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1))) -Uninstall
+```
+
+```bash
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash -s -- --uninstall
+```
+
+To also delete your data folder, download the installer first and run it with the purge option. It asks you to type YES before deleting your data folder. If you decline, the app and launcher are still removed and your data folder is kept. If you already uninstalled, add the data folder explicitly, because the uninstaller no longer has its saved settings to read it from.
+
+```powershell
+# Windows PowerShell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps1 -OutFile install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge -DataDir "$HOME\CareerArsenal"
+```
+
+```bash
+# macOS and Linux
+curl -fsSLO https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh
+bash install.sh --uninstall --purge --data-dir "$HOME/CareerArsenal"
+```
+
+---
+
+## Quick Start (manual git clone)
 
 You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer. Node 23 is not supported.
 
@@ -89,7 +169,7 @@ npm run app:toggle    # stop the launcher-managed server, or start and open if t
 npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 ```
 
-> One-line installers and packaged downloads are planned for a later release.
+> One-line installers are available now (see [Install](#install)). Packaged downloads are planned for a later release.
 
 ---
 
@@ -235,10 +315,10 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 - All 16 pages in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls.
 - Demo mode: `npm run demo` opens the War Room with fictional sample data in a throwaway workspace.
+- One-line installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`), with upgrade and uninstall support.
 
 **Still planned**
 
-- One-line installers.
 - Packaged downloads.
 - More documentation.
 

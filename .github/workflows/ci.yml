@@ -92,6 +92,22 @@ jobs:
       - run: npm run format:check
       - run: npm run test
       - run: npm run guard
+      - name: Lint install.sh with shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh
+      - name: Lint install.ps1 with PSScriptAnalyzer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [version]'1.23.0' })) {
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.23.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.23.0
+          $findings = Invoke-ScriptAnalyzer -Path install.ps1 -ExcludeRule PSAvoidUsingWriteHost -Severity Error,Warning
+          if ($findings) {
+            $findings | Format-Table -AutoSize
+            exit 1
+          }
       - name: Desktop launcher smoke check
         run: |
           DEMO_COPY="$RUNNER_TEMP/ca-desktop-demo"
@@ -145,6 +161,101 @@ jobs:
       - name: Run the server and database tests on that Node
         if: runner.os == 'Linux'
         run: npx vitest run tests/server- tests/db-
+
+  installer:
+    name: installer (${{ matrix.os }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.check_os) }}
+    steps:
+      - name: Keep checkout line endings as LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Test install.sh end-to-end
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          INST_DIR="$RUNNER_TEMP/ca-inst"
+          DATA_DIR="$RUNNER_TEMP/ca-data"
+          BIN_DIR="$RUNNER_TEMP/ca-bin"
+          rm -rf "$INST_DIR" "$DATA_DIR" "$BIN_DIR"
+          ./install.sh --from-dir "$PWD" --install-dir "$INST_DIR" --data-dir "$DATA_DIR" --bin-dir "$BIN_DIR"
+          echo "keep-user-data" > "$DATA_DIR/cv.md"
+          "$BIN_DIR/career-arsenal" version
+          "$BIN_DIR/career-arsenal" start --port 17895
+          curl -fsS http://127.0.0.1:17895/api/health | grep -q '"ok":true'
+          "$BIN_DIR/career-arsenal" status --port 17895
+          "$BIN_DIR/career-arsenal" stop --port 17895
+          ./install.sh --from-dir "$PWD" --install-dir "$INST_DIR" --data-dir "$DATA_DIR" --bin-dir "$BIN_DIR"
+          grep -q "keep-user-data" "$DATA_DIR/cv.md"
+          ./install.sh --uninstall --install-dir "$INST_DIR" --data-dir "$DATA_DIR" --bin-dir "$BIN_DIR"
+          test ! -e "$INST_DIR"
+          test ! -e "$BIN_DIR/career-arsenal"
+          grep -q "keep-user-data" "$DATA_DIR/cv.md"
+          ./install.sh --uninstall --purge --yes --install-dir "$INST_DIR" --data-dir "$DATA_DIR" --bin-dir "$BIN_DIR"
+          test ! -e "$DATA_DIR"
+      - name: Test install.sh against published GitHub release v0.2.0
+        if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          GH_INST="$RUNNER_TEMP/ca-gh-inst"
+          GH_DATA="$RUNNER_TEMP/ca-gh-data"
+          GH_BIN="$RUNNER_TEMP/ca-gh-bin"
+          rm -rf "$GH_INST" "$GH_DATA" "$GH_BIN"
+          ./install.sh --version v0.2.0 --install-dir "$GH_INST" --data-dir "$GH_DATA" --bin-dir "$GH_BIN"
+          "$GH_BIN/career-arsenal" version | grep -q "v0.2.0"
+          ./install.sh --uninstall --purge --yes --install-dir "$GH_INST" --data-dir "$GH_DATA" --bin-dir "$GH_BIN"
+          test ! -e "$GH_INST"
+          test ! -e "$GH_DATA"
+      - name: Test install.ps1 end-to-end
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $instDir = Join-Path $env:RUNNER_TEMP "ca-inst"
+          $dataDir = Join-Path $env:RUNNER_TEMP "ca-data"
+          $linkPath = Join-Path $env:RUNNER_TEMP "Career Arsenal.lnk"
+          Remove-Item -LiteralPath $instDir, $dataDir, $linkPath -Recurse -Force -ErrorAction SilentlyContinue
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 -FromDir $PWD.Path -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath $linkPath)) { throw "Start Menu shortcut was not created." }
+          Set-Content -LiteralPath (Join-Path $dataDir "cv.md") -Value "keep-user-data"
+          $cmd = Join-Path $instDir "bin\career-arsenal.cmd"
+          & cmd.exe /c "`"$cmd`" version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & cmd.exe /c "`"$cmd`" start --port 17895"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:17895/api/health"
+          if (-not $health.ok) { throw "Health endpoint returned ok=false." }
+          & cmd.exe /c "`"$cmd`" status --port 17895"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & cmd.exe /c "`"$cmd`" stop --port 17895"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./install.ps1 -FromDir $PWD.Path -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Content -LiteralPath (Join-Path $dataDir "cv.md") -Raw).Trim() -ne "keep-user-data") { throw "Upgrade lost user data." }
+          & ./install.ps1 -Uninstall -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $instDir) { throw "Install dir was not removed." }
+          if (Test-Path -LiteralPath $linkPath) { throw "Shortcut was not removed." }
+          if ((Get-Content -LiteralPath (Join-Path $dataDir "cv.md") -Raw).Trim() -ne "keep-user-data") { throw "Uninstall removed user data." }
+          & ./install.ps1 -Uninstall -Purge -Yes -InstallDir $instDir -DataDir $dataDir -ShortcutPath $linkPath -NoPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $dataDir) { throw "Purge did not remove user data." }
 
   engine:
     name: engine (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
