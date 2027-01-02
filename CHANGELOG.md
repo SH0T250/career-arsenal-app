@@ -4,20 +4,24 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+The third early preview release of Career Arsenal, prepared as a GitHub pre-release.
+
 ### Added
 
-- **One-Line Installers.** Added per-user installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`) that require no administrator or `sudo` privileges, verify Node.js prerequisites, install the latest GitHub release with production dependencies, separate app code from user data, create a `career-arsenal` command (plus a Start Menu shortcut on Windows), and support `--demo`, in-place upgrades, and `--uninstall` / `--purge`. When a release publishes `career-arsenal-<tag>.tar.gz` or `career-arsenal-<tag>.zip` together with a checksum file, the installers download those uploaded archives and require a matching SHA-256 entry. Releases without those uploaded archives still install from GitHub's automatic source archive.
-- **Release Checksums.** Publishing a GitHub release, or running the Release checksums workflow manually for an existing tag, attaches source archives and a `SHA256SUMS` file to the release, together with signed build provenance. See [RELEASING.md](RELEASING.md).
+- **One-Line Installers.** Install Career Arsenal with one command on Windows, macOS, or Linux, without administrator privileges. The installer checks that you have a supported version of Node.js, creates the `career-arsenal` command (and a Start Menu shortcut on Windows), and keeps your job search data separate from the app. Run the same command again to upgrade. Use `--demo` on macOS and Linux, or `-Demo` on Windows, to try Demo Mode. Use `--uninstall` or `-Uninstall` to uninstall while keeping your data.
+- **Release Checksums and Build Provenance.** New releases include downloadable archives for macOS and Linux (`career-arsenal-<tag>.tar.gz`) and Windows (`career-arsenal-<tag>.zip`), along with a `SHA256SUMS` file and signed records showing how and from which commit the archives were built. See [SECURITY.md](SECURITY.md#verifying-release-downloads) to verify a download.
+- **Verified Installation.** When a release provides these archives, the installer checks the downloaded archive against the release's checksum before installing it. It stops if the checksum is missing or does not match. For older releases, such as v0.2.0, the installer downloads GitHub's automatic source archive over a secure connection and prints a note if that release has no checksum.
 
 ### Fixed
 
-- **Approve All Result.** Keep showing how many application packets were approved and how many were skipped because they need a cover letter, even when the Ready to Send page refreshes automatically. Undo now refuses to reverse a different set of approvals made in another tab.
-
-- **Action Queue Focus.** Keep keyboard focus on **Show all** when the window narrows and hides the Action Queue while a change is still saving and the Completed section has focus.
+- **Approve All Result.** The Ready to Send page keeps showing how many application packets were approved and how many were skipped because they need a cover letter, even when the page refreshes automatically. Undo no longer reverses a different set of approvals made in another tab.
+- **Action Queue Focus.** Keyboard focus stays on **Show all** when you narrow the window and the Action Queue hides while a change is still saving.
 
 ### Changed
 
-- **Test Reliability.** Browser tests that enlarge the Overview text now use a stylesheet instead of setting inline styles. Checked the dated test fixtures and confirmed that none of them will fail as time passes. The Edit mode backup limit test now starts with prepared backup history, so it runs much faster on Windows. The file watcher test now confirms the watcher is ready before replacing files, which avoids a startup race on macOS.
+- **Test Reliability.** Made automated tests more reliable and faster on Windows. Browser tests that enlarge text on the Overview page now change the page's styles without relying on inline styles, and tests that watch for file changes wait until the app is ready before making a change.
 
 ## [0.2.0] - 2026-12-31
 
@@ -74,3 +78,8 @@ The initial early preview release of Career Arsenal, published as the `v0.1.0` G
 - **Read-only API.** `GET /api/overview`, `GET /api/applications`, `GET /api/applications/detail`, `GET /api/applications/states`, and the `GET /api/events` live update stream.
 - **Fictional demo workspace.** The `demo/` folder holds a small fictional job search for trying the app and for the README screenshots.
 - **Quality checks.** Type checking, linting, formatting, unit tests, repository guards, and Playwright browser tests run in GitHub Actions on Ubuntu, Windows, and macOS.
+
+[Unreleased]: https://github.com/SH0T250/career-arsenal-app/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/SH0T250/career-arsenal-app/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/SH0T250/career-arsenal-app/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/SH0T250/career-arsenal-app/releases/tag/v0.1.0
