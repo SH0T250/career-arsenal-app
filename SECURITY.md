@@ -13,6 +13,7 @@ issue, a pull request, or a commit.
 | Version                              | Reports accepted | Where fixes land |
 | ------------------------------------ | ---------------- | ---------------- |
 | `main`                               | Yes              | `main`           |
+| `v0.3.0` (Early Preview pre-release) | Yes              | `main`           |
 | `v0.2.0` (Early Preview pre-release) | Yes              | `main`           |
 | `v0.1.0` (Early Preview pre-release) | Yes              | `main`           |
 
@@ -163,13 +164,13 @@ sha256sum -c SHA256SUMS
 Each archive should report `OK`. If you downloaded only one archive, `sha256sum -c --ignore-missing SHA256SUMS` checks the files that are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To check only one archive on macOS, replace the file names in this command with the archive you downloaded:
 
 ```bash
-grep ' career-arsenal-v0.2.0.tar.gz$' SHA256SUMS | shasum -a 256 -c
+grep ' career-arsenal-v0.3.0.tar.gz$' SHA256SUMS | shasum -a 256 -c
 ```
 
 On Windows PowerShell, set the first line to the name of the archive you downloaded:
 
 ```powershell
-$file = 'career-arsenal-v0.2.0.zip'
+$file = 'career-arsenal-v0.3.0.zip'
 $suffix = "  $file"
 $entries = @(Get-Content -LiteralPath .\SHA256SUMS -ErrorAction Stop | Where-Object { $_.EndsWith($suffix, [System.StringComparison]::Ordinal) })
 if ($entries.Count -ne 1) { throw "Expected exactly one checksum entry for $file. Do not use this download." }
@@ -182,18 +183,18 @@ if ($actual -and $actual -eq $expected) { "Checksum OK: $file" } else { throw "C
 If the checksum does not match, delete the download and do not extract it. A checksum detects a corrupted or changed download. Because the checksum and the archives are hosted on the same release, you can also verify the signed build provenance with the GitHub CLI:
 
 ```bash
-gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-app \
   --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml
 ```
 
-Replace the file name with the archive you downloaded. This checks the standard build provenance and restricts it to the release workflow. Use `--source-ref` to require the expected branch or tag: `refs/heads/main` for a manual run, or `refs/tags/v0.2.0` for a run started by publishing that release.
+Replace the file name with the archive you downloaded. This checks the standard build provenance and restricts it to the release workflow. Use `--source-ref` to require the expected branch or tag: `refs/heads/main` for a manual run, or `refs/tags/v0.3.0` for a run started by publishing that release.
 
 ### Release source attestation
 
 The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives. To verify and display it:
 
 ```bash
-gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-app \
   --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
   --predicate-type https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation \
   --format json \

@@ -32,7 +32,7 @@ irm https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.ps
 curl -fsSL https://raw.githubusercontent.com/SH0T250/career-arsenal-app/main/install.sh | bash
 ```
 
-The installer downloads the latest Career Arsenal release archive from GitHub, installs production dependencies, creates the `career-arsenal` command (plus a Start Menu shortcut on Windows), and keeps your job search data separate from the app files (`~/CareerArsenal` by default). Re-running the installer upgrades in place without touching your data.
+The installer downloads the latest Career Arsenal release archive from GitHub, installs production dependencies, creates the `career-arsenal` command (plus a Start Menu shortcut on Windows), and keeps your job search data separate from the app files (`~/CareerArsenal` by default). Re-running the installer upgrades in place without touching your data. For releases that publish `SHA256SUMS` with their archives, starting with v0.3.0, the installer verifies the download before installing it. See [Verifying Release Downloads](SECURITY.md#verifying-release-downloads).
 
 To try Demo Mode right after installing:
 
@@ -64,7 +64,7 @@ less install.sh
 bash install.sh
 ```
 
-You can also replace `main` in the URL above with a specific commit SHA (or a future release tag that includes the installer) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
+You can also replace `main` in the URL above with a specific commit SHA (or a release tag from v0.3.0 onward) to pin the installer script itself. See [SECURITY.md](SECURITY.md) for details on verifying installer scripts, pinning an app release with `--version` / `-Version`, and checksum verification.
 
 ### Uninstall
 
@@ -169,7 +169,7 @@ npm run app:toggle    # stop the launcher-managed server, or start and open if t
 npm run app:shortcut  # create a per-user Desktop or Applications shortcut
 ```
 
-> One-line installers are available now (see [Install](#install)). Packaged downloads are planned for a later release.
+> One-line installers (see [Install](#install)) and release archives with checksums and signed build provenance (see [Verifying Release Downloads](SECURITY.md#verifying-release-downloads)) are available now. Packaged downloads are planned for a later release.
 
 ---
 
@@ -309,13 +309,14 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 
 ## Roadmap
 
-**Current version: v0.2.0 (early preview).** Career Arsenal is built one small pull request at a time.
+**Current version: v0.3.0 (early preview).** Career Arsenal is built one small pull request at a time.
 
 **Available now**
 
 - All 16 pages in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls.
 - Demo mode: `npm run demo` opens the War Room with fictional sample data in a throwaway workspace.
 - One-line installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`), with upgrade and uninstall support.
+- Release archives with `SHA256SUMS` checksums, which the installers check before installing, and signed build provenance, which you can [verify yourself](SECURITY.md#verifying-release-downloads).
 
 **Still planned**
 
