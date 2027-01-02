@@ -4,6 +4,10 @@ All notable changes to Career Arsenal are listed here. Versions follow [Semantic
 
 ## [Unreleased]
 
+### Fixed
+
+- **Release Source Verification.** Corrected the instructions for verifying the signed release source record. The v0.3.0 record can still be verified, and future releases use an identifier that the GitHub CLI can look up directly.
+
 ## [0.3.0] - 2027-01-01
 
 The third early preview release of Career Arsenal, prepared as a GitHub pre-release.

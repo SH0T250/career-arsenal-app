@@ -100,7 +100,7 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release-assets/SHA256SUMS
-          predicate-type: https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation
+          predicate-type: https://github.com/SH0T250/career-arsenal-app/attestations/release-source/v1
           predicate: '{"tag":"${{ steps.build.outputs.tag }}","commit":"${{ steps.build.outputs.commit }}","toolingCommit":"${{ steps.build.outputs.tooling }}"}'
 
       - name: Pass release assets to the upload job

@@ -156,7 +156,7 @@ beforeAll(async () => {
     expect(original).toContain(apiLine);
     psScript = join(temp, "install.ps1");
     // The fixture server uses HTTP, so this copy rewrites HTTPS URLs and checks.
-    // Existing installer tests cover rejection of non-HTTPS download URLs.
+    // This compatibility test does not check rejection of non-HTTPS download URLs.
     writeFileSync(
       psScript,
       original
