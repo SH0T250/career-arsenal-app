@@ -193,14 +193,14 @@ Replace the file name with the archive you downloaded. This checks the standard 
 
 The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives.
 
-For later releases, and for any later run of the updated release workflow for an existing release, run the following command. Replace the file name with the archive you downloaded:
+For archives attested by the updated release workflow, starting with the next release, replace `career-arsenal-vX.Y.Z.zip` in this command with the archive you downloaded:
 
 ```bash
-gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-app \
+gh attestation verify career-arsenal-vX.Y.Z.zip --repo SH0T250/career-arsenal-app \
   --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
   --predicate-type 'https://github.com/SH0T250/career-arsenal-app/attestations/release-source/v1' \
   --format json \
-  --jq '.[0].verificationResult.statement.predicate'
+  --jq '[.[].verificationResult.statement | select(.predicateType == "https://github.com/SH0T250/career-arsenal-app/attestations/release-source/v1") | .predicate] | if length > 0 then .[0] else error("Release source attestation not found") end'
 ```
 
 #### v0.3.0 source attestation
@@ -215,7 +215,26 @@ gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-ap
   --jq '[.[].verificationResult.statement | select(.predicateType == "https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation") | .predicate] | if length > 0 then .[0] else error("Release source attestation not found") end'
 ```
 
-GitHub matches this shorter filter as a prefix. The GitHub CLI still verifies the signature and the signer workflow, and the `--jq` expression prints the result only if the signed identifier exactly matches the original one.
+This command is written for Bash or another Unix-compatible shell, such as Git Bash on Windows, and was tested with GitHub CLI 2.105.0. GitHub matches this shorter filter as a prefix. The GitHub CLI still verifies the signature and the signer workflow, and the `--jq` expression prints the result only if the signed identifier exactly matches the original one.
+
+#### Verifying the source attestation in Windows PowerShell
+
+Windows PowerShell 5.1 removes double quotes from arguments passed to other programs. Use these commands for the original v0.3.0 archives there instead. For archives attested by the updated release workflow, set both `$filter` and `$expected` to `https://github.com/SH0T250/career-arsenal-app/attestations/release-source/v1`. Replace the file name with the archive you downloaded.
+
+```powershell
+$file = 'career-arsenal-v0.3.0.zip'
+$filter = 'https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md'
+$expected = 'https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation'
+$verified = gh attestation verify $file --repo SH0T250/career-arsenal-app `
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml `
+  --predicate-type $filter `
+  --format json
+if ($LASTEXITCODE -ne 0) { throw 'Verification failed' }
+$results = ConvertFrom-Json -InputObject ($verified -join [Environment]::NewLine)
+$matching = @($results | ForEach-Object { $_ } | Where-Object { $_.verificationResult.statement.predicateType -ceq $expected })
+if ($matching.Count -eq 0) { throw 'Release source attestation not found' }
+$matching[0].verificationResult.statement.predicate | ConvertTo-Json -Compress
+```
 
 Compare `tag` with the release and `commit` with the commit shown for that tag on GitHub.
 
