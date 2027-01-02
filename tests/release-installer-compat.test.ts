@@ -41,6 +41,8 @@ function git(repo: string, ...args: string[]): void {
       "user.email=test@example.com",
       "-c",
       "commit.gpgsign=false",
+      "-c",
+      "tag.gpgsign=false",
       ...args,
     ],
     { stdio: "pipe" },
@@ -55,7 +57,7 @@ function put(repo: string, path: string, content: string): void {
 
 function archiveData(): Buffer {
   const data = readFileSync(join(assetsDir, archiveName));
-  return tampered ? Buffer.concat([data, Buffer.from("tampered")]) : data;
+  return tampered ? Buffer.from("tampered archive") : data;
 }
 
 function metadata(urlBase: string): string {
@@ -153,6 +155,8 @@ beforeAll(async () => {
     const apiLine = '$script:ApiBase = "https://api.github.com/repos/$($script:RepoSlug)"';
     expect(original).toContain(apiLine);
     psScript = join(temp, "install.ps1");
+    // The fixture server uses HTTP, so this copy rewrites HTTPS URLs and checks.
+    // Existing installer tests cover rejection of non-HTTPS download URLs.
     writeFileSync(
       psScript,
       original
@@ -166,7 +170,7 @@ beforeAll(async () => {
     writeFileSync(
       shim,
       [
-        "#!" + process.execPath,
+        "#!/usr/bin/env node",
         "const fs = require('node:fs');",
         "const args = process.argv.slice(2);",
         "const out = args[args.indexOf('-o') + 1];",

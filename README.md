@@ -316,7 +316,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 - All 16 pages in the feature table above, the Action Queue, Edit mode, interview prep packs, the desktop launcher, and the top bar controls.
 - Demo mode: `npm run demo` opens the War Room with fictional sample data in a throwaway workspace.
 - One-line installers for Windows PowerShell (`install.ps1`) and macOS/Linux (`install.sh`), with upgrade and uninstall support.
-- Release archives with `SHA256SUMS` checksums and signed build provenance, which the installers check before installing.
+- Release archives with `SHA256SUMS` checksums, which the installers check before installing, and signed build provenance, which you can [verify yourself](SECURITY.md#verifying-release-downloads).
 
 **Still planned**
 

@@ -17,7 +17,7 @@ The third early preview release of Career Arsenal, prepared as a GitHub pre-rele
 ### Fixed
 
 - **Approve All Result.** The Ready to Send page keeps showing how many application packets were approved and how many were skipped because they need a cover letter, even when the page refreshes automatically. Undo no longer reverses a different set of approvals made in another tab.
-- **Action Queue Focus.** Keyboard focus stays on **Show all** when you narrow the window and the Action Queue hides while a change is still saving.
+- **Action Queue Focus.** If **Completed** has keyboard focus and you narrow the window while a change is still saving, the Action Queue hides and focus moves to **Show all**.
 
 ### Changed
 

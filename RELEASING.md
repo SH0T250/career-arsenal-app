@@ -21,6 +21,7 @@ Each archive contains one top-level folder named `career-arsenal-<tag>/`. The wo
 9. Click **Publish release** (the button says **Publish pre-release** for a pre-release). Saving a draft does not start the workflow.
 10. Open the **Actions** tab and click **Release checksums** in the left sidebar. Wait for the run to show a green check mark.
 11. Return to the release and expand **Assets**. Confirm that the two archives and `SHA256SUMS` are listed.
+12. Announce the release only after all three files are available. Before the archives are attached, the installer can use GitHub's automatic source archive without a checksum check. If an archive is attached before `SHA256SUMS`, the installer stops.
 
 ## Add checksums to an existing release
 
