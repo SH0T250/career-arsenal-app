@@ -286,6 +286,7 @@ Otherwise a Windows checkout can keep CRLF line endings and `npm run format:chec
 ## Documentation
 
 - [Changelog](CHANGELOG.md): what each release includes.
+- [Releasing](RELEASING.md): how maintainers publish releases with checksums.
 - [Architect walkthrough](docs/ARCHITECT_WALKTHROUGH.md): a plain-English tour of every pull request, written for a reader who is new to GitHub.
 - [Security policy](SECURITY.md): how to report a vulnerability privately.
 - [Contributing](.github/CONTRIBUTING.md): how to build and develop.

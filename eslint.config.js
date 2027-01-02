@@ -18,6 +18,7 @@ export default tseslint.config(
   {
     files: [
       "arsenal/**/*.ts",
+      "scripts/**/*.ts",
       "tests/**/*.ts",
       "e2e/**/*.ts",
       "vitest.config.ts",

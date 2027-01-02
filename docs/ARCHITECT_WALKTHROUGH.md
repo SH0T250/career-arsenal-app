@@ -1630,6 +1630,22 @@ This pull request prepares the second early preview release, `v0.2.0`. Normal st
 - **Backup history.** The retention test in `tests/edit-store.test.ts` created 105 real edits. Each edit makes three atomic writes, and each write flushes to disk, so the test exceeded its 15 second timeout on a busy Windows computer. The test now creates one real backup, copies it to prepare 100 history entries, and performs one more edit. It checks that the oldest entry was removed and that an unrelated file remains. The app still flushes every write to protect saved edits.
 - **File watcher startup.** On the next macOS CI run, the atomic replacement test in `tests/server-watcher.test.ts` timed out after 3 seconds, having changed the file immediately after creating the watcher. macOS starts delivering filesystem events asynchronously, so that first change can be missed. The test now changes a separate probe file until the watcher responds, then performs each of the four atomic replacements once. Each replacement requires a native filesystem notification from the watched folder for that file, or an unnamed notification, and an application callback that sees the new content. These notifications may arrive in either order.
 
+## Releases. Release archives, checksums, and provenance
+
+### Why this pull request exists
+
+People who download a release need a way to check that the downloaded archive is the one the project built.
+
+### What changed
+
+- `scripts/release-assets.ts` builds a `.tar.gz` and a `.zip` from a tag with `git archive`, under a single `career-arsenal-<tag>/` folder, and writes `SHA256SUMS`. It uses only committed files and fixed archive settings, including UTC timestamps for ZIP files, so repeated builds of the same tag with the same tools produce the same bytes.
+- `.github/workflows/release-checksums.yml` runs when a release is published and can be started manually for an existing tag. It checks out the tooling from the default branch, so it also works for older tags that predate the script. The build job can read the repository and create attestations. Only the upload job has permission to write to the repository. In addition to standard build provenance, a signed attestation records the release tag, the archived commit, and the tooling commit.
+- `scripts/release-upload.ts` checks all existing release assets before uploading, keeps identical files, and refuses to replace different ones.
+
+### How it is tested
+
+`tests/release-assets.test.ts` builds archives in a temporary Git repository and tests uploads against a simulated GitHub API. A CI job builds the current commit twice, compares the results, and runs `sha256sum -c`, without uploading anything.
+
 ## Installers. One-line installers for Windows, macOS, and Linux
 
 This pull request adds WinUtil-style one-line installers (`install.ps1` and `install.sh`) at the repository root so non-developers can install, upgrade, try Demo Mode, and uninstall Career Arsenal without cloning the repository or using administrator privileges.
