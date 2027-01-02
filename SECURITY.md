@@ -191,15 +191,31 @@ Replace the file name with the archive you downloaded. This checks the standard 
 
 ### Release source attestation
 
-The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives. To verify and display it:
+The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives.
+
+For later releases, and for any later run of the updated release workflow for an existing release, run the following command. Replace the file name with the archive you downloaded:
 
 ```bash
 gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-app \
   --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
-  --predicate-type https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation \
+  --predicate-type 'https://github.com/SH0T250/career-arsenal-app/attestations/release-source/v1' \
   --format json \
   --jq '.[0].verificationResult.statement.predicate'
 ```
+
+#### v0.3.0 source attestation
+
+The original v0.3.0 attestation uses `https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation`. GitHub returns HTTP 422 when an online attestation lookup includes `#` in the predicate type. The signed attestation is unchanged and remains valid. To verify and display it, run:
+
+```bash
+gh attestation verify career-arsenal-v0.3.0.zip --repo SH0T250/career-arsenal-app \
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
+  --predicate-type 'https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md' \
+  --format json \
+  --jq '[.[].verificationResult.statement | select(.predicateType == "https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation") | .predicate] | if length > 0 then .[0] else error("Release source attestation not found") end'
+```
+
+GitHub matches this shorter filter as a prefix. The GitHub CLI still verifies the signature and the signer workflow, and the `--jq` expression prints the result only if the signed identifier exactly matches the original one.
 
 Compare `tag` with the release and `commit` with the commit shown for that tag on GitHub.
 

@@ -20,6 +20,8 @@
 
 You need [Node.js](https://nodejs.org/) 22.18 or a later 22.x release, or Node.js 24 or newer (Node 23 is not supported). No administrator or `sudo` privileges are required.
 
+If a new release was just published, wait until both archives and `SHA256SUMS` appear under **Assets** on the [latest release](https://github.com/SH0T250/career-arsenal-app/releases) before installing. Before then, the installer may use an archive without a checksum or stop because the checksum is not available yet.
+
 **Windows (PowerShell)**
 
 ```powershell
