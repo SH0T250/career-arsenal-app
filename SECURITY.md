@@ -143,6 +143,60 @@ frame-ancestors 'none'`. Scripts fall under `default-src 'self'`. There is no
   After it sends the shutdown request, it reports success only once the port is
   free and the process has exited.
 
+### Verifying release downloads
+
+Download the archive and `SHA256SUMS` from the release's **Assets** section into the same folder. Choose `career-arsenal-<tag>.tar.gz` (usually macOS and Linux) or `career-arsenal-<tag>.zip` (usually Windows). The checksums apply only to these uploaded archives, not to GitHub's automatic **Source code** downloads.
+
+On Linux, run this in the download folder to verify both archives:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Each archive should report `OK`. If you downloaded only one archive, `sha256sum -c --ignore-missing SHA256SUMS` checks the files that are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To check only one archive on macOS, replace the file names in this command with the archive you downloaded:
+
+```bash
+grep ' career-arsenal-v0.2.0.tar.gz$' SHA256SUMS | shasum -a 256 -c
+```
+
+On Windows PowerShell, set the first line to the name of the archive you downloaded:
+
+```powershell
+$file = 'career-arsenal-v0.2.0.zip'
+$suffix = "  $file"
+$entries = @(Get-Content -LiteralPath .\SHA256SUMS -ErrorAction Stop | Where-Object { $_.EndsWith($suffix, [System.StringComparison]::Ordinal) })
+if ($entries.Count -ne 1) { throw "Expected exactly one checksum entry for $file. Do not use this download." }
+$expected = $entries[0].Substring(0, $entries[0].Length - $suffix.Length)
+if ($expected -cnotmatch '\A[0-9a-fA-F]{64}\z') { throw "Invalid checksum entry for $file. Do not use this download." }
+$actual = (Get-FileHash -LiteralPath ".\$file" -Algorithm SHA256 -ErrorAction Stop).Hash
+if ($actual -and $actual -eq $expected) { "Checksum OK: $file" } else { throw "Checksum mismatch: do not use $file" }
+```
+
+If the checksum does not match, delete the download and do not extract it. A checksum detects a corrupted or changed download. Because the checksum and the archives are hosted on the same release, you can also verify the signed build provenance with the GitHub CLI:
+
+```bash
+gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml
+```
+
+Replace the file name with the archive you downloaded. This checks the standard build provenance and restricts it to the release workflow. Use `--source-ref` to require the expected branch or tag: `refs/heads/main` for a manual run, or `refs/tags/v0.2.0` for a run started by publishing that release.
+
+### Release source attestation
+
+The standard build provenance identifies the workflow run that built the files. For a manual run, that workflow runs on `main`, which may be a newer commit than the release tag. A second signed attestation records the release tag, the commit whose files were archived, and `toolingCommit`, the commit of the tooling that built and signed the archives. To verify and display it:
+
+```bash
+gh attestation verify career-arsenal-v0.2.0.zip --repo SH0T250/career-arsenal-app \
+  --signer-workflow SH0T250/career-arsenal-app/.github/workflows/release-checksums.yml \
+  --predicate-type https://github.com/SH0T250/career-arsenal-app/blob/main/SECURITY.md#release-source-attestation \
+  --format json \
+  --jq '.[0].verificationResult.statement.predicate'
+```
+
+Compare `tag` with the release and `commit` with the commit shown for that tag on GitHub.
+
+See [RELEASING.md](RELEASING.md) for how maintainers publish these files.
+
 ### Network use and privacy
 
 - The app has no accounts, no analytics, and no telemetry.
